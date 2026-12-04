@@ -46,9 +46,12 @@ import {
   parseRobotsTxt,
   robotsAllowsUrl,
 } from "../server/corpus_document_parsing.mjs";
+import { deduplicateResults } from "../server/retrieval_deduplication.mjs";
+import { publicSearchListing } from "../server/retrieval_listing.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { sourceEvidenceEligibility } from "../server/source-registry.mjs";
 import * as corpus from "../server/corpus_hydration.mjs";
-import { SOURCE_IDENTITY_VERSION, sourceResourceKey } from "../server/source-identity.mjs";
+import { SOURCE_IDENTITY_VERSION, sourceResourceKey, sourceWitnessKey } from "../server/source-identity.mjs";
 
 test("full corpus hydration includes sitemap-only pages but excludes files and external hosts", () => {
   assert.equal(typeof corpus.corpusHydrationCandidates, "function");
@@ -543,47 +546,94 @@ test("reviewed catalogue seeding covers the supplied legal and terminology sourc
 });
 
 test("reviewed catalogue rows are citable while crawled catalogue rows stay route-only", () => {
-  const now = Date.parse("2026-10-18T12:00:00Z");
+  const seeds = reviewedCatalogueCorpusRecords();
+  const source = seeds.find(({ metadata }) => metadata.catalogue_id === "forest-management-guide");
+  assert.ok(source);
+  const now = Date.parse(source.metadata.reviewed_at);
   const row = {
-    id: 901,
-    source_key: "reviewed-catalogue-source",
-    canonical_url: "https://www.riigiteataja.ee/et/akt/131082018008?leiaKehtiv",
-    title: "Metsa korraldamise juhend",
-    summary: "Metsa korraldamise juhend sätestab metsa inventeerimise ja majandamise kavandamise nõuded.",
-    content: "Metsa korraldamise juhend sätestab metsa kaardistamise tingimused, metsa inventeerimise eesmärgid ja metoodika ning metsamajandamiskava nõuded.",
-    category: "Kehtiv õigusakt",
-    organization: "Riigi Teataja",
-    published_at: null,
-    published_label: "jookseb",
-    topics: ["mets", "metsakorraldus"],
-    source_tier: "official",
-    content_hash: "b".repeat(64),
-    fetched_at: "2026-10-18T00:00:00Z",
-    metadata: {
-      hydrated: true,
-      source_kind: "reviewed-catalogue",
-      evidence_policy: "versioned",
-      reviewed_at: "2026-10-18T00:00:00Z",
-    },
+    ...source,
+    id: "901",
+    published_at: new Date(source.published_at),
+    fetched_at: new Date(now),
   };
   const item = publicSearchItem(row, true);
   assert.equal(item.retrieval, "reviewed-catalogue-source");
   assert.equal(item.evidencePolicy, "versioned");
   assert.equal(item._answerEvidenceEligible, true);
   assert.equal(item._evidenceVersion, row.content_hash);
+  assert.equal(item._evidenceStatusAt, source.metadata.reviewed_at);
   assert.equal(sourceEvidenceEligibility(item, { now }).eligible, true);
   assert.equal(sourceEvidenceEligibility(publicSearchItem({
     ...row,
-    metadata: { ...row.metadata, reviewed_at: "2025-01-01T00:00:00Z" },
+    source_key: "portal-catalog",
   }), { now }).eligible, false);
+  const navigation = seeds.find(({ metadata }) => metadata.evidence_policy === "route-only");
+  assert.ok(navigation);
   const route = publicSearchItem({
-    ...row,
-    metadata: { ...row.metadata, evidence_policy: "route-only" },
+    ...navigation,
+    id: "902",
+    published_at: navigation.published_at ? new Date(navigation.published_at) : null,
+    fetched_at: new Date(now),
   }, true);
   assert.equal(route.retrieval, "reviewed-catalogue-route");
   assert.equal(route.evidencePolicy, "route-only");
   assert.equal(route._answerEvidenceEligible, false);
   assert.equal(sourceEvidenceEligibility(route, { now }).eligible, false);
+});
+
+test("persisted reviewed locators coalesce identical cards without merging different passages", () => {
+  const directory = officialServiceCatalogueDocuments();
+  const seeds = reviewedCatalogueCorpusRecords();
+  const makeRow = (id) => {
+    const seed = seeds.find(({ metadata }) => metadata.catalogue_id === id);
+    assert.ok(seed);
+    return {
+      ...seed,
+      id: "18467",
+      published_at: seed.published_at ? new Date(seed.published_at) : null,
+      fetched_at: new Date(),
+    };
+  };
+  const appendix = directory.find(({ id }) => id === "forest-growth-stage-maturity");
+  const row = makeRow(appendix.id);
+  const storedAppendix = publicSearchItem(row, true);
+  const appendixListing = publicSearchListing({ items: deduplicateResults([appendix, storedAppendix]) });
+  assert.equal(appendixListing.items.length, 1, "the current reviewed PDF must appear once");
+  assert.match(appendixListing.items[0].locator, /rida Y/u);
+  assert.equal(sourceWitnessKey(storedAppendix), sourceWitnessKey(appendix));
+
+  const overview = directory.find(({ id }) => id === "forest-yearbook-overview");
+  const regeneration = directory.find(({ id }) => id === "forest-regeneration-2025-availability");
+  const storedOverview = publicSearchItem(makeRow(overview.id), true);
+  const yearbookListing = publicSearchListing({
+    items: deduplicateResults([overview, storedOverview, regeneration]),
+  });
+  assert.deepEqual(yearbookListing.items.map(({ url, locator }) => ({ url, locator })), [
+    { url: overview.url, locator: overview.locator },
+    { url: regeneration.url, locator: regeneration.locator },
+  ]);
+});
+
+test("an unverified catalogue row cannot add a passage or claim the current review", () => {
+  const seed = reviewedCatalogueCorpusRecords()
+    .find(({ metadata }) => metadata.catalogue_id === "forest-growth-stage-maturity");
+  const row = { ...seed, id: "18467", published_at: new Date(seed.published_at), fetched_at: new Date() };
+  for (const changed of [
+    { metadata: { ...row.metadata, locator: "Lisa 3, lk 1, rida Z." } },
+    { metadata: { ...row.metadata, reviewed_at: "2025-12-01T00:00:00.000Z" } },
+    { metadata: { ...row.metadata, evidence_policy: "route-only" } },
+    { metadata: { ...row.metadata, source_policy: { use: { displaySnippet: false } } } },
+    { content: `${row.content} Muudetud väljavõte.` },
+    { source_key: "official-page-hydration" },
+  ]) {
+    const item = publicSearchItem({ ...row, ...changed }, true);
+    assert.equal(item.locator, undefined);
+    assert.equal(item._evidenceStatusAt, undefined);
+    assert.equal(item._answerEvidenceEligible, false);
+    assert.equal(item.content, "");
+    assert.equal(item.summary, "");
+    assert.equal(item.url, row.canonical_url);
+  }
 });
 
 test("portal search parser preserves upstream total and card metadata", () => {

@@ -359,8 +359,8 @@ test("the asynchronous search job routes keep the search contract", { timeout: 1
     const first = await pollJob(port, origin, { id: "no-such-job-0001", key: "no-such-key-000001", after: 0 });
     const second = await pollJob(port, origin, { id: "no-such-job-0001", key: "no-such-key-000001", after: 0 });
     for (const response of [first, second]) {
-      const reported = response.status >= 400 || ["missing", "unknown", "expired"].includes(jsonOf(response)?.status);
-      assert.ok(reported, `an unknown job must be reported, got ${response.status}: ${response.text.slice(0, 200)}`);
+      assert.equal(response.status, 404);
+      assert.equal(jsonOf(response)?.code, "JOB_NOT_FOUND");
       assert.equal(publicEvents(jsonOf(response)).length, 0, "an unknown job must not produce events");
     }
     assert.equal(first.status, second.status, "polling a missing job twice must not start it");

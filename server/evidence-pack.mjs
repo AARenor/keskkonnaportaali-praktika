@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
+import { forestRegisterAccessPassages } from "./forest_access.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
@@ -291,8 +292,15 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     const witness = plan?.roleWitnesses?.[role];
     const record = records.find((candidate) => candidate.source.id === witness?.documentId);
     const passages = (witness?.passages || []).map(passageText);
-    if (!record || !record.binding.witnessKey || !passages.length || passages.some((passage, index) => (
-      !passage || passage !== String(witness.passages[index]).normalize("NFKC").replace(/\s+/gu, " ").trim().replace(/\bm\s*3\b/giu, "m³") || !record.windows.some((window) => window.text === passage)
+    const registryRole = role === "forest-register-access";
+    const registryPassages = registryRole && record
+      ? forestRegisterAccessPassages(record.source, plan?.kind)
+      : null;
+    const registryValid = !registryRole || (registryPassages?.length === passages.length
+      && passages.every((passage, index) => passage === registryPassages[index]));
+    if (!record || !record.binding.witnessKey || !passages.length || !registryValid || passages.some((passage, index) => (
+      !passage || passage !== String(witness.passages[index]).normalize("NFKC").replace(/\s+/gu, " ").trim().replace(/\bm\s*3\b/giu, "m³")
+      || !record.windows.some((window) => registryRole ? window.text.includes(passage) : window.text === passage)
     )) || (witness.witnessKey && witness.witnessKey !== record.binding.witnessKey)
       || (witness.version && witness.version !== record.binding.version)
       || (witness.snapshotHash && witness.snapshotHash !== record.binding.snapshotHash)) {

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
+import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
+import { composeCurrentWeatherObservationResponse, currentWeatherObservationFromXml } from "../server/indicators.mjs";
 import { answerDeadline, progressiveListingBudgetMs, searchDeadline } from "../server/request-budget.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { createSearchJobStore } from "../server/search_jobs.mjs";
@@ -395,6 +398,7 @@ function storeHarness({
   const run = createSearchJobRun({
     kind,
     scope: scope ? { ...SCOPE, ...scope } : { ...SCOPE },
+    now,
     clientKey: "client-1",
     acquireSlot: async () => () => undefined,
     listing: listing ?? (async () => ({ ...LISTING })),
@@ -476,6 +480,344 @@ function listingWithCurrentSource(unavailableAfter, source) {
   listing.total = 2;
   return listing;
 }
+
+const MATURITY_QUERY = "Selgita lihtsate sõnadega, mida tähendab raieküps mets.";
+const MATURITY_URL = "https://www.riigiteataja.ee/aktilisa/1310/5202/4011/KKM_16012009_m2_Lisa3.pdf";
+const MATURITY_TEXT = "Raieküps mets on puistu, mille keskmine vanus on jõudnud puistu küpsusvanuseni.";
+
+function storedJobSource({
+  now,
+  id = "18467",
+  url = MATURITY_URL,
+  title = "Metsa korraldamise juhend, lisa 3: Arenguklassid",
+  summary = MATURITY_TEXT,
+  headerInstances = [],
+} = {}) {
+  const fetchedAt = new Date(now - 60_000);
+  const content = `${summary} Metsa arenguklassi järgi saab kirjeldada puistu seisundit.`;
+  const contentHash = createHash("sha256").update(content).digest("hex");
+  const pdf = url.endsWith(".pdf");
+  const policy = observeSourcePolicy({
+    requestedUrl: url,
+    finalUrl: url,
+    observedAt: fetchedAt.toISOString(),
+    contentKind: pdf ? "fetched-pdf" : "fetched-html",
+    bodyHash: "d".repeat(64),
+    artifactHash: contentHash,
+    robotsObservation: {
+      status: "allowed",
+      origin: new URL(url).origin,
+      checkedAt: fetchedAt.toISOString(),
+    },
+    html: pdf ? "" : "<html><head><title>Mets</title></head><body>Mets</body></html>",
+    headerInstances,
+  });
+  return publicSearchItem({
+    id,
+    source_key: "official-page-hydration",
+    canonical_url: url,
+    title,
+    summary,
+    content,
+    organization: pdf ? "Riigi Teataja" : "Keskkonnainvesteeringute Keskus",
+    category: pdf ? "Õigusakti lisa" : "Veebileht",
+    published_at: new Date("2024-05-31T00:00:00Z"),
+    published_label: "",
+    topics: ["mets"],
+    source_tier: "official",
+    content_hash: contentHash,
+    fetched_at: fetchedAt,
+    metadata: {
+      hydrated: true,
+      source_kind: pdf ? "official-pdf-hydration" : "official-page-hydration",
+      source_policy: policy,
+      ...(pdf ? {
+        pdf: { pageCount: 1, indexedPages: 1, complete: true },
+        page_locators: [{ pageNumber: 1, start: 0, end: content.length }],
+      } : {}),
+    },
+    index_allowed: true,
+  }, true);
+}
+
+function maturityAnswer(source, now) {
+  return publicResponse({
+    query: MATURITY_QUERY,
+    answer: {
+      eyebrow: "Allikapõhine kokkuvõte",
+      title: "Raieküps mets",
+      intro: MATURITY_TEXT,
+      introCitations: [1],
+      parts: [],
+      note: "",
+    },
+    sources: [{ ...source, citation: 1, evidenceExcerpt: source.summary }],
+  }, { now, copyNow: now });
+}
+
+test("database-shaped duplicate witnesses preserve job answers until the actual copy expiry", async () => {
+  const clock = { now: Date.now() };
+  const expiresAt = Math.ceil(clock.now / 1_000) * 1_000 + 30_000;
+  const fixture = {
+    now: clock.now,
+    headerInstances: [`unavailable_after: ${new Date(expiresAt).toISOString()}`],
+  };
+  const first = storedJobSource(fixture);
+  const repeated = storedJobSource(fixture);
+  assert.equal(first.id, "corpus-18467");
+  assert.equal(first._answerEvidenceEligible, true, "the admitted fixture must survive the real database row projection");
+  assert.equal(first.summary, MATURITY_TEXT);
+  const listing = { total: 3, items: [first, currentJobSource(), repeated] };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: MATURITY_QUERY, retrievalQuery: MATURITY_QUERY },
+    listing: async () => listing,
+    answerSearch: async ({ onDraft }) => {
+      const answer = maturityAnswer(first, clock.now);
+      onDraft(answer);
+      return answer;
+    },
+  });
+  const { id, key } = jobId("job-db-duplicate-witness");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    assert.deepEqual(fresh.events.map(({ event }) => event.type), ["results", "draft", "answer"]);
+    for (const { event } of fresh.events) {
+      const items = (event.searchResults ?? event.result.searchResults).items;
+      assert.equal(items[0].summary, MATURITY_TEXT);
+      assert.equal(items[2].summary, MATURITY_TEXT);
+      assert.match(items[0].id, /^official-[a-f0-9]{16}$/u);
+      assert.equal(items[2].id, items[0].id, "both visible rows refer to the same stable witness");
+      if (event.result) {
+        assert.equal(event.result.answer.intro, MATURITY_TEXT);
+        assert.deepEqual(event.result.answer.introCitations, [1]);
+        assert.deepEqual(event.result.sources.map(({ id, citation, url }) => ({ id, citation, url })), [
+          { id: items[0].id, citation: 1, url: MATURITY_URL },
+        ]);
+      }
+    }
+
+    clock.now = expiresAt;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    assert.deepEqual(replay.events.map(({ seq }) => seq), fresh.events.map(({ seq }) => seq));
+    for (const { event } of replay.events) {
+      const items = (event.searchResults ?? event.result.searchResults).items;
+      assert.equal(items[0].url, MATURITY_URL);
+      assert.equal(items[2].url, MATURITY_URL);
+      assert.ok(!items[0].summary && !items[2].summary);
+      if (event.result) {
+        assert.equal(event.result.answer.eyebrow, "Allikas ei ole enam avaldatav");
+        assert.deepEqual(event.result.answer.introCitations, []);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(replay), /küpsusvanuseni|_sourcePolicy|_contentHash|expiresAt|fallback/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a conflicting duplicate database witness cannot borrow a permissive copy policy", async () => {
+  const clock = { now: Date.now() };
+  const current = storedJobSource({ now: clock.now });
+  const blocked = storedJobSource({ now: clock.now, headerInstances: ["nosnippet"] });
+  assert.equal(blocked.summary, "", "the stored robots policy must remove the blocked row's excerpt");
+  assert.equal(blocked._answerEvidenceEligible, false);
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 2, items: [blocked, current] }),
+    answerSearch: async () => maturityAnswer(current, clock.now),
+  });
+  const { id, key } = jobId("job-db-conflicting-witness");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const final = response.events.find(({ event }) => event.type === "answer").event.result;
+    assert.deepEqual(final.answer.introCitations, []);
+    assert.deepEqual(final.searchResults.items.map(({ url }) => url), [MATURITY_URL, MATURITY_URL]);
+    assert.doesNotMatch(JSON.stringify(response), /küpsusvanuseni|_sourcePolicy|_contentHash/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("conflicting policies for one canonical passage cannot hide behind an ID or URL alias", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const allowed = expiringListing("2026-11-11T12:30:00Z").items[0];
+  const canonicalAlias = "https://keskkonnaportaal.ee/teemad/mets/metsastatistika";
+  for (const url of [EXPIRY_PAGE_URL, canonicalAlias]) {
+    const restrictedPolicy = observeSourcePolicy({
+      requestedUrl: url,
+      finalUrl: url,
+      product: SOURCE_POLICY_PRODUCT,
+      observedAt: EXPIRY_OBSERVED_AT,
+      contentKind: "fetched-html",
+      bodyHash: "a".repeat(64),
+      artifactHash: "b".repeat(64),
+      robotsObservation: { status: "allowed", origin: new URL(url).origin, checkedAt: EXPIRY_OBSERVED_AT },
+      html: '<meta name="robots" content="nosnippet"><main><p>Piiratud sisu.</p></main>',
+      headerInstances: [],
+    });
+    const restricted = {
+      ...allowed,
+      id: "another-public-id",
+      url,
+      metadata: { source_policy: restrictedPolicy },
+    };
+    for (const items of [[allowed, restricted], [restricted, allowed]]) {
+      const { store, run } = storeHarness({
+        now: () => clock.now,
+        listing: async () => ({ total: 2, items }),
+        answerSearch: async () => ({ ...FINAL_ANSWER }),
+      });
+      const { id, key } = jobId(`job-conflict-${url === canonicalAlias ? "alias" : "id"}-${items[0] === allowed ? "a" : "b"}`);
+      try {
+        store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+        const response = await settleJob(store, id, key);
+        const results = response.events.find(({ event }) => event.type === "results").event.searchResults;
+        assert.deepEqual(results.items.map((item) => item.url), items.map((item) => item.url),
+          "both original navigation URLs must remain");
+        assert.equal(results.items.every((item) => !item.summary), true);
+        assert.doesNotMatch(JSON.stringify(response), /2,3 miljonit|Piiratud sisu|source_policy/u);
+      } finally {
+        await store.close();
+      }
+    }
+  }
+});
+
+test("compatible alias snapshots keep both links and their copies until expiry", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = expiringListing("2026-11-11T12:30:00Z").items[0];
+  const alias = {
+    ...source,
+    id: "another-public-id",
+    url: "https://keskkonnaportaal.ee/teemad/mets/metsastatistika",
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 2, items: [source, alias] }),
+  });
+  const { id, key } = jobId("job-compatible-passage-aliases");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    const first = fresh.events.find(({ event }) => event.type === "results").event.searchResults.items;
+    assert.deepEqual(first.map((item) => item.url), [source.url, alias.url]);
+    assert.deepEqual(first.map((item) => item.summary), [EXPIRY_TEXT, EXPIRY_TEXT]);
+    assert.notEqual(first[0].id, first[1].id, "different display IDs must not change passage identity");
+
+    clock.now = Date.parse("2026-11-11T12:30:00Z");
+    const replay = store.poll({ id, key, after: 0 }).body;
+    const items = replay.events.find(({ event }) => event.type === "results").event.searchResults.items;
+    assert.deepEqual(items.map((item) => item.url), [source.url, alias.url]);
+    assert.equal(items.every((item) => !item.summary), true);
+  } finally {
+    await store.close();
+  }
+});
+
+test("different locators within one resource keep their independently permitted passages", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = { ...expiringListing("2026-11-11T12:30:00Z").items[0], locator: "Esimene osa" };
+  const second = {
+    ...source,
+    id: "another-public-id",
+    locator: "Teine osa",
+    summary: "Teine osa kirjeldab metsa kasvu.",
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 2, items: [source, second] }),
+  });
+  const { id, key } = jobId("job-distinct-passage-locators");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    const items = fresh.events.find(({ event }) => event.type === "results").event.searchResults.items;
+    assert.deepEqual(items.map((item) => item.locator), ["Esimene osa", "Teine osa"]);
+    assert.deepEqual(items.map((item) => item.summary), [EXPIRY_TEXT, "Teine osa kirjeldab metsa kasvu."]);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a replayed weather answer expires with the observation rather than its later fetch", async () => {
+  const observedAt = Date.parse("2026-11-11T12:00:00Z");
+  const clock = { now: observedAt + 14 * 60_000 + 59_000 };
+  const query = "Mis on praegune temperatuur Tallinnas?";
+  const xml = `<observations timestamp="${observedAt / 1_000}"><station>`
+    + "<name>Tallinn-Harku</name><longitude>24.6029</longitude><latitude>59.3981</latitude>"
+    + "<airtemperature>14.2</airtemperature><relativehumidity>85</relativehumidity>"
+    + "<airpressure>1008.4</airpressure><windspeed>2.5</windspeed>"
+    + "<windspeedmax>4.1</windspeedmax><precipitations>0</precipitations>"
+    + "</station></observations>";
+  const [weather] = currentWeatherObservationFromXml(query, xml, { now: clock.now });
+  assert.ok(weather);
+  const source = {
+    ...weather,
+    _evidenceStatusAt: new Date(clock.now).toISOString(),
+    fetched_at: new Date(clock.now).toISOString(),
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: query, retrievalQuery: query },
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => publicResponse(
+      composeCurrentWeatherObservationResponse(query, [source], { now: clock.now }),
+      { now: clock.now, copyNow: clock.now },
+    ),
+  });
+  const { id, key } = jobId("job-weather-observation-expiry");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: query }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    const answer = fresh.events.find(({ event }) => event.type === "answer").event.result;
+    assert.match(answer.answer.intro, /14,2 °C/u);
+    assert.equal(answer.sources[0].url, source.url);
+
+    clock.now = observedAt + 15 * 60_000;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    const expiredAnswer = replay.events.find(({ event }) => event.type === "answer").event.result;
+    assert.equal(expiredAnswer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+    assert.doesNotMatch(JSON.stringify(replay), /14,2 °C/u);
+    assert.equal(expiredAnswer.sources[0].url, source.url);
+  } finally {
+    await store.close();
+  }
+});
+
+test("permitted navigation-only corpus snippets cannot revoke a valid official citation", async () => {
+  const clock = { now: Date.now() };
+  const current = storedJobSource({ now: clock.now });
+  const navigation = storedJobSource({
+    now: clock.now,
+    id: "18468",
+    url: "https://kik.ee/et/uudised/metsatoetused",
+    title: "Metsatoetused",
+    summary: "Metsaomanike toetuste kohta saab lugeda avalikust uudisest.",
+  });
+  assert.equal(navigation.summary, "Metsaomanike toetuste kohta saab lugeda avalikust uudisest.");
+  assert.deepEqual(maturityAnswer(navigation, clock.now).sources, [],
+    "a source allowed in the listing is still outside the answer citation allowlist");
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 2, items: [current, navigation] }),
+    answerSearch: async () => maturityAnswer(current, clock.now),
+  });
+  const { id, key } = jobId("job-db-noncitation-navigation");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const final = response.events.find(({ event }) => event.type === "answer").event.result;
+    assert.equal(final.searchResults.items[1].summary, "Metsaomanike toetuste kohta saab lugeda avalikust uudisest.");
+    assert.equal(final.answer.intro, MATURITY_TEXT);
+    assert.deepEqual(final.answer.introCitations, [1]);
+    assert.deepEqual(final.sources.map(({ url }) => url), [MATURITY_URL]);
+  } finally {
+    await store.close();
+  }
+});
 
 test("a withdrawn listing excerpt does not discard an independently current cited answer", async () => {
   const clock = { now: EXPIRY_T0 };

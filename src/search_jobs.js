@@ -558,14 +558,27 @@ export async function readSearchJob(options = {}) {
       onResponse(polled.response);
 
       if (polled.status === 404) {
+        if (polled.data?.code !== "JOB_NOT_FOUND") {
+          // A gateway or routing 404 cannot say whether the job is still running.
+          throw withListing(new SearchJobError("Otsingu olekut ei saanud kontrollida. Proovi uuesti.", {
+            code: "invalid_response",
+            status: 404,
+          }));
+        }
         if (!acknowledged && now() <= graceUntil) {
           delayMs = pollIntervalMs;
           continue;
         }
         // The store does not know this id (or the key is wrong, which is the same
-        // answer on purpose), so nothing is left behind to cancel.
+        // answer on purpose). Without an acknowledgement, it may never have started.
         jobFinished = true;
-        throw withListing(new SearchJobError("Otsingutööd ei leitud. Käivita otsing uuesti.", { code: "job_lost", status: 404 }));
+        const message = acknowledged
+          ? "Otsingutööd ei leitud. Käivita otsing uuesti."
+          : "Otsing ei pruukinud käivituda. Proovi uuesti.";
+        throw withListing(new SearchJobError(message, {
+          code: acknowledged ? "job_lost" : "job_start_unconfirmed",
+          status: 404,
+        }));
       }
       if (polled.status === 409) {
         throw new SearchJobError("Otsingutöö päring erineb algseisust.", { code: "job_conflict", status: 409 });
@@ -586,6 +599,8 @@ export async function readSearchJob(options = {}) {
 
       consecutiveFailures = 0;
       applyBody(polled.response, polled.data);
+      // The create reply may have been lost, but a valid poll proves the job exists.
+      acknowledged = true;
       const finished = terminalOutcome();
       if (finished) return finished;
       delayMs = pollDelay(polled.data);

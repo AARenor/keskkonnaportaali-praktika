@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { reviewedCatalogueCorpusRecords } from "../server/corpus_ingestion.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { observeSourcePolicy } from "../server/source_policy.mjs";
 
@@ -144,27 +145,20 @@ test("a failed refresh drops the evidence standing of the older body", () => {
 });
 
 test("a stored reviewed catalogue row keeps its reviewed evidence facts", () => {
-  const row = {
-    id: 7,
-    title: "Metsaseadus",
-    canonical_url: "https://www.riigiteataja.ee/akt/MS",
-    source_key: "reviewed-catalogue-source",
-    source_tier: "official",
-    content_hash: "d".repeat(64),
-    fetched_at: FETCHED_AT,
-    content: "Metsaseadus sätestab metsa majandamise alused ja metsa kaitse nõuded.",
-    summary: "Metsaseadus sätestab metsa majandamise alused.",
-    metadata: {
-      hydrated: true,
-      source_kind: "reviewed-catalogue",
-      evidence_policy: "versioned",
-      reviewed_at: "2026-09-01T00:00:00.000Z",
-    },
-  };
-  const item = publicSearchItem(row, true);
+  const seed = reviewedCatalogueCorpusRecords()
+    .find(({ metadata }) => metadata.catalogue_id === "forest-management-guide");
+  assert.ok(seed);
+  const item = publicSearchItem({
+    ...seed,
+    id: "7",
+    fetched_at: new Date(FETCHED_AT),
+    published_at: new Date(seed.published_at),
+  }, true);
   assert.equal(item.evidencePolicy, "versioned");
   assert.equal(item._answerEvidenceEligible, true);
-  assert.ok(item.content.length > 0, "a reviewed legal fact is not erased by the source policy");
+  assert.equal(item._sourcePolicy, undefined);
+  assert.equal(item._evidenceStatusAt, seed.metadata.reviewed_at);
+  assert.match(item.content, /metsa inventeerimise/u);
 });
 
 test("a policy that expires after the fetch stops copied output at read time", () => {

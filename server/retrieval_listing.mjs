@@ -45,6 +45,11 @@ export function parsePublicSearchFilters(value = {}, currentYear = new Date().ge
     filters: normalizeSearchFilters({ source, category, year: rawYear, sort }),
   };
 }
+
+export function projectSearchListingCopy(item, now) {
+  return projectSourceCopy(item, { purpose: "snippet", now, limit: 500 });
+}
+
 export function publicSearchListing(listing = {}, options = {}) {
   const now = options?.now ?? Date.now();
   return {
@@ -68,7 +73,7 @@ export function publicSearchListing(listing = {}, options = {}) {
       // The listing publishes one copied field, and only the publisher decision
       // on this exact record releases it. Title, URL, publisher and dates are
       // link metadata and survive a withheld body unchanged.
-      const copy = projectSourceCopy(item, { purpose: "snippet", now, limit: 500 });
+      const copy = projectSearchListingCopy(item, now);
       const fields = Object.fromEntries(PUBLIC_ITEM_FIELDS
         .filter((field) => item[field] !== undefined)
         .map((field) => [field, item[field]]));

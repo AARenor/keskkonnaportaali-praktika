@@ -678,16 +678,28 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
   // user's computer. Specific places, years and forest subjects retain their
   // own evidence requirements.
   const fileDestination = tokens.some((token) => /^(?:arvuti|fail)/u.test(token));
-  const acquisition = tokens.some((token) => /^(?:saa|hanki|votta)/u.test(token));
-  const wantsFile = tokens.some((token) => /^(?:laadi|allalaadi|salvesta|eksport|download)/u.test(token))
-    || (fileDestination && acquisition);
+  const acquisition = tokens.some((token) => /^(?:saa|hanki|votta|leia|leid)/u.test(token));
+  const fileFormat = tokens.some((token) => /^(?:geojson|shapefile|shp|tab)(?:ina|iks|is|it|i)?$/u.test(token));
+  const wantsFile = tokens.some((token) => /^(?:laadi|lae|allalaadi|salvesta|eksport|download)/u.test(token))
+    || tokens.some((token) => /^fail(?:ina|iks|idena|idesse)$/u.test(token))
+    || ((fileDestination || fileFormat) && acquisition);
+  const namesService = tokens.some((token) => /^(?:wfs|wms|qgis|gis)/u.test(token));
+  const wantsMap = tokens.some((token) =>
+    /^(?:kaart(?:i|e|idel|idele|idelt)?|kaard(?:i|il|ile|ilt|iga|id|e|ikiht\w*|irakend\w*))$/u.test(token));
+  const wantsSpatialData = namesService
+    || tokens.some((token) => /^(?:geojson|ruumiandm|ruumikiht|kaart|kaard)/u.test(token));
   if (hasRegistry && !municipalityScope && !regionalScope
     && !/\b(?:19|20)\d{2}\b/u.test(text)
     && !hasNotice && !hasHarvest && !hasStock && !hasIncrement && !hasProtection
     && !/\b(?:kinnistu|katastri|puuliig|vanus|kahjust|omanik)\w*/u.test(text)
-    && (wantsFile || tokens.some((token) => /^(?:wfs|wms|qgis|gis|geojson|ruumiandm|ruumikiht|kaart|kaard)/u.test(token)))) {
-    const namesService = tokens.some((token) => /^(?:wfs|wms|qgis|gis)/u.test(token));
-    return resolved(wantsFile && !namesService ? "forest-register-download" : "forest-register-distribution");
+    && (wantsFile || wantsSpatialData)) {
+    // Both named datasets need the general evidence path, not a forest-only
+    // pack. Keep the scope and privacy exclusions above in force first.
+    if (tokens.some((token) => /^eelis/u.test(token))) return null;
+    if (wantsFile && namesService) return resolved("forest-register-file-and-service");
+    if (wantsFile) return resolved("forest-register-download");
+    if (wantsMap && namesService) return resolved("forest-register-map-and-service");
+    return resolved(wantsMap ? "forest-register-map" : "forest-register-distribution");
   }
 
   if (hasForest && isForestFactCheckIntent(text)) return resolved("forest-fact-check");

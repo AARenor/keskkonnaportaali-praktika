@@ -164,6 +164,71 @@ test("notice filing is an ordered cited procedure and does not claim parcel perm
   }
 });
 
+test("filing guidance cites the decision and waiting period after the submission steps", () => {
+  const answer = buildIntentAnswer({
+    query: "Kuidas esitada metsateatist?",
+    intent: "procedure",
+    topic: "forest_notice",
+    sources: [noticeGuidance],
+  });
+  const permission = answer.parts.find((part) => part.role === "condition");
+  assert.ok(permission);
+  assert.ok(answer.parts.indexOf(permission) > answer.parts.findIndex((part) => part.step === 4));
+  assert.match(permission.text, /10 päeva pärast raiet lubavat otsust/u);
+  assert.match(permission.text, /24 kuu jooksul metsateatise metsaregistris registreerimisest/u);
+  assert.deepEqual(permission.citations, [3]);
+  assert.ok(claimHasVisibleWitness(permission.text, [noticeGuidance.content]));
+});
+
+test("filing guidance also uses the current agency page wording when visible", () => {
+  const passage = "Raietöödega võib alustada 10 päeva möödumisel raiet lubavast otsusest ja raietöid võib teha 24 kuu jooksul.";
+  const source = {
+    ...noticeGuidance,
+    content: noticeGuidance.content.replace(
+      "Töödega võib alustada 10 päeva pärast raiet lubavat otsust ning raie tuleb teha 24 kuu jooksul metsateatise metsaregistris registreerimisest.",
+      passage,
+    ),
+  };
+  const answer = buildIntentAnswer({
+    query: "Kuidas esitada metsateatist?",
+    intent: "procedure",
+    topic: "forest_notice",
+    sources: [source],
+  });
+  const permission = answer.parts.find((part) => part.role === "condition");
+  assert.equal(permission?.text, passage);
+  assert.deepEqual(permission?.citations, [3]);
+});
+
+test("filing guidance does not invent a waiting period when the visible source omits it", () => {
+  const source = {
+    ...noticeGuidance,
+    content: noticeGuidance.content.replace(
+      "Töödega võib alustada 10 päeva pärast raiet lubavat otsust ning raie tuleb teha 24 kuu jooksul metsateatise metsaregistris registreerimisest. ",
+      "",
+    ),
+  };
+  const answer = buildIntentAnswer({
+    query: "Kuidas esitada metsateatist?",
+    intent: "procedure",
+    topic: "forest_notice",
+    sources: [source],
+  });
+  assert.equal(answer.parts.some((part) => part.role === "condition"), false);
+  assert.deepEqual(answer.parts.filter((part) => part.role === "step").map((part) => part.step), [1, 2, 3, 4]);
+});
+
+test("notice requirements do not acquire filing procedure waiting period advice", () => {
+  const answer = buildIntentAnswer({
+    query: "Millal tuleb metsateatis esitada?",
+    intent: "conditions",
+    topic: "forest_notice",
+    sources: [noticeGuidance],
+  });
+  assert.ok(answer);
+  assert.doesNotMatch([answer.intro, ...answer.parts.map((part) => part.text)].join(" "), /10 päeva pärast raiet lubavat otsust/u);
+});
+
 test("property specific notice filing retains the cited registry lookup guidance", () => {
   const answer = buildIntentAnswer({
     query: "Kuidas esitada metsateatist oma kinnistule?",

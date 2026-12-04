@@ -320,6 +320,10 @@ function noticeProcedure(query, sources) {
   const reviewDuration = asksReviewDuration
     ? sourceText(source).match(/Keskkonnaamet vaatab teatise läbi \d{1,3} tööpäeva jooksul; kui vaja kooskõlastust või ekspertiisi, võib menetlus kesta kuni \d{1,3} tööpäeva\./iu)?.[0] || ""
     : "";
+  const startOfWork = [
+    "Töödega võib alustada 10 päeva pärast raiet lubavat otsust ning raie tuleb teha 24 kuu jooksul metsateatise metsaregistris registreerimisest.",
+    "Raietöödega võib alustada 10 päeva möödumisel raiet lubavast otsusest ja raietöid võib teha 24 kuu jooksul.",
+  ].find((sentence) => sourceText(source).includes(sentence)) || "";
   const selectedEvidence = [procedureIntro, ...steps.map((item) => item.text), propertyGuide, reviewDuration].join(" ");
   if (!answersNoticeQualifiers(query, selectedEvidence)) return null;
   return answer({
@@ -329,6 +333,7 @@ function noticeProcedure(query, sources) {
     introCitations: [citation],
     parts: [
       ...steps.map((item) => ({ title: `Samm ${item.step}`, text: item.text, citations: [citation], role: "step", step: item.step })),
+      ...(startOfWork ? [{ title: "Millal võib raiet alustada?", text: startOfWork, citations: [citation], role: "condition" }] : []),
       ...(propertyGuide ? [{ title: "Konkreetse kinnistu andmed", text: propertyGuide, citations: [citation], role: "context" }] : []),
       ...(reviewDuration ? [{ title: "Menetlusaeg", text: reviewDuration, citations: [citation], role: "context" }] : []),
     ],

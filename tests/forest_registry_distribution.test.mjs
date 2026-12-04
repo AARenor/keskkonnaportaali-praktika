@@ -30,11 +30,8 @@ for (const query of [
       assert.match(text, /alla laadida/iu);
       assert.match(text, /andmed ja kaart/iu);
       assert.match(text, /register\.keskkonnaportaal\.ee\/register/iu);
-      assert.doesNotMatch(text, /\bwfs\b/iu);
     } else {
       assert.match(text, /wfs/iu);
-      assert.match(text, /(?:loo|luua|lisa|lisada)[\s\S]*ühendus/iu);
-      assert.match(text, /vali[\s\S]*kiht/iu);
       assert.match(text, /gsavalik\.envir\.ee\/geoserver\/metsaregister\/ows/iu);
     }
     assert.ok(result.sources.some((source) => citations.has(source.citation)

@@ -2758,6 +2758,8 @@ function resetFanoutWiringHarness({ subqueries = [], documents = [] } = {}) {
   globalThis.__corpusWiringCalls = [];
   globalThis.__corpusWiringDocuments = [fanoutWiringDocument("fanout-wiring-local")];
   globalThis.__fanoutRankingCalls = [];
+  globalThis.__officialWiringCalls = [];
+  globalThis.__indicatorWiringCalls = [];
 }
 
 function registerFanoutWiringHooks() {
@@ -2767,7 +2769,7 @@ function registerFanoutWiringHooks() {
     resolve(specifier, context, nextResolve) {
       const parent = String(context.parentURL || "");
       if (!parent.includes(FANOUT_WIRING_MARKER)) return nextResolve(specifier, context);
-      if (["./corpus_fanout.mjs", "./corpus_runtime.mjs", "./retrieval_ranking.mjs"].includes(specifier)) {
+      if (["./corpus_fanout.mjs", "./corpus_runtime.mjs", "./retrieval_ranking.mjs", "./integrations.mjs", "./indicators.mjs"].includes(specifier)) {
         const url = new URL(specifier, parent).href;
         return { url: `${url}?${FANOUT_WIRING_MARKER}`, shortCircuit: true };
       }
@@ -2843,6 +2845,30 @@ function registerFanoutWiringHooks() {
           `,
         };
       }
+      if (base.endsWith("/server/integrations.mjs")) {
+        return {
+          format: "module",
+          shortCircuit: true,
+          source: `
+            export async function searchOfficialSites(query) {
+              globalThis.__officialWiringCalls.push(query);
+              return { documents: [] };
+            }
+          `,
+        };
+      }
+      if (base.endsWith("/server/indicators.mjs")) {
+        return {
+          format: "module",
+          shortCircuit: true,
+          source: `
+            export async function loadStructuredIndicatorDocuments(query) {
+              globalThis.__indicatorWiringCalls.push(query);
+              return [];
+            }
+          `,
+        };
+      }
       return nextLoad(url, context);
     },
   });
@@ -2864,6 +2890,69 @@ function fanoutWiringOptions({ page = 1, filters = { source: "official" } } = {}
     clientKey: "fanout-wiring-test",
   };
 }
+
+async function assertPersonalPreambleRetrieval(query, publicQuery) {
+  const originalFanout = process.env.AI_MODE_FANOUT_ENABLED;
+  try {
+    process.env.AI_MODE_FANOUT_ENABLED = "true";
+    resetFanoutWiringHarness();
+    const { prepareRankedSearchResults } = await loadFanoutWiredRetrieval();
+    const options = fanoutWiringOptions();
+    const first = await prepareRankedSearchResults(query, options);
+    assert.ok(first.windowId);
+    assert.ok(globalThis.__corpusWiringCalls.length > 0);
+    assert.ok(globalThis.__corpusWiringCalls.every((call) => call.query === publicQuery));
+    assert.deepEqual(globalThis.__fanoutWiringCalls.map((call) => call.query), [publicQuery]);
+    assert.deepEqual(globalThis.__indicatorWiringCalls, [publicQuery]);
+    assert.ok(globalThis.__officialWiringCalls.length > 0);
+    assert.ok(globalThis.__officialWiringCalls.every((value) => !/pärisin|vanaisalt|sain|emalt|sügisel|suvel/iu.test(value)));
+
+    globalThis.__corpusWiringCalls = [];
+    const second = await prepareRankedSearchResults(query, { ...options, page: 2, windowId: first.windowId });
+    assert.equal(second.status, "ready");
+    assert.ok(globalThis.__corpusWiringCalls.length > 0);
+    assert.ok(globalThis.__corpusWiringCalls.every((call) => call.query === publicQuery));
+  } finally {
+    if (originalFanout === undefined) delete process.env.AI_MODE_FANOUT_ENABLED;
+    else process.env.AI_MODE_FANOUT_ENABLED = originalFanout;
+  }
+}
+
+test("qualified forest restrictions search only the public question on both pages", async () => {
+  await assertPersonalPreambleRetrieval(
+    "Pärisin vanaisalt metsa ja tahan sügisel puid langetada. Millised metsaraie piirangud kehtivad kaitsealal?",
+    "Millised metsaraie piirangud kehtivad kaitsealal?",
+  );
+  resetFanoutWiringHarness();
+  const { prepareRankedSearchResults } = await loadFanoutWiredRetrieval();
+  const blocked = await prepareRankedSearchResults(
+    "Pärisin vanaisalt metsa kaitsealal ja tahan sügisel puid langetada. Mida pean enne ametile esitama?",
+    fanoutWiringOptions(),
+  );
+  assert.equal(blocked.mode, "blocked-before-retrieval");
+  assert.equal(globalThis.__corpusWiringCalls.length, 0);
+  assert.equal(globalThis.__fanoutWiringCalls.length, 0);
+  assert.equal(globalThis.__indicatorWiringCalls.length, 0);
+  assert.equal(globalThis.__officialWiringCalls.length, 0);
+});
+
+test("qualified filing and restriction search retains both requests without the preamble", async () => {
+  await assertPersonalPreambleRetrieval(
+    "Sain emalt metsamaa ja plaanin järgmisel suvel oma metsas puid raiuda. Kuidas esitada metsateatist kaitsealal ja millised metsaraie piirangud kehtivad seal?",
+    "Kuidas esitada metsateatist kaitsealal ja millised metsaraie piirangud kehtivad seal?",
+  );
+  resetFanoutWiringHarness();
+  const { prepareRankedSearchResults } = await loadFanoutWiredRetrieval();
+  const blocked = await prepareRankedSearchResults(
+    "Ostsin liira tolveni metsamaa ja tahan sügisel puid raiuda. Kuidas esitada metsateatist kaitsealal?",
+    fanoutWiringOptions(),
+  );
+  assert.equal(blocked.mode, "blocked-before-retrieval");
+  assert.equal(globalThis.__corpusWiringCalls.length, 0);
+  assert.equal(globalThis.__fanoutWiringCalls.length, 0);
+  assert.equal(globalThis.__indicatorWiringCalls.length, 0);
+  assert.equal(globalThis.__officialWiringCalls.length, 0);
+});
 
 test("page 1 fanout documents enter evidence with a private count field only", async () => {
   const subqueries = ["fanout-token-subquery-one", "fanout-token-subquery-two"];

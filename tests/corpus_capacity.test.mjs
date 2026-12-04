@@ -218,10 +218,11 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
     process.env.DATABASE_SSL_MODE = "disable";
     process.env.SEARCH_HASH_SECRET = randomBytes(32).toString("base64");
     process.env.CORPUS_MAX_ROWS = "20000";
-    const [storage, hydration, ingestion] = await Promise.all([
+    const [storage, hydration, ingestion, { observeSourcePolicy }] = await Promise.all([
       import("../server/corpus_storage.mjs"),
       import("../server/corpus_hydration.mjs"),
       import("../server/corpus_ingestion.mjs"),
+      import("../server/source_policy.mjs"),
     ]);
     const {
       CORPUS_CAPACITY_VERSION,
@@ -423,21 +424,77 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
         sourceKey: "portal-catalog",
         fetchedAt,
       });
+      const current = records.find(({ metadata }) => metadata.catalogue_id === "forest-growth-stage-maturity");
+      assert.ok(current && current !== crawled);
+      const restricted = records.find((record) => record !== crawled && record !== current);
+      assert.ok(restricted);
+      const reviewedUrl = await insertDocument(admin, {
+        externalId: current.external_id,
+        url: current.canonical_url,
+        title: current.title,
+        content: "Vana arenguklasside kirjeldus, mille uus ülevaatus asendas.",
+        sourceKey: REVIEWED_CATALOGUE_SOURCE_KEY,
+        metadata: { ...current.metadata, reviewed_at: fetchedAt },
+        fetchedAt,
+      });
+      const restrictedPolicy = observeSourcePolicy({
+        requestedUrl: restricted.canonical_url,
+        observedAt: fetchedAt,
+        contentKind: "fetched-html",
+        bodyHash: createHash("sha256").update("<meta name='robots' content='noindex'>").digest("hex"),
+        artifactHash: createHash("sha256").update("").digest("hex"),
+        robotsObservation: {
+          status: "allowed",
+          origin: new URL(restricted.canonical_url).origin,
+          checkedAt: fetchedAt,
+        },
+        html: "<html><head><meta name='robots' content='noindex'></head><body></body></html>",
+        headerInstances: [],
+      });
+      const publisherMetadata = { robots_noindex: true, source_policy: restrictedPolicy };
+      const restrictedUrl = await insertDocument(admin, {
+        externalId: "catalogue-restricted",
+        url: restricted.canonical_url,
+        content: "",
+        metadata: publisherMetadata,
+        fetchedAt,
+      });
       await seedReviewedCatalogueDocuments(admin, null);
       const preserved = await admin.query(`
-        SELECT content, content_hash, fetched_at
+        SELECT source_key, metadata, content, content_hash, fetched_at
         FROM practice_corpus_documents
         WHERE canonical_url = $1
       `, [url]);
+      assert.equal(preserved.rows[0].source_key, "portal-catalog");
+      assert.equal(preserved.rows[0].metadata.source_kind, undefined);
       assert.equal(preserved.rows[0].content, crawledContent);
       assert.equal(preserved.rows[0].content_hash, crawledHash);
       assert.equal(preserved.rows[0].fetched_at.getTime(), Date.parse(fetchedAt));
+
+      const renewed = await admin.query(`
+        SELECT summary, content, content_hash, metadata
+        FROM practice_corpus_documents WHERE canonical_url = $1
+      `, [reviewedUrl]);
+      assert.deepEqual(renewed.rows[0], {
+        summary: current.summary,
+        content: current.content,
+        content_hash: current.content_hash,
+        metadata: current.metadata,
+      });
+      const unchanged = await admin.query(`
+        SELECT content, source_key, metadata, fetched_at
+        FROM practice_corpus_documents WHERE canonical_url = $1
+      `, [restrictedUrl]);
+      assert.equal(unchanged.rows[0].content, "");
+      assert.equal(unchanged.rows[0].source_key, "official-page-hydration");
+      assert.deepEqual(unchanged.rows[0].metadata, publisherMetadata);
+      assert.equal(unchanged.rows[0].fetched_at.getTime(), Date.parse(fetchedAt));
 
       await admin.query(`
         DELETE FROM practice_corpus_documents
         WHERE source_key = $1
           AND canonical_url <> $2
-      `, [REVIEWED_CATALOGUE_SOURCE_KEY, url]);
+      `, [REVIEWED_CATALOGUE_SOURCE_KEY, reviewedUrl]);
       const beforeFill = await readCapacity(admin);
       const fillerRows = 20_000 - beforeFill.rowCount;
       assert.ok(fillerRows > 0);
@@ -474,7 +531,7 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
 
       const seeded = await seedReviewedCatalogueDocuments(admin, null);
       assert.equal(seeded.seeded, 1);
-      assert.equal(seeded.capacityDropped, records.length - 1);
+      assert.equal(seeded.capacityDropped, records.length - 3);
       const afterUrls = new Set((await admin.query(
         "SELECT canonical_url FROM practice_corpus_documents",
       )).rows.map((row) => row.canonical_url));

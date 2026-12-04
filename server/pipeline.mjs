@@ -1,4 +1,4 @@
-import { currentLawPurposeDescription, forestLawVersionStamp } from "./law-texts.mjs";
+import { currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, forestLawVersionStamp } from "./law-texts.mjs";
 import { asksOnlyForestAmount, withForestContextChart } from "./forest-series.mjs";
 import { composeHarvestShareResponse } from "./harvest-share.mjs";
 import { composeProtectedNoticeFollowUp } from "./protected_notice_followup.mjs";
@@ -11,7 +11,7 @@ import {
 } from "./integrations.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { assertAnswerAddressesQuery } from "./llm_answer_validation.mjs";
-import { buildEvidencePack } from "./evidence-pack.mjs";
+import { buildEvidencePack, evidencePackMatchesSources } from "./evidence-pack.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
 import { composeEelisEmajogiPublicWatercourseResponse, composeEelisNaturaSiteResponse } from "./eelis.mjs";
@@ -54,7 +54,7 @@ import { resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { prepareRankedSearchResults } from "./retrieval.mjs";
 import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isForestNoticeFilingPassage, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
-import { noticeFilingCandidate } from "./notice_query.mjs";
+import { noticeFilingCandidate, volunteeredNoticePersonalPreamble } from "./notice_query.mjs";
 import {
   assessSearchQuery,
   isForestRelatedQuery,
@@ -88,6 +88,7 @@ import { configuredAnswerBudgetMs } from "./request-budget.mjs";
 import { analyzeQueryIntent, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { buildIntentAnswer } from "./answer_templates.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
+import { asksForFellingComparisonPurpose, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { readSearchAnswerCache, createSearchAnswerCacheRevision, prepareSearchAnswerCacheResponse, writeSearchAnswerCache } from "./search_cache_stage.mjs";
 import { searchUsageTelemetry } from "./search_usage_projection.mjs";
@@ -166,7 +167,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v118-natural-forestry-questions";
+export const SEARCH_RESPONSE_REVISION = "answer-v119-grounded-forestry-replay";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -403,6 +404,19 @@ function selectIntentTemplateDocuments(query, classification, documents = [], co
   return documents.filter((_, index) => citations.has(index + 1));
 }
 
+function lawDescriptionWitness(description, source) {
+  if (!source) return null;
+  const copy = projectSourceCopy(source, { purpose: "evidence", limit: SOURCE_EVIDENCE_BODY_CHARS });
+  if (!copy.permitted || !copy.fields.content) return null;
+  const compact = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const windows = splitTextPassages(sanitizeLlmEvidenceText(copy.fields.content)).map(compact);
+  const spans = (description.witnessSpans || splitTextPassages(description.minimumText))
+    .map((span) => compact(sanitizeLlmEvidenceText(span)));
+  const passages = spans.map((span) => span && windows.find((window) => window.includes(span)));
+  if (!spans.length || passages.some((passage) => !passage)) return null;
+  return { documentId: source.id, ...sourceEvidenceBinding(source), passages: [...new Set(passages)] };
+}
+
 // Reserve the permitted source windows for both purposes, even when they
 // occupy different parts of the same long statutory section. Other sources,
 // including the notice rule, still share the normal pack and copy limits.
@@ -411,22 +425,12 @@ function compoundEvidencePlan(plan, sources) {
   if (!comparison) return null;
   const descriptions = comparison.subjects.map((subject) => currentLawPurposeDescription(subject, sources));
   if (descriptions.some((description) => !description)) return null;
-  const compact = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
   const roleWitnesses = {};
   for (const [index, description] of descriptions.entries()) {
     const source = sources.find((item) => item.id === description.sourceId && item.url === description.sourceUrl);
-    if (!source) return null;
-    const copy = projectSourceCopy(source, { purpose: "evidence", limit: SOURCE_EVIDENCE_BODY_CHARS });
-    if (!copy.permitted || !copy.fields.content) return null;
-    const windows = splitTextPassages(sanitizeLlmEvidenceText(copy.fields.content)).map(compact);
-    const spans = (description.witnessSpans || []).map((span) => compact(sanitizeLlmEvidenceText(span)));
-    const passages = spans.map((span) => windows.find((window) => window.includes(span)));
-    if (!spans.length || passages.some((passage) => !passage)) return null;
-    roleWitnesses[`compound-purpose-${index + 1}`] = {
-      documentId: source.id,
-      ...sourceEvidenceBinding(source),
-      passages: [...new Set(passages)],
-    };
+    const witness = lawDescriptionWitness(description, source);
+    if (!witness) return null;
+    roleWitnesses[`compound-purpose-${index + 1}`] = witness;
   }
   return { requiredRoles: Object.keys(roleWitnesses), roleWitnesses };
 }
@@ -521,12 +525,97 @@ function finalizeCompoundTemplate(draft, plan, query, evidencePack) {
     };
   }
   delete combined.evidence.offTargetIntro;
-  combined.evidence.compoundValidation = {
+  return rememberValidatedCompoundAnswer(combined, query);
+}
+
+function rememberValidatedCompoundAnswer(result, query) {
+  result.evidence.compoundValidation = {
     query,
-    answer: JSON.stringify(combined.answer),
-    clarification: combined.clarification,
+    answer: JSON.stringify(result.answer),
+    clarification: result.clarification,
   };
-  return combined;
+  return result;
+}
+
+function fellingComparisonGap(subjects, supportedKinds, asksPurpose) {
+  const missing = [];
+  const includes = (type) => subjects.includes(type);
+  const shown = (kind) => supportedKinds.has(kind);
+  if (includes("lageraie") && !shown("renewal-family")) {
+    if (includes("uuendusraie")) missing.push("lageraie ja uuendusraie seost");
+    else if (!shown("clearcut-activity")) missing.push("lageraiet");
+  }
+  if ((asksPurpose || (includes("uuendusraie") && includes("harvendusraie"))) && !shown("renewal-purpose")) {
+    missing.push(includes("uuendusraie") || shown("renewal-family") ? "uuendusraie eesmärki" : "lageraie eesmärki");
+  }
+  if (includes("harvendusraie") && (!shown("thinning-family") || !shown("thinning-purpose"))) {
+    missing.push(shown("thinning-family") ? "harvendusraie eesmärki"
+      : shown("thinning-purpose") ? "harvendusraie liigitust" : "harvendusraiet");
+  }
+  if (!missing.length) return null;
+  const detail = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} ega ${missing.at(-1)}`;
+  return `Leitud allikad ei selgita ${detail}.`;
+}
+
+function composeFellingTypeComparison(query, retrievalQuery, subjects, listing) {
+  const asksPurpose = asksForFellingComparisonPurpose(query);
+  // The classification and each purpose must come from the same sources
+  // that the listing handed to the reader, not the hidden candidate pool.
+  const documents = evidenceDocumentsFromListing({ items: (listing.items || [])
+    .filter((source) => source?._lawSection && resultMatchesFilters(source, listing.appliedFilters)) });
+  const descriptions = currentLawFellingTypeComparisonClaims(subjects, documents);
+  const sources = [...new Set(descriptions.map(({ sourceId, sourceUrl }) =>
+    documents.find((source) => source.id === sourceId && source.url === sourceUrl)).filter(Boolean))];
+  const draft = composeSearchResponse(query, sources, {
+    answerable: false,
+    clarification: fellingComparisonGap(subjects, new Set(), asksPurpose),
+    evidenceKind: "felling-type-comparison",
+    total: Number(listing.total || 0),
+  });
+  const sourceFor = (description) => draft.sources.find((source) =>
+    source.id === description.sourceId && source.url === description.sourceUrl);
+  const roleWitnesses = {};
+  for (const description of descriptions) {
+    const witness = lawDescriptionWitness(description, sourceFor(description));
+    if (witness) roleWitnesses[description.kind] = witness;
+  }
+  const buildPack = (witnesses) => buildEvidencePack({
+    sources: draft.sources,
+    query: retrievalQuery,
+    plan: { requiredRoles: Object.keys(witnesses), roleWitnesses: witnesses, requiredOnly: true },
+  });
+  let pack = buildPack(roleWitnesses);
+  // If a reserved passage did not fit or could not be published, rebuild
+  // with only the surviving roles; missing support never erases a sound side.
+  if (!pack.complete && Object.keys(pack.roleWitnesses).length) pack = buildPack(pack.roleWitnesses);
+  draft.evidence.sourceEvidencePack = pack;
+  if (!evidencePackMatchesSources(pack, draft.sources)) return draft;
+
+  const claims = descriptions.flatMap((description) => {
+    const source = sourceFor(description);
+    const witness = pack.roleWitnesses[description.kind];
+    const text = readablePurpose(description);
+    return source && witness && claimHasVisibleWitness(text, witness.passages, text, query)
+      ? [{ kind: description.kind, text, citations: [source.citation] }]
+      : [];
+  });
+  if (!claims.length) return draft;
+  const [intro, ...parts] = claims;
+  const result = attachEvidenceExcerpts({
+    ...draft,
+    answer: {
+      eyebrow: "Allikapõhine vastus",
+      title: draft.answer.title,
+      intro: intro.text,
+      introCitations: intro.citations,
+      parts: parts.map(({ text, citations }) => ({ title: "", text, citations })),
+      note: "",
+      format: "compound",
+    },
+    clarification: fellingComparisonGap(subjects, new Set(claims.map(({ kind }) => kind)), asksPurpose),
+    evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true },
+  }, retrievalQuery, pack);
+  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : draft;
 }
 
 
@@ -551,6 +640,10 @@ export async function createPortalDraft(query, {
     filters: { sort },
   });
   const templateQuery = noticeFilingCandidate(query) || query;
+  const fellingTypes = plainFellingTypeComparisonSubjects(templateQuery);
+  if (fellingTypes.length && assessSearchQuery(templateQuery).kind === "answerable") {
+    return composeFellingTypeComparison(query, retrievalQuery, fellingTypes, listing);
+  }
   const intentClassification = analyzeQueryIntent(templateQuery);
   const compoundPlan = compoundTemplatePlan(templateQuery);
   const candidates = conventionalEvidenceDocumentsFromListing(listing)
@@ -1118,6 +1211,7 @@ async function searchWithinBudget(cleanQuery, {
   conversationContext = "",
   llmClientKey = "unknown",
   useCache = true,
+  retainRequest,
   onDraft,
   onPrivateDraft,
   onModelStart,
@@ -1139,7 +1233,7 @@ async function searchWithinBudget(cleanQuery, {
     ...(searchResults?.appliedFilters || {}),
     ...(filters || {}),
   };
-  const cacheEnabled = useCache && !String(conversationContext || "").trim()
+  const cacheEnabled = retainRequest && useCache && !String(conversationContext || "").trim()
     && !compoundTemplatePlan(cleanQuery)
     && isSearchCacheEnabled() && !isCurrentWeatherObservationQuery(cleanQuery);
   const cacheRevision = createSearchAnswerCacheRevision({
@@ -1506,7 +1600,7 @@ async function searchWithinBudget(cleanQuery, {
   }
 
   const fanoutCounts = fanoutCountsFromListing(searchResults);
-  if (requestCanStillPersist({ signal, deadlineAt })) {
+  if (retainRequest && requestCanStillPersist({ signal, deadlineAt })) {
     await retainSearchPersistence(persistSearch({
       query: cleanQuery,
       response,
@@ -1837,8 +1931,8 @@ export async function searchEnvironmentLive(query, options = {}) {
   if (directAssessment.kind === "out-of-scope" && !validatedEllipticalFollowUp) {
     return publicResponse(composeScopeResponse(cleanQuery, directAssessment), { now: startedAt });
   }
-  const filingCandidate = retrievalInput.query === cleanQuery ? noticeFilingCandidate(cleanQuery) : null;
-  const safeRetrievalQuery = filingCandidate || retrievalInput.query;
+  const filingCandidate = noticeFilingCandidate(cleanQuery);
+  const safeRetrievalQuery = retrievalInput.query === cleanQuery && filingCandidate ? filingCandidate : retrievalInput.query;
   const contextInput = canonicalizePublicSearchQuery(options.conversationContext || "", {
     maximumLength: 1_400,
   });
@@ -1923,6 +2017,8 @@ export async function searchEnvironmentLive(query, options = {}) {
     conversationContext: safeConversationContext,
     llmClientKey: options.llmClientKey || "unknown",
     useCache: options.useCache !== false,
+    // The reply echoes the owner's wording. Keep it out of shared caches and history.
+    retainRequest: !filingCandidate && !volunteeredNoticePersonalPreamble(cleanQuery),
     onDraft: captureGroundedDraft,
     onPrivateDraft: capturePrivateDraft,
     onModelStart: () => {

@@ -1,3 +1,8 @@
+import { createHmac, randomBytes } from "node:crypto";
+
+// Pagination lives in this process only. Keep neither the wording nor a guessable hash.
+const paginationSecret = randomBytes(32);
+
 // 128 candidate IDs cover two maximum 50 item pages and leave 28 for reranking.
 export const LISTING_WINDOW_CANDIDATE_LIMIT = 128;
 const LISTING_WINDOW_MAX_PAGES = 2;
@@ -30,13 +35,13 @@ export function listingWindowKey({
     .map((value) => String(value || ""))
     .filter(Boolean))]
     .sort();
-  return JSON.stringify([
+  return createHmac("sha256", paginationSecret).update(JSON.stringify([
     String(query || ""),
     normalizedFilters(filters),
     String(revision || ""),
     Boolean(includeContent),
     excluded,
-  ]);
+  ])).digest("base64url");
 }
 
 export function getBoundListingWindow(cache, options = {}) {

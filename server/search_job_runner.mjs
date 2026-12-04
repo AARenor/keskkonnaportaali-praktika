@@ -9,9 +9,9 @@
 //
 // This module never reaches the network and never touches an Express request.
 
-import { stablePublicResultId } from "./retrieval_listing.mjs";
-import { publicSourceWitnessKey } from "./source-identity.mjs";
-import { extractSourceText } from "./source_policy.mjs";
+import { officialCitationUrlEligibility } from "./citation-policy.mjs";
+import { projectSearchListingCopy, stablePublicResultId } from "./retrieval_listing.mjs";
+import { sourceComparisonWitnessKey, sourceEvidenceBinding } from "./source-identity.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
   publicationCopyExpiry,
@@ -57,41 +57,52 @@ function linksOnlyListing(listing) {
   };
 }
 
-// The listing's private records carry the policy, while the public items carry
-// the text actually shown. Bind the two by position, exact URL, stable ID and
-// witness before using a record's expiry. A missing or ambiguous binding fails
-// closed rather than borrowing another source's permission.
-function listingCopyExpiry(listing, rawItems) {
+function sameEvidenceSnapshot(left, right) {
+  if (left === right) return true;
+  const first = sourceEvidenceBinding(left);
+  const second = sourceEvidenceBinding(right);
+  return first.version === second.version && first.snapshotHash === second.snapshotHash;
+}
+
+// Prove each copied excerpt against its own raw row, not another occurrence of
+// the same URL or public ID. Compare duplicates by canonical passage witness so
+// display IDs and URL aliases cannot hide conflicting copies of that passage.
+function listingCopyExpiry(listing, rawItems, now) {
   if (!listing) return null;
   if (!Array.isArray(listing.items) || listing.items.length !== rawItems.length) return 0;
   const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
   if (links.length !== rawItems.length) return 0;
   const visible = [];
-  const seen = new Set();
+  const seen = new Map();
   for (let index = 0; index < rawItems.length; index += 1) {
     const source = rawItems[index];
     const item = listing.items[index];
     if (!source || typeof source !== "object" || !item || typeof item !== "object") return 0;
     if (Object.keys(item).some((key) => key !== "summary" && key !== "topics"
       && !Object.hasOwn(links[index], key))) return 0;
-    const summary = item.summary;
-    if (summary !== undefined && typeof summary !== "string") return 0;
-    if (!summary && !source.summary) continue;
-
-    const witness = publicSourceWitnessKey(source);
+    const summary = item.summary ?? "";
+    if (item.summary !== undefined && typeof item.summary !== "string") return 0;
+    const witness = sourceComparisonWitnessKey(source);
     const id = stablePublicResultId(source);
-    const identity = JSON.stringify([id, source.url, source.locator ?? null]);
-    if (!witness || !id || seen.has(identity)
-      || item.id !== id || item.url !== source.url || item.locator !== source.locator
-      || publicSourceWitnessKey(item) !== witness) return 0;
-    seen.add(identity);
-
-    if (summary) {
-      const original = String(source.summary ?? "");
-      const extracted = extractSourceText(original).normalize("NFKC");
-      if (original.trim() !== summary && !extracted.startsWith(summary)) return 0;
-      visible.push(source);
+    if (!witness || !id || item.id !== id || item.url !== source.url
+      || item.locator !== source.locator || sourceComparisonWitnessKey(item) !== witness) {
+      if (summary || source.summary) return 0;
+      continue;
     }
+
+    // The listing may show a navigation snippet from a site outside the
+    // citation allowlist, but only with its own verified publisher policy.
+    // Answer sources still cross the independent official citation gate.
+    const copy = summary ? projectSearchListingCopy(source, now) : null;
+    if (summary && (!copy.permitted || copy.fields.summary !== summary
+      || (!copy.binding && !officialCitationUrlEligibility(source.url).eligible))) return 0;
+
+    const previous = seen.get(witness);
+    if (previous && (previous.summary || summary)
+      && (previous.summary !== summary || previous.binding !== copy?.binding
+        || !sameEvidenceSnapshot(previous.source, source))) return 0;
+    if (!previous) seen.set(witness, { source, summary, binding: copy?.binding });
+    if (summary) visible.push(source);
   }
   return publicationCopyExpiry({ sources: visible });
 }
@@ -99,13 +110,13 @@ function listingCopyExpiry(listing, rawItems) {
 // The answer carries its own expiry. A listing adds only the windows behind the
 // snippets that this event actually publishes, not windows for already withheld
 // text in the private listing.
-function eventExpiryBound({ payload, rawListing }) {
+function eventExpiryBound({ payload, rawListing, now }) {
   const card = payload?.result ?? null;
   const rawItems = Array.isArray(rawListing?.items) ? rawListing.items : [];
   return earliestBound(
     card ? publicationCopyExpiry(card) : null,
-    listingCopyExpiry(payload?.searchResults, rawItems),
-    listingCopyExpiry(card?.searchResults, rawItems),
+    listingCopyExpiry(payload?.searchResults, rawItems, now),
+    listingCopyExpiry(card?.searchResults, rawItems, now),
   );
 }
 
@@ -129,8 +140,8 @@ function eventFallback(payload) {
   };
 }
 
-function expiryOptionsFor({ payload, rawListing }) {
-  const bound = eventExpiryBound({ payload, rawListing });
+function expiryOptionsFor({ payload, rawListing, now }) {
+  const bound = eventExpiryBound({ payload, rawListing, now });
   if (!Number.isFinite(bound)) return undefined;
   // Both or neither: a window the reader cannot be protected from is worse than
   // no window at all, so the replacement is built with the bound.
@@ -213,7 +224,7 @@ export function createSearchJobRun({
       // replacement. The bound is read before the symbol is stripped and then
       // travels only as the store's own argument.
       const emitEvent = (type, payload) => {
-        const options = expiryOptionsFor({ payload, rawListing });
+        const options = expiryOptionsFor({ payload, rawListing, now: now() });
         const clean = payload?.result
           ? { ...payload, result: withoutExpirySymbol(payload.result) }
           : payload;
@@ -226,6 +237,7 @@ export function createSearchJobRun({
           },
         },
         heartbeatMs: 0,
+        now,
         answerStartBy: now() + listingWindow({ remainingMs: deadlineAt - now() }),
         isAborted: () => signal.aborted,
         onListingSettled: releaseAdmission,

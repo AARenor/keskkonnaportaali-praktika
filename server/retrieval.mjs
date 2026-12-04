@@ -9,12 +9,12 @@ import { loadStructuredIndicatorDocuments } from "./indicators.mjs";
 import { buildDiscoveryQueries } from "./search.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { waitForPendingForestLaw } from "./law-texts.mjs";
-import { noticeFilingCandidate } from "./notice_query.mjs";
+import { noticeFilingCandidate, volunteeredNoticePersonalPreamble } from "./notice_query.mjs";
 import {
   assessSearchQuery,
   isForestRelatedQuery,
 } from "./search_query_assessment.mjs";
-import { containsPrivatePersonLookup } from "./search_query_privacy.mjs";
+import { containsPrivatePersonLookup, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import { officialServiceCatalogueDocuments } from "./search_catalogue.mjs";
 import { forestEvidenceIntent } from "./search_query_terms.mjs";
 import {
@@ -86,13 +86,19 @@ export async function prepareRankedSearchResults(query, {
   const assessment = assessSearchQuery(query);
   const privatePersonLookup = canonicalInput.ok
     && (containsPrivatePersonLookup(query) || containsPrivatePersonLookup(acceptedQuery));
+  const personalPreamble = canonicalInput.ok
+    && (volunteeredNoticePersonalPreamble(query) || volunteeredNoticePersonalPreamble(acceptedQuery));
+  const publicPersonalQuery = personalPreamble && !privatePersonLookup && assessment.kind !== "out-of-scope"
+    ? minimizePublicProviderQuery(query)
+    : "";
   // Do not send private-person, injection, or other explicitly out-of-scope
   // queries to PostgreSQL or any external discovery provider. This guard is
   // deliberately inside retrieval so every current and future route inherits
   // it even if a caller forgets to classify first. Keep the direct privacy
   // predicate independent from the broader assessment result so an allowlist
   // regression cannot silently reopen retrieval.
-  if (!canonicalInput.ok || privatePersonLookup || assessment.kind === "out-of-scope") {
+  if (!canonicalInput.ok || privatePersonLookup || assessment.kind === "out-of-scope"
+    || (personalPreamble && !publicPersonalQuery)) {
     return {
       status: "empty",
       mode: "blocked-before-retrieval",
@@ -113,22 +119,25 @@ export async function prepareRankedSearchResults(query, {
     };
   }
   throwIfRetrievalClosed(signal, deadlineAt);
-  // Privacy and scope are checked against the original request above. Only
-  // then may a simple owner's filing request use the reviewed search terms.
+  // Assess the original request first, then use only its validated public
+  // question for every search and retained listing key.
   const filingQuery = noticeFilingCandidate(acceptedQuery);
-  const candidateQuery = filingQuery || query;
+  const windowQuery = personalPreamble ? publicPersonalQuery : acceptedQuery;
+  const retrievalQuery = personalPreamble ? publicPersonalQuery : filingQuery || acceptedQuery;
+  const candidateQuery = personalPreamble ? publicPersonalQuery : filingQuery || query;
+  const retainedPlanQuery = personalPreamble ? publicPersonalQuery : query;
   const prefixLocalLimit = 50;
   const retrievalWindowGeneration = retrievalListingWindows.generation();
-  const localRequest = searchCorpus(filingQuery || acceptedQuery, {
+  const localRequest = searchCorpus(retrievalQuery, {
     page: 1, pageSize: prefixLocalLimit, includeContent: true,
     preferSnapshot: false, filters: appliedFilters, returnRankedWindow: true, signal, deadlineAt,
   });
   if (safePage === 2) {
     const local = await localRequest.catch(() => null);
     throwIfRetrievalClosed(signal, deadlineAt);
-    const queryRevision = rankedWindowRevision(local, query, retrievalWindowGeneration);
+    const queryRevision = rankedWindowRevision(local, candidateQuery, retrievalWindowGeneration);
     const cached = getBoundListingWindow(retrievalListingWindows, {
-      query: acceptedQuery,
+      query: windowQuery,
       filters: appliedFilters,
       includeContent: true,
       windowId: requestedWindowId,
@@ -142,7 +151,7 @@ export async function prepareRankedSearchResults(query, {
         && Array.isArray(cached.corpusItems) && cached.corpusItems.length === 0);
     if (!cached || !corpusValid || retrievalListingWindows.generation() !== retrievalWindowGeneration
       || getBoundListingWindow(retrievalListingWindows, {
-        query: acceptedQuery, filters: appliedFilters, includeContent: true, windowId: requestedWindowId,
+        query: windowQuery, filters: appliedFilters, includeContent: true, windowId: requestedWindowId,
       }) !== cached) {
       console.info("Search result window expired:", JSON.stringify({
         cacheHit: Boolean(cached),
@@ -181,7 +190,7 @@ export async function prepareRankedSearchResults(query, {
     };
     retainOverviewPlan(
       listing,
-      query,
+      retainedPlanQuery,
       currentListingEvidencePlan(cached.listing, candidateQuery, cached.rankedPrefix, appliedFilters.sort),
       appliedFilters.sort,
     );
@@ -247,7 +256,7 @@ export async function prepareRankedSearchResults(query, {
   const [localResult, fanoutSettled, structuredResult, ...officialResults] = await Promise.allSettled([
     localRequest,
     fanoutResult,
-    reviewedOverviewReady ? Promise.resolve([]) : loadStructuredIndicatorDocuments(acceptedQuery, {
+    reviewedOverviewReady ? Promise.resolve([]) : loadStructuredIndicatorDocuments(windowQuery, {
       timeoutMs: structuredTimeout,
       signal,
     }),
@@ -295,7 +304,7 @@ export async function prepareRankedSearchResults(query, {
   // doubled the blocking CPU of every search; the retained-plan path keeps its
   // own ranking because its prefix is a filtered subset.
   const facetExtras = (reviewedRankedPrefix
-    ? rankAndDeduplicate(filingQuery || acceptedQuery, [...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], { scoreCache })
+    ? rankAndDeduplicate(retrievalQuery, [...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], { scoreCache })
     : rankedPrefix)
     .filter((document) => !localUrls.has(sourceWitnessKey(document)));
   let selected = rankedPrefix.slice(offset, offset + safePageSize);
@@ -306,7 +315,7 @@ export async function prepareRankedSearchResults(query, {
     // The initial corpus call above is settled; this fallback runs on a
     // degraded path, so a corpus failure must degrade to the ranked prefix
     // instead of throwing the whole retrieval away.
-    const tail = await searchCorpus(filingQuery || acceptedQuery, {
+    const tail = await searchCorpus(retrievalQuery, {
       page: 1,
       pageSize: missing,
       includeContent: true,
@@ -322,7 +331,7 @@ export async function prepareRankedSearchResults(query, {
   }
   const total = Math.max(Number(local.total || 0), rankedPrefix.length);
   const totalRelation = local.totalRelation === "eq" && facetExtras.length === 0 ? "eq" : "gte";
-  const queryRevision = rankedWindowRevision(local, query, retrievalWindowGeneration);
+  const queryRevision = rankedWindowRevision(local, candidateQuery, retrievalWindowGeneration);
   const windowId = queryRevision ? randomUUID() : null;
   const pageWindow = pageListingWindow(rankedPrefix, {
     page: safePage,
@@ -357,11 +366,11 @@ export async function prepareRankedSearchResults(query, {
     appliedFilters,
     updatedAt: new Date().toISOString(),
   };
-  const plan = currentListingEvidencePlan(reviewedRankedPrefix, query, selected, appliedFilters.sort);
-  retainOverviewPlan(listing, query, plan, appliedFilters.sort);
+  const plan = currentListingEvidencePlan(reviewedRankedPrefix, retainedPlanQuery, selected, appliedFilters.sort);
+  retainOverviewPlan(listing, retainedPlanQuery, plan, appliedFilters.sort);
   if (windowId && listing.queryRevision) {
     const storedWindow = retrievalListingWindows.setWindow({
-      query: acceptedQuery,
+      query: windowQuery,
       filters: appliedFilters,
       revision: listing.queryRevision,
       includeContent: true,

@@ -4,7 +4,7 @@ Uuendatud: 24.11.2026; täiendatud allikate loendi, korpuse katvuseauditi ning m
 
 See register kirjeldab, millised allikad on otsingu päringuteel aktiivsed, millised on kasutajale suunavad kataloogiallikad ning milliseid teenuseid ei kasutata enne eraldi valideeritud adapterit. Ükski allikas ei anna mudelile õigust kasutada üldteadmisi: vastus peab jääma tagastatud tõendite piiresse.
 
-Allika tõendatud sisu määrab, kas see selgitab mõistet, luba, menetlussammu või menetlusaega; ühte ei asendata teisega. Registri allalaadimisvõimalus, WFS-teenus ja kaardivaade on erinevad ligipääsuteed ning nende võimalusi või piiranguid ei laiendata allikas öeldust kaugemale. Mitme allika kasutamisel jääb iga eristuv väide seotuks seda toetava allikaga.
+Allika tõendatud sisu määrab, kas see selgitab mõistet, luba, menetlussammu või menetlusaega; ühte ei asendata teisega. Metsaregistri kihi allalaadimine, WFS-teenus ja kaardivaade on erinevad ligipääsuteed; teise andmestiku teenust ei esitata metsakihi omana ning võimalusi või piiranguid ei laiendata allikas öeldust kaugemale. Mitme allika kasutamisel jääb iga eristuv väide seotuks seda toetava allikaga.
 
 Raiete eesmärgi tõend ei ole automaatselt esitamise reegli tõend. Inventuuri küpse metsa arenguklass põhineb puistu kaalutud keskmisel vanusel ja küpsusvanusel, kuid ei anna üksinda üldist raieluba. Hektarites pindala ei tõenda puidu tagavara.
 

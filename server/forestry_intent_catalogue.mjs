@@ -575,7 +575,8 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     serviceDocumentIds: ["official-geoserver"],
     discoveryQueries: ["Metsaregistri andmed kaart allalaadimine GeoServer"],
     evidenceGroups: [
-      ["andmed ja kaart"],
+      ["geoserveri kaardikihte saab vaadata ja alla laadida"],
+      ["metsaregistri andmeid saab kasutada wms/wfs"],
     ],
     minimumSupportingDocuments: 1,
   },
@@ -584,7 +585,33 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     discoveryQueries: ["Metsaregister GeoServer WFS"],
     evidenceGroups: [
       ["metsaregistri andmeid saab kasutada wms/wfs"],
-      ["loo selle aadressiga wfs-ühendus"],
+    ],
+    minimumSupportingDocuments: 1,
+  },
+  "forest-register-file-and-service": {
+    serviceDocumentIds: ["official-geoserver"],
+    discoveryQueries: ["Metsaregistri andmed kaart allalaadimine GeoServer", "Metsaregister GeoServer WFS"],
+    evidenceGroups: [
+      ["geoserveri kaardikihte saab vaadata ja alla laadida"],
+      ["metsaregistri andmeid saab kasutada wms/wfs"],
+    ],
+    minimumSupportingDocuments: 1,
+  },
+  "forest-register-map": {
+    serviceDocumentIds: ["official-geoserver"],
+    discoveryQueries: ["Metsaregistri kaardikihid Andmed ja kaart"],
+    evidenceGroups: [
+      ["geoserveri kaardikihte saab vaadata ja alla laadida"],
+      ["metsaregistri andmeid saab kasutada wms/wfs"],
+    ],
+    minimumSupportingDocuments: 1,
+  },
+  "forest-register-map-and-service": {
+    serviceDocumentIds: ["official-geoserver"],
+    discoveryQueries: ["Metsaregistri kaardikihid Andmed ja kaart", "Metsaregister GeoServer WFS"],
+    evidenceGroups: [
+      ["geoserveri kaardikihte saab vaadata ja alla laadida"],
+      ["metsaregistri andmeid saab kasutada wms/wfs"],
     ],
     minimumSupportingDocuments: 1,
   },

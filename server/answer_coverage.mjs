@@ -1,4 +1,5 @@
 import { definesLawTerm } from "./law-texts.mjs";
+import { answersForestRegisterAccess } from "./forest_access.mjs";
 import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewedAnswerForm } from "./question_wording.mjs";
 import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants } from "./search_query_terms.mjs";
@@ -348,6 +349,7 @@ export function answersAskedConcept(query, text) {
   const intent = analyzeQueryIntent(query);
   if (intent.intent === "definition" && intent.topic === "clearcut"
     && supportsIntentConcept(intent) && !definesLawTerm(query, text)) return false;
+  if (!answersForestRegisterAccess(forestEvidenceIntent(query)?.kind, text)) return false;
   const normalizedQuery = normalize(query);
   const normalizedText = normalize(text);
   if (/^hiljutised uudised\b|\bvaata koiki\b/u.test(normalizedText) || /\b[a-z]{2,}__[a-z_]+/u.test(String(text))) return false;

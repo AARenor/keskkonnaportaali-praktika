@@ -1,6 +1,6 @@
-import { currentForestLawDocuments, currentLawPurposeDescription, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
+import { currentForestLawDocuments, currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
-import { comparisonSubjects } from "./comparison_query.mjs";
+import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { publicSourceAllowed } from "./citation-policy.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
@@ -9,6 +9,7 @@ import { isEelisEmajogiPublicWatercourseQuery, isEelisNaturaSiteQuery } from "./
 import { isForestHarvestBalanceQuery, isLatestPublishedHydrologyQuery } from "./indicators.mjs";
 import { resolveForestSeriesIntent, validatedForestSeriesProjection } from "./forest-series.mjs";
 import { forestrySourcePreference } from "./forestry-source-policy.mjs";
+import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
 import { landUseShareIntent, validatedLandUseShareProjection, validatedSmiLandCategoryDocument } from "./land-use-share.mjs";
 import {
@@ -424,14 +425,33 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
       if (position === -1) supporting.unshift(registerWitness);
       else if (position > 0) supporting.unshift(...supporting.splice(position, 1));
     }
+    const direct = supporting[0] || candidates[0] || null;
+    const registryAccess = isForestRegisterAccessIntent(intent.kind);
+    const accessPassages = registryAccess && direct
+      ? forestRegisterAccessPassages(direct.document, intent.kind)
+      : null;
     const strong = !intent.requiresQueryBoundObservation
       && requiredGroupCount > 0
       && uncovered.size === 0
-      && supporting.length >= minimumSupportingDocuments;
-    const direct = supporting[0] || candidates[0] || null;
+      && supporting.length >= minimumSupportingDocuments
+      && (!registryAccess || Boolean(accessPassages));
+    // Reserve only the register and map sections, never the nearby EELIS
+    // example that may share their flattened corpus window.
+    const registryAccessWitness = strong && registryAccess ? {
+      requiredRoles: ["forest-register-access"],
+      roleWitnesses: {
+        "forest-register-access": {
+          documentId: direct.document.id,
+          ...sourceEvidenceBinding(direct.document),
+          passages: accessPassages,
+        },
+      },
+      requiredOnly: true,
+    } : {};
     return {
       kind: intent.kind,
       strong,
+      ...registryAccessWitness,
       ...(intent.kind === "protected-forest-share" && strong && supporting.length === 1 ? {
         requiredRoles: ["protection-measure-and-scope"],
         roleWitnesses: {
@@ -445,16 +465,17 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
       evidenceGroups: intent.evidenceGroups.map((group) => [...group]),
       requiresStrictScopeEvidence: ["protected-forest-share", "pine-versus-spruce"].includes(intent.kind) || beetleYears.length > 0,
       directDocumentId: direct?.document?.id || null,
-      passages: direct?.passages || [],
+      passages: registryAccess ? accessPassages || [] : direct?.passages || [],
       supportingDocumentIds: supporting.map((candidate) => candidate.document.id),
       passagesByDocument: Object.fromEntries(supporting.map((candidate) => [
         candidate.document.id,
-        candidate.passages,
+        registryAccess ? accessPassages || [] : candidate.passages,
       ])),
       evidenceRoles: null,
       missingEvidenceGroups: [...uncovered],
       missingEvidenceRequirements: intent.requiresQueryBoundObservation
         ? ["query-bound-locality-year-unit"]
+        : registryAccess && !accessPassages ? ["forest-register-access"]
         : partialSpeciesStockComparison ? ["species-stock-values"] : [],
     };
   }
@@ -1475,6 +1496,8 @@ export function rankPublicSearchCandidates(query, documents = [], {
     Number.isFinite(Number(rankingOptions.now)) ? Number(rankingOptions.now) : Date.now(),
   ).filter(publicSourceAllowed);
   retainOverviewPlan(result, query, forestry.plan, rankingOptions.sort || "relevance");
+  const fellingTypes = plainFellingTypeComparisonSubjects(query);
+  if (fellingTypes.length) return withCurrentLawComparisonCandidates(query, result, available, rankingOptions, fellingTypes);
   const clauses = splitIndependentQuestions(query);
   if (clauses) {
     const focused = withCompoundFocusedLawSections(clauses, result, available, rankingOptions);
@@ -1526,13 +1549,15 @@ function withCurrentLawPurposeCandidates(clauses, ranked, available, options) {
 }
 
 
-function withCurrentLawComparisonCandidates(query, ranked, available, options) {
+function withCurrentLawComparisonCandidates(query, ranked, available, options, fellingTypes = []) {
   const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
   const eligible = available.filter((document) => document?._lawSection && resultMatchesFilters(document, options.filters));
-  const descriptions = currentLawComparisonDescriptions(query, eligible, { now });
-  if (!descriptions) return ranked;
-  const selected = descriptions.map(({ sourceId, sourceUrl }) =>
-    eligible.find((document) => document.id === sourceId && document.url === sourceUrl));
+  const descriptions = fellingTypes.length
+    ? currentLawFellingTypeComparisonClaims(fellingTypes, eligible, { now })
+    : currentLawComparisonDescriptions(query, eligible, { now });
+  if (!descriptions?.length) return ranked;
+  const selected = [...new Set(descriptions.map(({ sourceId, sourceUrl }) =>
+    eligible.find((document) => document.id === sourceId && document.url === sourceUrl)))];
   if (selected.some((source) => !source)) return ranked;
   const reordered = [...selected, ...ranked.filter((document) =>
     !selected.some((source) => source.id === document.id && source.url === document.url))];

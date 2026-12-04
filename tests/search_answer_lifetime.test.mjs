@@ -216,3 +216,24 @@ test("fanout counts persist as bounded numbers without subquery text", async () 
   });
   assert.equal(Object.values(persisted.fanout).every((value) => Number.isInteger(value)), true);
 });
+
+test("filing advice answers the owner without passing their story to an answer cache or search history", async () => {
+  const query = "Ostsin hiljuti ühe metsamaatüki ja plaanin talvel mõned puud maha võtta. Kuidas pean sellest riigile teatama?";
+  const directory = officialServiceCatalogueDocuments();
+  const items = rankPublicSearchCandidates("Kuidas esitada metsateatist?", directory, { intentDocuments: directory }).slice(0, 12);
+  const cacheReads = [];
+  const history = [];
+  const result = await searchEnvironmentLive(query, {
+    searchResults: { items, total: items.length },
+    useCache: true,
+    readCache: async (key) => { cacheReads.push(key); return null; },
+    recordSearch: async (entry) => { history.push(entry); },
+    generateAnswer: async () => ({ answer: null, acceptedClaims: [] }),
+  });
+
+  assert.equal(result.query, query);
+  assert.match(result.answer.parts.map((part) => part.text).join(" "), /esita/iu);
+  assert.ok(result.sources.length > 0);
+  const personalContextRetained = /ostsin hiljuti|plaanin talvel/iu.test(JSON.stringify({ cacheReads, history }));
+  assert.equal(personalContextRetained, false, "owner context reached a shared cache or persistent history");
+});

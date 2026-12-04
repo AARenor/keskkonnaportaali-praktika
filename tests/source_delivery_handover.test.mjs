@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { observeSourcePolicy, sourcePolicyBinding, sourcePolicyWitness } from "../server/source_policy.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
+import { composeCurrentWeatherObservationResponse, currentWeatherObservationFromXml } from "../server/indicators.mjs";
 import { searchEnvironmentLive, searchTimeoutFallback } from "../server/pipeline.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
@@ -962,6 +963,36 @@ test("the internal expiry bound travels beside the payload and never inside it",
   assert.equal(JSON.stringify(response).includes(String(bound)), false, "the instant never enters a payload");
   assert.equal(JSON.stringify(response).includes("answer-source-expiry"), false);
   assert.equal(Object.keys(response).includes("_sourceExpiryAt"), false, "no string key may carry the instant");
+});
+
+test("weather replay expiry follows the observation clock, not a later fetch or review", () => {
+  const observedAt = Date.parse("2026-11-11T12:00:00Z");
+  const now = observedAt + 14 * 60_000;
+  const query = "Mis on praegune temperatuur Tallinnas?";
+  const xml = `<observations timestamp="${observedAt / 1_000}"><station>`
+    + "<name>Tallinn-Harku</name><longitude>24.6029</longitude><latitude>59.3981</latitude>"
+    + "<airtemperature>14.2</airtemperature><relativehumidity>85</relativehumidity>"
+    + "<airpressure>1008.4</airpressure><windspeed>2.5</windspeed>"
+    + "<windspeedmax>4.1</windspeedmax><precipitations>0</precipitations>"
+    + "</station></observations>";
+  const [weather] = currentWeatherObservationFromXml(query, xml, { now });
+  assert.ok(weather, "the real adapter must admit the synthetic current observation");
+  assert.equal(weather._evidenceObservedAt, "2026-11-11T12:00:00.000Z");
+  const expiresAt = observedAt + 15 * 60_000;
+
+  for (const timestamps of [
+    {},
+    { _evidenceStatusAt: new Date(now).toISOString(), fetched_at: new Date(now).toISOString() },
+  ]) {
+    const source = { ...weather, ...timestamps };
+    const draft = composeCurrentWeatherObservationResponse(query, [source], { now });
+    assert.ok(draft, "the observation must remain an eligible citation at publication");
+    const response = publicResponse(draft, { now, copyNow: now });
+    assert.match(response.answer.intro, /14,2 °C/u);
+    assert.equal(response[ANSWER_SOURCE_EXPIRY], expiresAt);
+    assert.equal(publicationCopyExpiry(response), expiresAt);
+    assert.equal(JSON.stringify(response).includes(String(expiresAt)), false);
+  }
 });
 
 // ---------------------------------------------------------------------------

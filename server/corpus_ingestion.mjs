@@ -10,7 +10,7 @@ import {
   parsePortalDate,
 } from "./corpus_document_parsing.mjs";
 import { validateApprovedPublicHttpsUrl } from "./public-https.mjs";
-import { sourceResourceKey } from "./source-identity.mjs";
+import { SOURCE_IDENTITY_VERSION, sourceResourceKey } from "./source-identity.mjs";
 import { officialServiceCatalogueDocuments } from "./search_catalogue.mjs";
 import { corpusListingWindows } from "./corpus_listing_state.mjs";
 import {
@@ -262,9 +262,9 @@ export function reviewedCatalogueCorpusRecords() {
       && (document.content || document.summary).length >= 40
       && /^https:\/\//u.test(String(document?.url || "")))
     .map((document) => {
-      const reviewedAt = document._evidenceStatusAt || document._catalogueReviewedAt || new Date().toISOString();
+      const reviewedAt = document._evidenceStatusAt || document._catalogueReviewedAt || null;
       const content = document.content || document.summary || "";
-      const evidencePolicy = document.evidencePolicy || "versioned";
+      const evidencePolicy = reviewedAt ? document.evidencePolicy || "versioned" : "route-only";
       const recordUrl = canonicalCatalogueUrl(document.url);
       return {
         // The catalogue id alone is not unique per canonical URL: a reviewed
@@ -295,6 +295,8 @@ export function reviewedCatalogueCorpusRecords() {
           catalogue_id: document.id,
           locator: document.locator || "",
           url: document.url,
+          sourceIdentityVersion: SOURCE_IDENTITY_VERSION,
+          sourceResourceKey: sourceResourceKey(recordUrl),
         },
         content_hash: createHash("sha256").update(content).digest("hex"),
       };
@@ -328,11 +330,18 @@ export async function refreshReviewedCatalogue() {
   });
 }
 
+const REVIEWED_SEED_CAN_REPLACE_SQL = `jsonb_typeof(current.metadata) = 'object'
+  AND NOT (current.metadata ? 'source_policy')
+  AND COALESCE(current.metadata->>'robots_noindex', 'false') = 'false'
+  AND ((current.source_key = '${REVIEWED_CATALOGUE_SOURCE_KEY}'
+      AND current.metadata->>'source_kind' = 'reviewed-catalogue')
+    OR (current.content = ''
+      AND COALESCE(current.metadata->>'hydrated', 'false') = 'false'
+      AND NOT (current.metadata ? 'hydration_attempted_at')))`;
+
 // The portal crawl is a mirror, not the complete reviewed source registry.
-// Persist reviewed catalogue documents that have no portal row so a database
-// search can also reach external laws, UN terminology and file-only sources.
-// Existing crawled rows are never overwritten; empty metadata-only rows are
-// filled with the reviewed extract.
+// Refresh previously reviewed extracts and fill empty navigation rows, but
+// never give publisher bytes or restrictions the identity of a reviewed seed.
 export async function seedReviewedCatalogueDocuments(client, runId, options = {}) {
   const records = reviewedCatalogueCorpusRecords();
   if (!records.length) return { seeded: 0, capacityDropped: 0 };
@@ -359,12 +368,16 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
     const capacity = await readCorpusCapacity(client);
     const existingResult = await client.query(`
       SELECT canonical_url,
-             pg_column_size(document)::BIGINT AS existing_bytes
-      FROM practice_corpus_documents AS document
+             pg_column_size(current)::BIGINT AS existing_bytes,
+             (${REVIEWED_SEED_CAN_REPLACE_SQL}) AS seed_writable
+      FROM practice_corpus_documents AS current
       WHERE canonical_url = ANY($1::TEXT[])
     `, [records.map((record) => record.canonical_url)]);
+    const protectedUrls = new Set(existingResult.rows
+      .filter((row) => row.seed_writable !== true)
+      .map((row) => row.canonical_url));
     const admission = planCorpusDocumentAdmission(
-      admissionDocuments,
+      admissionDocuments.filter((document) => !protectedUrls.has(document.url)),
       existingResult.rows,
       capacity.rowCount,
       capacity.totalBytes,
@@ -373,11 +386,12 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
     const admittedRecords = records.filter((record) => admittedUrls.has(record.canonical_url));
     if (admission.livenessOnlyUrls.length) {
       await client.query(`
-        UPDATE practice_corpus_documents
+        UPDATE practice_corpus_documents AS current
         SET last_seen_at = NOW(),
             last_seen_run = COALESCE($2::BIGINT, last_seen_run),
             is_available = TRUE
         WHERE canonical_url = ANY($1::TEXT[])
+          AND (${REVIEWED_SEED_CAN_REPLACE_SQL})
       `, [admission.livenessOnlyUrls, runId]);
     }
     let seeded = 0;
@@ -437,26 +451,25 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
           external_id = EXCLUDED.external_id,
           source_key = EXCLUDED.source_key,
           title = EXCLUDED.title,
-          summary = CASE WHEN current.summary <> '' THEN current.summary ELSE EXCLUDED.summary END,
-          content = CASE WHEN current.content <> '' THEN current.content ELSE EXCLUDED.content END,
+          summary = EXCLUDED.summary,
+          content = EXCLUDED.content,
           category = EXCLUDED.category,
           organization = EXCLUDED.organization,
           published_at = EXCLUDED.published_at,
           published_label = EXCLUDED.published_label,
+          modified_at = EXCLUDED.modified_at,
           topics = EXCLUDED.topics,
           source_tier = EXCLUDED.source_tier,
-          metadata_quality = GREATEST(current.metadata_quality, EXCLUDED.metadata_quality),
-          metadata = current.metadata || EXCLUDED.metadata,
-          content_hash = CASE WHEN current.content <> '' THEN current.content_hash ELSE EXCLUDED.content_hash END,
-          fetched_at = CASE WHEN current.content <> '' THEN current.fetched_at ELSE NOW() END,
-          -- The vector trigger recomputes this from the merged row afterward.
+          metadata_quality = EXCLUDED.metadata_quality,
+          metadata = EXCLUDED.metadata,
+          content_hash = EXCLUDED.content_hash,
+          fetched_at = NOW(),
+          -- The vector trigger recomputes this from the new reviewed snapshot.
           body_index_allowed = EXCLUDED.body_index_allowed,
           last_seen_at = NOW(),
           last_seen_run = COALESCE($2, current.last_seen_run),
           is_available = TRUE
-        WHERE current.content = ''
-          OR current.source_key IN ('portal-catalog', 'portal-sitemap')
-          OR current.source_key = 'reviewed-catalogue-source'
+        WHERE (${REVIEWED_SEED_CAN_REPLACE_SQL})
       `, [JSON.stringify(admittedRecords), runId]);
       seeded = Number(inserted.rowCount || 0);
     }
@@ -464,11 +477,12 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
     // scheme. Their slashed URL may also differ from the canonical row, so
     // leaving them available would answer from a duplicate page.
     await client.query(`
-      UPDATE practice_corpus_documents
+      UPDATE practice_corpus_documents AS current
       SET is_available = FALSE
       WHERE source_key = 'reviewed-catalogue-source'
         AND is_available = TRUE
         AND external_id !~ '^reviewed:[^:]+:[0-9a-f]{16}$'
+        AND (${REVIEWED_SEED_CAN_REPLACE_SQL})
     `);
     return { seeded, capacityDropped: admission.capacityDropped };
   }, options);

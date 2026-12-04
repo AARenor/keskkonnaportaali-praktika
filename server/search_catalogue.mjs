@@ -273,12 +273,13 @@ const SEARCH_DOCUMENTS = [
     url: "https://keskkonnaportaal.ee/et/avaandmed/geoserver",
     tags: [
       "GeoServer", "WMS", "WFS", "GeoJSON", "EELIS", "Metsaregister", "kaart", "ruumiandmed",
-      "ruumikiht", "looduskaitse", "vesi", "Emajõgi", "avalik veekogu",
+      "ruumikiht", "allalaadimine", "looduskaitse", "vesi", "Emajõgi", "avalik veekogu",
     ],
     summary:
-      "Avalik GeoServer jagab EELISe ja Metsaregistri ruumikihte WMS- ja WFS-teenustena, sealhulgas Emajõe avaliku vooluveekogu kirjet, ning võimaldab valitud kihte GeoJSONi või muude GIS-vormingutena pärida.",
+      "GeoServeri kaudu avaldatakse registrite ruumikihte WMS/WFS-teenustena.",
     content:
-      "Metsaregistri GeoServeri kaardikihte saab vaadata ja alla laadida Keskkonnaportaali Andmed ja kaart kaardirakenduses (https://register.keskkonnaportaal.ee/register) Shapefile, GeoJSON ja TAB formaatides. Metsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/metsaregister/ows?). GIS-tarkvaras loo selle aadressiga WFS-ühendus ja vali soovitud kiht.",
+      "Geoserveri kaardikihte saab vaadata ja alla laadida Keskkonnaportaali Andmed ja kaart kaardirakenduses (https://register.keskkonnaportaal.ee/register; Shapefile, GeoJSON, TAB formaatides).\nEELISe andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/eelis/ows?).\nMetsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/metsaregister/ows?).",
+    _catalogueReviewedAt: "2026-12-04T00:00:00.000Z",
     answer:
       "Ruumilise küsimuse puhul tuleb teada õiget tööruumi ja kihi nime ning kasutada võimalikult täpset ruumi- või atribuudifiltrit; avalikest kihtidest võivad tundlikud liigiandmed puududa.",
   },

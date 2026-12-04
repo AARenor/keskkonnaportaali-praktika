@@ -140,15 +140,17 @@ function currentPolicy(fetchedAt, overrides = {}) {
 async function insertRow(client, {
   externalId,
   path,
+  url: suppliedUrl,
   title,
   content,
+  summary = "",
   sourceKey = "official-page-hydration",
   fetchedAt,
   metadata = {},
   bindPolicy = true,
   category = "Uudis",
 }) {
-  const url = `${ORIGIN}${path}`;
+  const url = suppliedUrl || `${ORIGIN}${path}`;
   const boundMetadata = bindPolicy && metadata.source_policy
     ? {
       ...metadata,
@@ -167,7 +169,7 @@ async function insertRow(client, {
       (external_id, source_key, canonical_url, title, summary, content, category,
        organization, topics, source_tier, language, metadata_quality, metadata,
        content_hash, fetched_at, last_seen_at, is_available)
-    VALUES ($1, $2, $3, $4, '', $5, $9,
+    VALUES ($1, $2, $3, $4, $10, $5, $9,
             'Keskkonnaagentuur', ARRAY['mets']::TEXT[], 'official', 'et', 3, $6::JSONB,
             $7, $8::TIMESTAMPTZ, $8::TIMESTAMPTZ, TRUE)
   `, [
@@ -180,6 +182,7 @@ async function insertRow(client, {
     sha256(content),
     fetchedAt,
     category,
+    summary,
   ]);
 }
 
@@ -238,6 +241,7 @@ test("copied text matches and ranks only under a current allowing index policy",
     const staleAt = new Date(Date.now() - 86_400_000).toISOString();
     const policy = currentPolicy(fetchedAt);
     const stalePolicy = currentPolicy(staleAt);
+    const reviewedBodyMarker = "rannaklaasitunnus";
 
     const rows = [
       {
@@ -293,7 +297,7 @@ test("copied text matches and ranks only under a current allowing index policy",
         externalId: "index-reviewed",
         path: "/et/mets/kinntatud",
         title: "Kinnitatud õigusakt",
-        content: `Ülevaadatud ametlik tekst märksõnaga markerkinnitatud, mis on kinnitatud tõendina.`,
+        content: `Ülevaadatud ametlik tekst märksõnaga ${reviewedBodyMarker}, mis on kinnitatud tõendina.`,
         sourceKey: "reviewed-catalogue-source",
         metadata: {
           hydrated: true,
@@ -375,8 +379,34 @@ test("copied text matches and ranks only under a current allowing index policy",
     await expectOut("markervananenud", "/et/mets/vananenud", "stale body");
     await expectIn("vananev", "/et/mets/vananenud", "stale title");
     // 7. Reviewed rules are explicit: versioned content is searchable, route-only is not.
-    await expectIn("markerkinnitatud", "/et/mets/kinntatud", "reviewed body");
+    await expectIn(reviewedBodyMarker, "/et/mets/kinntatud", "reviewed body");
     await expectOut("markerkinnitatudsuunatud", "/et/mets/kinntatud-suunatud", "reviewed route body");
+    const mixedUrl = urlOf("/et/mets/kinntatud");
+    const mixedContent = rows.find(({ externalId }) => externalId === "index-reviewed").content;
+    await admin.query(`
+      UPDATE practice_corpus_documents
+      SET metadata = metadata || jsonb_build_object('source_policy', $2::JSONB)
+      WHERE canonical_url = $1
+    `, [mixedUrl, JSON.stringify(currentPolicy(fetchedAt, {
+      resourceKey: sourceResourceKey(mixedUrl),
+      artifactHash: sha256(mixedContent),
+      directives: { ...policy.directives, noindex: true },
+      use: { retainBody: false, indexBody: false, displaySnippet: false, answerEvidence: false },
+    }))]);
+    const mixedPolicy = await admin.query(`
+      SELECT ${corpusStorage.corpusIndexPolicySql("document")} AS index_allowed,
+             document.search_vector_body = ''::TSVECTOR AS body_vector_empty,
+             lower(document.title) % $2 AS title_matches_marker
+      FROM practice_corpus_documents AS document
+      WHERE document.canonical_url = $1
+    `, [mixedUrl, reviewedBodyMarker]);
+    assert.deepEqual(mixedPolicy.rows, [{
+      index_allowed: false,
+      body_vector_empty: true,
+      title_matches_marker: false,
+    }]);
+    await expectOut(reviewedBodyMarker, "/et/mets/kinntatud", "reviewed metadata cannot cancel publisher noindex");
+    await expectIn("kinnitatud õigusakt", "/et/mets/kinntatud", "retained navigation title");
 
     // 8. Ranking. Both rows match the title, so both appear; only the allowed row
     // may be lifted by its body, and the restricted one must never be.
@@ -1083,8 +1113,22 @@ test("copied text matches and ranks only under a current allowing index policy",
     })]);
 
     // A reviewed original needs no policy until a later read supplies one.
-    const reviewedUrl = urlOf("/et/mets/kinntatud");
-    const reviewedListing = await corpusRuntime.searchCorpus("markerkinnitatud", {
+    const { reviewedCatalogueCorpusRecords } = await import("../server/corpus_ingestion.mjs");
+    const reviewed = reviewedCatalogueCorpusRecords()
+      .find(({ metadata }) => metadata.catalogue_id === "forest-growth-stage-maturity");
+    assert.ok(reviewed);
+    const reviewedUrl = reviewed.canonical_url;
+    await insertRow(admin, {
+      externalId: reviewed.external_id,
+      url: reviewedUrl,
+      title: reviewed.title,
+      summary: reviewed.summary,
+      content: reviewed.content,
+      sourceKey: reviewed.source_key,
+      metadata: reviewed.metadata,
+      fetchedAt,
+    });
+    const reviewedListing = await corpusRuntime.searchCorpus("arenguklassid", {
       includeContent: true, preferSnapshot: false, returnRankedWindow: true,
     });
     const reviewedItem = reviewedListing.rankedWindow.find((item) => item.url === reviewedUrl);
@@ -1096,6 +1140,16 @@ test("copied text matches and ranks only under a current allowing index policy",
     assert.equal(await corpusRuntime.validateRetainedCorpusWindow(
       reviewedListing._corpusWindow, {}, { items: reviewedListing.rankedWindow },
     ), true);
+    const oldReviewedBody = "Varasem arenguklasside kirjeldus, mis ei kuulu kehtiva ülevaatuse juurde.";
+    await admin.query(`
+      UPDATE practice_corpus_documents SET content = $2, content_hash = $3 WHERE canonical_url = $1
+    `, [reviewedUrl, oldReviewedBody, sha256(oldReviewedBody)]);
+    assert.equal(await corpusRuntime.validateRetainedCorpusWindow(
+      reviewedListing._corpusWindow, {}, { items: reviewedListing.rankedWindow },
+    ), false, "a current review timestamp cannot renew a retained window with different stored bytes");
+    await admin.query(`
+      UPDATE practice_corpus_documents SET content = $2, content_hash = $3 WHERE canonical_url = $1
+    `, [reviewedUrl, reviewed.content, reviewed.content_hash]);
     const restrictedAt = new Date().toISOString();
     const restrictedBody = "Värskelt loetud metsateave, mida ei tohi väljavõttena näidata.";
     assert.equal(await hydration.persistHydratedCorpusDocument(admin, {

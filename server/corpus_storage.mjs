@@ -190,6 +190,8 @@ export function corpusIndexPolicySql(alias, { staticOnly = false } = {}) {
         END)
   OR (${row}.source_key = '${REVIEWED_CATALOGUE_SOURCE_KEY}'
     AND ${row}.metadata->>'source_kind' = 'reviewed-catalogue'
+    AND NOT (${row}.metadata ? 'source_policy')
+    AND COALESCE(${row}.metadata->>'robots_noindex', 'false') = 'false'
     AND COALESCE(${row}.metadata->>'evidence_policy', 'versioned') <> 'route-only'))`;
 }
 const PORTAL_UNAVAILABLE_RETENTION_HOURS = Math.max(

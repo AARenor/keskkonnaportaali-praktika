@@ -253,6 +253,47 @@ test("a create answered 502 with an HTML body polls the same credentials instead
   assert.equal(h.cancels().length, 0);
 });
 
+test("a create timeout and a missing job report an unconfirmed start", async () => {
+  const h = harness((call) => {
+    if (call.url === SEARCH_JOB_CREATE_PATH) return stalledRequest(call.init);
+    return response(404, { code: "JOB_NOT_FOUND", error: "Tööd ei leitud." });
+  });
+
+  await assert.rejects(withDeadline(h.run({ createGraceMs: 3_500 })), (error) => {
+    assert.ok(error instanceof SearchJobError);
+    assert.equal(error.code, "job_start_unconfirmed");
+    assert.equal(error.status, 404);
+    assert.equal(error.listingReady, false);
+    return true;
+  });
+  assert.equal(h.creates().length, 1);
+  assert.equal(h.polls().length, 3);
+  for (const call of h.polls()) {
+    assert.deepEqual(call.body, { job_id: UUID, job_key: JOB_KEY, after: 0 });
+  }
+  assert.equal(h.cancels().length, 0);
+});
+
+test("a valid poll confirms the job even when the create timed out", async () => {
+  let pollIndex = 0;
+  const h = harness((call) => {
+    if (call.url === SEARCH_JOB_CREATE_PATH) return stalledRequest(call.init);
+    pollIndex += 1;
+    if (pollIndex === 1) return jobReply(call, { events: [{ seq: 1, event: resultsEvent() }] });
+    return response(404, { code: "JOB_NOT_FOUND", error: "Tööd ei leitud." });
+  });
+
+  await assert.rejects(withDeadline(h.run()), (error) => {
+    assert.equal(error.code, "job_lost");
+    assert.equal(error.listingReady, true);
+    return true;
+  });
+  assert.equal(h.creates().length, 1);
+  assert.equal(h.polls().length, 2, "a confirmed job does not get the create grace period");
+  assert.equal(h.polls()[1].body.after, 1);
+  assert.equal(h.cancels().length, 0);
+});
+
 test("an unknown job after a confirmed create fails without starting a replacement", async () => {
   const h = harness((call) => {
     if (call.url === SEARCH_JOB_CREATE_PATH) return jobReply(call, { state: "running" });
@@ -268,6 +309,28 @@ test("an unknown job after a confirmed create fails without starting a replaceme
   assert.equal(h.cryptoImpl.uuidCalls, 1);
   assert.equal(h.polls().length, 1);
   assert.equal(h.cancels().length, 0);
+});
+
+test("a poll 404 that did not come from the store does not prove the job is gone", async () => {
+  let pollIndex = 0;
+  const h = harness((call) => {
+    if (call.url === SEARCH_JOB_CREATE_PATH) return jobReply(call, { state: "running" });
+    if (call.url === SEARCH_JOB_CANCEL_PATH) return jobReply(call, { state: "cancelled" });
+    pollIndex += 1;
+    if (pollIndex === 1) return jobReply(call, { events: [{ seq: 1, event: resultsEvent() }] });
+    return response(404, "<html><body>404 Not Found</body></html>");
+  });
+
+  await assert.rejects(withDeadline(h.run()), (error) => {
+    assert.equal(error.code, "invalid_response");
+    assert.equal(error.status, 404);
+    assert.equal(error.listingReady, true);
+    return true;
+  });
+  assert.equal(h.creates().length, 1);
+  assert.equal(h.polls().length, 2);
+  assert.equal(h.cancels().length, 1);
+  assert.deepEqual(h.cancels()[0].body, { job_id: UUID, job_key: JOB_KEY });
 });
 
 test("wrong job id and wrong job key are reported identically", async () => {
@@ -540,25 +603,28 @@ test("a poll retried after a server error keeps the previously delivered listing
   assert.equal(h.polls()[2].body.after, 1);
 });
 
-test("a poll answered 504 with an HTML body is retried and keeps the listing", async () => {
-  let pollIndex = 0;
-  const h = harness((call) => {
-    if (call.url === SEARCH_JOB_CREATE_PATH) return jobReply(call, { state: "running" });
-    pollIndex += 1;
-    if (pollIndex === 1) return jobReply(call, { state: "running", events: [{ seq: 1, event: resultsEvent() }] });
-    if (pollIndex === 2) return response(504, "<html><body>504 Gateway timeout</body></html>");
-    return jobReply(call, { state: "complete", events: [{ seq: 2, event: answerEvent() }] });
+for (const status of [502, 504]) {
+  test(`a poll answered ${status} with an HTML body retries the same cursor and keeps the listing`, async () => {
+    let pollIndex = 0;
+    const h = harness((call) => {
+      if (call.url === SEARCH_JOB_CREATE_PATH) return jobReply(call, { state: "running" });
+      pollIndex += 1;
+      if (pollIndex === 1) return jobReply(call, { state: "running", events: [{ seq: 1, event: resultsEvent() }] });
+      if (pollIndex === 2) return response(status, "<html><body>Gateway error</body></html>");
+      return jobReply(call, { state: "complete", events: [{ seq: 2, event: answerEvent() }] });
+    });
+
+    const delivered = [];
+    const answer = await withDeadline(h.run({ onEvent: (event) => delivered.push(event) }));
+
+    assert.equal(answer.type, "answer");
+    assert.deepEqual(delivered.map((event) => event.type), ["results", "answer"]);
+    assert.equal(h.polls().length, 3);
+    assert.deepEqual(h.polls()[2].body, { job_id: UUID, job_key: JOB_KEY, after: 1 });
+    assert.equal(h.creates().length, 1);
+    assert.equal(h.cancels().length, 0);
   });
-
-  const delivered = [];
-  await withDeadline(h.run({ onEvent: (event) => delivered.push(event) }));
-
-  assert.deepEqual(delivered.map((event) => event.type), ["results", "answer"]);
-  assert.equal(h.polls().length, 3);
-  assert.equal(h.polls()[2].body.after, 1);
-  assert.equal(h.creates().length, 1);
-  assert.equal(h.cancels().length, 0);
-});
+}
 
 test("waiting past the 125 second stream limit keeps one job and finishes the answer", async () => {
   const totalPolls = 70;

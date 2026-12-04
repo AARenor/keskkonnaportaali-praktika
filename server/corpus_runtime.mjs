@@ -40,9 +40,42 @@ import {
   summarizeUrlOccurrences,
 } from "./corpus_query.mjs";
 import { fetchPortalSearchPage } from "./corpus_fetch.mjs";
+import { reviewedCatalogueCorpusRecords } from "./corpus_ingestion.mjs";
+import { forestLawVersionStamp } from "./law-texts.mjs";
 
 const DEFAULT_PAGE_SIZE = 12;
 const MAX_PAGE_SIZE = 50;
+
+let reviewedCorpusSeeds = null;
+
+function verifiedReviewedSeed(row, metadata) {
+  if (row.source_key !== REVIEWED_CATALOGUE_SOURCE_KEY || metadata?.hydrated !== true
+    || metadata.source_kind !== "reviewed-catalogue" || Object.hasOwn(metadata, "source_policy")
+    || (metadata.robots_noindex !== undefined && String(metadata.robots_noindex) !== "false")) return null;
+  const lawRevision = forestLawVersionStamp();
+  if (reviewedCorpusSeeds?.lawRevision !== lawRevision) {
+    reviewedCorpusSeeds = {
+      lawRevision,
+      byUrl: new Map(reviewedCatalogueCorpusRecords().map((record) => [record.canonical_url, record])),
+    };
+  }
+  // The SQL metadata cannot give older or fetched bytes a new review date or
+  // passage. Authenticate the body and its provenance as one current seed.
+  const reviewed = reviewedCorpusSeeds.byUrl.get(row.canonical_url);
+  if (!reviewed || reviewed.source_tier !== row.source_tier
+    || reviewed.content_hash !== row.content_hash || reviewed.content !== row.content
+    || reviewed.summary !== row.summary || reviewed.metadata.catalogue_id !== metadata.catalogue_id
+    || reviewed.metadata.reviewed_at !== metadata.reviewed_at
+    || reviewed.metadata.evidence_policy !== metadata.evidence_policy
+    || reviewed.metadata.locator !== metadata.locator
+    || reviewed.metadata.url !== metadata.url) return null;
+  return reviewed;
+}
+
+function reviewedSeedLocator(reviewed) {
+  const locator = reviewed.metadata.locator;
+  return locator && locator.length <= 1_000 ? locator : undefined;
+}
 
 // Lenient practice mode admits a fresh official live-search page as answer
 // evidence even though the reviewed catalogue never listed it. The predicate
@@ -145,15 +178,10 @@ export function publicSearchItem(row, includeContent = false) {
     && sourcePolicy?.use?.answerEvidence === true
     && copiedContent.length >= 80
     && /^[a-f0-9]{64}$/u.test(String(row.content_hash || ""));
-  const reviewedCataloguePolicy = hydrationMetadata.evidence_policy || "versioned";
-  const isReviewedCatalogueRow = row.source_key === REVIEWED_CATALOGUE_SOURCE_KEY
-    && !containsPageScaffold
-    && hydrationMetadata.hydrated === true
-    && hydrationMetadata.source_kind === "reviewed-catalogue"
-    && boundedText(row.content, 80_000).length >= 40
-    && /^[a-f0-9]{64}$/u.test(String(row.content_hash || ""));
-  const isReviewedCatalogueSource = isReviewedCatalogueRow && reviewedCataloguePolicy !== "route-only";
-  const isReviewedCatalogueRoute = isReviewedCatalogueRow && reviewedCataloguePolicy === "route-only";
+  const reviewed = containsPageScaffold ? null : verifiedReviewedSeed(row, hydrationMetadata);
+  const reviewedCataloguePolicy = reviewed?.metadata.evidence_policy;
+  const isReviewedCatalogueSource = Boolean(reviewed && reviewedCataloguePolicy !== "route-only");
+  const isReviewedCatalogueRoute = reviewedCataloguePolicy === "route-only";
   // Lenient practice mode: an official live-search page whose body carries a
   // current evidence policy may be cited even though it was never catalogued.
   const isLenientOfficialEvidence = isLenientOfficialEvidenceRow({
@@ -165,16 +193,10 @@ export function publicSearchItem(row, includeContent = false) {
     copiedLength: copiedContent.length,
     contentHash: row.content_hash,
   });
-  // A reviewed catalogue row is a reviewed extract, not a fetched publisher
-  // page, so its reviewed content and evidence facts are kept as they are.
-  const reviewedContent = isReviewedCatalogueRow && !containsPageScaffold
-    ? boundedText(row.content, 15_000)
-    : "";
-  const reviewedSummary = isReviewedCatalogueRow && !containsPageScaffold
-    ? boundedText(row.summary || row.content, 500)
-    : "";
-  const publishedSummary = isReviewedCatalogueRow ? reviewedSummary : copiedSummary;
-  const publishedContent = isReviewedCatalogueRow ? reviewedContent : copiedContent;
+  // A verified, locally reviewed extract stands on its own. All other stored
+  // text still needs the publisher permission that is bound to the same body.
+  const publishedSummary = reviewed ? boundedText(reviewed.summary || reviewed.content, 500) : copiedSummary;
+  const publishedContent = reviewed ? boundedText(reviewed.content, 15_000) : copiedContent;
   const sourcePolicyView = sourcePolicy;
   const pdfMetadata = hydrationMetadata.pdf && typeof hydrationMetadata.pdf === "object"
     ? hydrationMetadata.pdf
@@ -205,11 +227,13 @@ export function publicSearchItem(row, includeContent = false) {
       }))
     : [];
   const publishedLocators = publishedContent ? storedLocators : [];
+  const locator = isReviewedCatalogueSource ? reviewedSeedLocator(reviewed) : undefined;
   const item = {
     id: `corpus-${row.id}`,
     title: row.title,
     url: row.canonical_url,
     summary: publishedSummary,
+    ...(locator ? { locator } : {}),
     organization: row.organization || (row.source_tier === "supplementary" ? "Vikipeedia" : "Keskkonnaportaal"),
     type: row.category || "Veebileht",
     published: formatPublished(row),
@@ -228,8 +252,8 @@ export function publicSearchItem(row, includeContent = false) {
       delivery: "reviewed-catalogue",
       evidencePolicy: reviewedCataloguePolicy,
       _answerEvidenceEligible: true,
-      _evidenceVersion: row.content_hash,
-      _evidenceStatusAt: hydrationMetadata.reviewed_at || fetchedAt,
+      _evidenceVersion: reviewed.content_hash,
+      _evidenceStatusAt: reviewed.metadata.reviewed_at,
       freshness: {
         class: "reviewed-catalogue",
         basis: "reviewed-at",
@@ -352,6 +376,14 @@ export async function validateRetainedCorpusWindow(window, filters, { signal, de
       if (permissions.get(String(row.id)) && !row.index_allowed) return false;
       const original = originals.get(`corpus-${row.id}`);
       if (!original) return true;
+      if (original.retrieval === REVIEWED_CATALOGUE_SOURCE_KEY || original.retrieval === "reviewed-catalogue-route") {
+        const reviewed = verifiedReviewedSeed(row, row.metadata);
+        return Boolean(reviewed && original._contentHash === reviewed.content_hash
+          && original.evidencePolicy === reviewed.metadata.evidence_policy
+          && (original.retrieval === "reviewed-catalogue-route"
+            || (original._evidenceStatusAt === reviewed.metadata.reviewed_at
+              && original.locator === reviewedSeedLocator(reviewed))));
+      }
       const currentPolicy = row.metadata?.source_policy;
       if (!original._sourcePolicy && !currentPolicy) return true;
       return [["summary", "snippet"], ["content", "evidence"]].every(([field, purpose]) => {

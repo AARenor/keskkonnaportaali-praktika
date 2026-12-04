@@ -421,38 +421,86 @@ export function currentLawActivityDescription(topic, visibleEvidenceDocuments, {
   return { text, minimumText, sourceId: candidate.id, sourceUrl: candidate.url };
 }
 
-// These are purposes from § 28, not the conditions or a classification of
-// the practices. The thinning point is attached to a shared opening, so keep
-// both original spans for the evidence pack as well as the readable sentence.
-export function currentLawPurposeDescription(topic, visibleEvidenceDocuments = [], { now = Date.now() } = {}) {
-  const form = plainWord(topic).trim();
-  const prefix = form.startsWith("uuendus") ? "uuendus" : form.startsWith("harvendus") ? "harvendus" : "";
-  if (!prefix || !REVIEWED_FORMS_BY_ROOT.get("raie")?.has(form.slice(prefix.length))) return null;
-
+function visibleFellingLawSection(documents, now) {
   const state = lawState.get("metsaseadus");
   if (!usable(state, now)) return null;
   const current = lawSectionByAnchor(state.documents, "para28");
   if (!current) return null;
-  const candidate = visibleEvidenceDocuments.find((document) => document.id === current.id
+  const candidate = documents.find((document) => document.id === current.id
     && document.url === current.url && document._lawSection && document._lawVersionId === state.versionId
     && document.sourceTier === "official" && sourceCanSupportPublicCitation(document, { now }).eligible);
   if (!candidate) return null;
 
   const permitted = projectSourceCopy(candidate, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS });
   if (!permitted.permitted || !permitted.fields.content) return null;
+  const visibleBody = permitted.fields.content.normalize("NFKC");
   const paragraphs = sectionSubsections(current.content);
-  const paragraph = (number) => (paragraphs.get(String(number)) || "").replace(/^\(\d+\)\s*/u, "");
-  const purpose = paragraph(prefix === "uuendus" ? 6 : 7);
-  const witnessSpans = prefix === "uuendus"
+  return {
+    paragraph: (number) => (paragraphs.get(String(number)) || "").replace(/^\(\d+\)\s*/u, ""),
+    description(text, witnessSpans) {
+      if (!witnessSpans.every((span) => span && visibleBody.includes(span.normalize("NFKC")))) return null;
+      return { text, minimumText: text, witnessSpans, sourceId: candidate.id, sourceUrl: candidate.url };
+    },
+  };
+}
+
+function fellingPurposeDescription(type, section) {
+  if (!section) return null;
+  const renewal = type === "uuendusraie";
+  const purpose = section.paragraph(renewal ? 6 : 7);
+  const witnessSpans = renewal
     ? [/^Uuendusraiet tehakse, et võimaldada metsa uuendamist või uuenemist\./iu.exec(purpose)?.[0]]
     : [
       /^Hooldusraiet tehakse(?=:)/iu.exec(purpose)?.[0],
       /(?:^|;\s*)2\)\s*([^;.]+\(harvendusraie\))(?=;|\.|$)/iu.exec(purpose)?.[1],
     ];
-  const visibleBody = permitted.fields.content.normalize("NFKC");
-  if (!witnessSpans.every((span) => span && visibleBody.includes(span.normalize("NFKC")))) return null;
-  const text = prefix === "uuendus" ? witnessSpans[0] : `${witnessSpans.join(" ")}.`;
-  return { text, minimumText: text, witnessSpans, sourceId: candidate.id, sourceUrl: candidate.url };
+  const text = renewal ? witnessSpans[0] : `${witnessSpans.join(" ")}.`;
+  return section.description(text, witnessSpans);
+}
+
+// The purpose is distinct from the classification and permission rules.
+// The thinning point needs both the shared opening and the numbered item.
+export function currentLawPurposeDescription(topic, visibleEvidenceDocuments = [], { now = Date.now() } = {}) {
+  const form = plainWord(topic).trim();
+  const prefix = form.startsWith("uuendus") ? "uuendus" : form.startsWith("harvendus") ? "harvendus" : "";
+  if (!prefix || !REVIEWED_FORMS_BY_ROOT.get("raie")?.has(form.slice(prefix.length))) return null;
+  return fellingPurposeDescription(`${prefix}raie`, visibleFellingLawSection(visibleEvidenceDocuments, now));
+}
+
+const MAINTENANCE_FELLING_ITEM = /^2\) hooldusraie, mille hulka kuuluvad valgustusraie(?: kuni \d{1,3}-sentimeetrilise keskmise rinnasdiameetriga puistus)?, harvendusraie(?: \d{1,3}-sentimeetrilise ja suurema keskmise rinnasdiameetriga puistus)? (?:ja|ning) sanitaarraie\.?$/iu;
+
+// The category in § 28(4) is affirmative evidence of inclusion. The
+// coordinated word "lage-" is "lageraie", and the other subtype makes clear
+// the two terms are not interchangeable. Never infer a category from a
+// nearby term or infer equivalence from a shared purpose.
+export function currentLawFellingTypeComparisonClaims(subjects, visibleEvidenceDocuments, { now = Date.now() } = {}) {
+  const clearcut = subjects.includes("lageraie");
+  const renewal = subjects.includes("uuendusraie");
+  const thinning = subjects.includes("harvendusraie");
+  const section = visibleFellingLawSection(visibleEvidenceDocuments, now);
+  const classification = section?.paragraph(4) || "";
+  const claims = [];
+  const add = (kind, description) => {
+    if (description) claims.push({ kind, ...description });
+  };
+  const renewalKinds = /^Lubatud on järgmised raied:\s+1\)\s+(uuendusraie, mille hulka kuuluvad lage- ja turberaie)(?:;|\.|$)/iu.exec(classification)?.[1];
+  const family = clearcut && section?.description(
+    "Uuendusraie on lageraiest laiem mõiste: selle alla kuuluvad nii lageraie kui ka turberaie.",
+    [renewalKinds],
+  );
+  add("renewal-family", family);
+  if (clearcut && !family) add("clearcut-activity", currentLawActivityDescription("lageraie", visibleEvidenceDocuments, { now }));
+  if (renewal || (family && thinning)) add("renewal-purpose", fellingPurposeDescription("uuendusraie", section));
+  if (thinning) {
+    // Keep the entire numbered item, including its scope qualifiers, as the
+    // witness. A mention in the neighboring items cannot prove membership.
+    const maintenanceItem = classification.split(";", 2)[1]?.trim() || "";
+    if (MAINTENANCE_FELLING_ITEM.test(maintenanceItem)) {
+      add("thinning-family", section.description("Harvendusraie on hooldusraie.", [maintenanceItem]));
+    }
+    add("thinning-purpose", fellingPurposeDescription("harvendusraie", section));
+  }
+  return claims;
 }
 
 function focusedForestSection(documents, words, intent) {

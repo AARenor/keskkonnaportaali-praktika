@@ -14,7 +14,7 @@ for (const hostname of [
   }
 }
 const WITNESS_PRODUCERS = new Set([
-  "official-service-directory", "approved-page-hydration",
+  "official-service-directory", "reviewed-catalogue-source", "approved-page-hydration",
   "official-structured-climate-daily", "official-structured-eelis-wfs",
   "official-structured-eelis-natura", "official-structured-statistics-pxweb",
   "official-structured-weather-xml", "official-structured-forecast-xml",

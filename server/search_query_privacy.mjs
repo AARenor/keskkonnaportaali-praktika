@@ -7,7 +7,12 @@ import {
   MAX_PUBLIC_SEARCH_QUERY_LENGTH,
 } from "./search_query_canonicalization.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
-import { volunteeredNoticeFilingCandidate, volunteeredNoticePrivacyResidual } from "./notice_query.mjs";
+import {
+  volunteeredNoticeFilingCandidate,
+  volunteeredNoticePersonalPreamble,
+  volunteeredNoticePrivacyResidual,
+  volunteeredNoticeProtectedQuestionCandidate,
+} from "./notice_query.mjs";
 import {
   hasForeignPrivatePersonClause,
   hasUnsupportedPublicProviderResidual,
@@ -90,6 +95,15 @@ export function containsPrivatePersonLookup(value, {
     if (rawResidual === null || canonicalResidual === null) return true;
     return containsPrivatePersonLookup(rawResidual, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix })
       || containsPrivatePersonLookup(canonicalResidual, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix });
+  }
+  const protectedQuestion = volunteeredNoticeProtectedQuestionCandidate(value);
+  if (protectedQuestion && protectedQuestion === volunteeredNoticeProtectedQuestionCandidate(canonicalText)) {
+    const rawResidual = volunteeredNoticePrivacyResidual(value);
+    const canonicalResidual = volunteeredNoticePrivacyResidual(canonicalText);
+    if (rawResidual === null || canonicalResidual === null) return true;
+    return containsPrivatePersonLookup(rawResidual, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix })
+      || containsPrivatePersonLookup(canonicalResidual, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix })
+      || containsPrivatePersonLookup(protectedQuestion, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix });
   }
   // "Tahaks teada et meie pere metsas" is a first-person forest statement.
   // Classify the same text without that opening, so any name or contact field
@@ -298,6 +312,16 @@ export function minimizePublicProviderQuery(value, {
     || hasLossyUnicodeForestryAreaResidual(originalQuery)) return "";
   const volunteered = volunteeredNoticeFilingCandidate(value);
   if (volunteered && volunteered === volunteeredNoticeFilingCandidate(originalQuery)) return volunteered;
+  if (volunteeredNoticePersonalPreamble(value) || volunteeredNoticePersonalPreamble(originalQuery)) {
+    const protectedQuestion = volunteeredNoticeProtectedQuestionCandidate(value);
+    if (!protectedQuestion
+      || protectedQuestion !== volunteeredNoticeProtectedQuestionCandidate(originalQuery)
+      || containsUnsafeInstruction(value)
+      || containsPrivatePersonLookup(value)
+      || containsPrivatePersonLookup(protectedQuestion)
+      || hasUnsupportedPublicProviderResidual(protectedQuestion)) return "";
+    return protectedQuestion;
+  }
 
   let candidate = "";
   const clauses = splitPublicQueryClauses(originalQuery);

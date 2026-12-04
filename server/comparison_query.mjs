@@ -1,10 +1,61 @@
-import { analyzeQueryIntent } from "./query_intent.mjs";
+import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
+import { analyzeQueryIntent, stripAnswerStyleHints } from "./query_intent.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, rootIsDomain, textHasQueryRoot } from "./search_query_terms.mjs";
 
 // Several specific nouns may be collapsed to one general retrieval root. Keep
 // those nouns separate when the question explicitly compares them, rather
 // than treating every source on the general topic as a source on both sides.
 const COMPARISON_FRAME = /\b(?:vahe|erine\w*|erist\w*|vordl\w*|vordle\w*|vs)\b/u;
+
+const FELLING_TYPES = new Map(
+  ["lage", "uuendus", "harvendus"].flatMap((prefix) =>
+    REVIEWED_QUERY_WORD_FORMS.raie.map((form) => [`${prefix}${form}`, `${prefix}raie`])),
+);
+const FELLING_COMPARISON_CUE = /^(?:vahe(?:d|t|ga)?|erine\w*|erist\w*|vord\w*|vs|(?:see)?sama\w*|sunonuum\w*|kuulu\w*|holm\w*|suhest\w*|loetakse|peetakse)$/u;
+const FELLING_TYPE_WORDS = new Set([
+  ...REVIEWED_QUERY_WORD_FORMS.raie,
+  "kas", "mis", "mida", "milles", "mille", "millega", "kuidas", "milline", "millised",
+  "on", "ole", "pole", "ei", "ja", "ning", "voi", "aga", "kuid", "kui", "ka", "vaid",
+  "uks", "uhe", "uht", "kaks", "kolm", "need", "neid", "nende", "neil", "neist", "nendest", "nendega",
+  "see", "seda", "selle", "sellega", "sellest", "teine", "teisest", "teineteisest",
+  "asi", "asjad", "all", "alla", "hulka", "hulgast", "poolest", "omavahel", "molemad",
+  "ikka", "uldse", "tegelikult", "taiesti", "sisuliselt", "tapselt", "pigem", "palun", "mulle", "kohta",
+  "utle", "raagi", "utleb", "kirjeldab", "selgita", "seleta", "tahendab", "tahendavad",
+  "nimetatakse", "nimetada", "metsanduses", "metsaseadus", "metsaseaduse", "seaduses",
+  "seaduse", "jargi", "kohaselt",
+]);
+const FELLING_CONCEPT_WORD = /^(?:liig\w*|liik\w*|alaliig\w*|alaliik\w*|termin\w*|moist\w*|raie(?:liig|liik|viis)\w*|laiem\w*|kitsam\w*)$/u;
+const FELLING_PURPOSE = /\beesmar[kg]\w*\b/u;
+const FELLING_MEMBERSHIP_LINK = /^(?:on|pole|ei ole)(?: (?:uks|ikka|tegelikult|sisuliselt|samuti))?$/u;
+
+export function asksForFellingComparisonPurpose(query) {
+  return FELLING_PURPOSE.test(normalize(query));
+}
+
+// For this legal comparison, every content word must refer to the practices
+// or their relationship. A place, date, restriction or effect needs its own
+// evidence; don't replace such questions with a comparison of legal types.
+export function plainFellingTypeComparisonSubjects(query) {
+  const text = String(query || "");
+  if (!text || text.length > 180) return [];
+  const words = stripAnswerStyleHints(normalize(text)).split(/\s+/u);
+  const subjects = new Set();
+  let compares = false;
+  let previousSubject = -1;
+  for (const [index, word] of words.entries()) {
+    const type = FELLING_TYPES.get(word);
+    if (type) {
+      subjects.add(type);
+      if (previousSubject >= 0 && FELLING_MEMBERSHIP_LINK.test(words.slice(previousSubject + 1, index).join(" "))) compares = true;
+      previousSubject = index;
+    } else if (FELLING_COMPARISON_CUE.test(word)) {
+      compares = true;
+    } else if (!FELLING_TYPE_WORDS.has(word) && !FELLING_CONCEPT_WORD.test(word) && !FELLING_PURPOSE.test(word)) {
+      return [];
+    }
+  }
+  return compares && subjects.size >= 2 ? [...subjects] : [];
+}
 
 function linkedComparisonSubjects(sentence, subjects) {
   const words = normalize(sentence).split(" ");
@@ -31,6 +82,7 @@ function linkedComparisonSubjects(sentence, subjects) {
 }
 
 export function comparisonSubjects(query) {
+  const fellingTypes = plainFellingTypeComparisonSubjects(query);
   for (const sentence of String(query || "").split(/[?!.]+/u)) {
     if (!COMPARISON_FRAME.test(normalize(sentence)) || forestEvidenceIntent(sentence)) continue;
     const groups = new Map();
@@ -46,9 +98,9 @@ export function comparisonSubjects(query) {
     }
     const comparison = [...groups.values()].find((group) =>
       group.length >= 2 && linkedComparisonSubjects(sentence, group));
-    if (comparison) return comparison;
+    if (comparison && comparison.length >= fellingTypes.length) return comparison;
   }
-  return [];
+  return fellingTypes;
 }
 
 const GENERIC_COMPARISON_WORDS = new Set([

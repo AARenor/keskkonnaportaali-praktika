@@ -132,7 +132,9 @@ function sourceCopyExpiryAt(source = {}) {
   const unavailableAfter = Date.parse(String(stored?.directives?.unavailableAfter || ""));
   if (Number.isFinite(unavailableAfter)) windows.push(unavailableAfter);
   const maxAgeMs = Number(source?.freshness?.maxAgeMs);
-  const basis = Date.parse(source?._evidenceStatusAt || source?.fetched_at || "");
+  const basis = Date.parse(source?.evidencePolicy === "timestamped"
+    ? source?._evidenceObservedAt || ""
+    : source?._evidenceStatusAt || source?.fetched_at || "");
   if (Number.isFinite(maxAgeMs) && maxAgeMs > 0 && Number.isFinite(basis)) windows.push(basis + maxAgeMs);
   return windows.length ? Math.min(...windows) : null;
 }

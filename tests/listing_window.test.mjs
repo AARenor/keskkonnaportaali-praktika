@@ -18,6 +18,7 @@ const keyParts = {
 
 test("listing window keys keep the full query, filters, and corpus revision distinct", () => {
   const base = listingWindowKey(keyParts);
+  assert.ok(!base.includes(keyParts.query), "retained pagination keys must not contain the reader's question");
   assert.notEqual(listingWindowKey({ ...keyParts, query: "mida loetakse metsaks" }), base);
   assert.notEqual(listingWindowKey({ ...keyParts, filters: { ...keyParts.filters, category: "Õigusakt" } }), base);
   assert.notEqual(listingWindowKey({ ...keyParts, revision: "corpus-20:ready:policy-v2" }), base);
