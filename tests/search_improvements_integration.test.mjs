@@ -7,7 +7,7 @@ import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { attachEvidenceExcerpts } from "../server/search_answer_evidence.mjs";
 import { createPortalDraft, searchEnvironmentLive } from "../server/pipeline.mjs";
-import { prepareSearchAnswerCacheResponse } from "../server/search_cache_stage.mjs";
+import { prepareSearchAnswerCacheResponse, readSearchAnswerCache, writeSearchAnswerCache } from "../server/search_cache_stage.mjs";
 import { publicResponse } from "../server/search_public_response.mjs";
 import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { parseSearchPagination } from "../server/search_route_input.mjs";
@@ -354,61 +354,160 @@ test("forest criteria template survives witness finalization and the public resp
   assert.equal(response.usage_telemetry.status, "deterministic_zero");
 });
 
-test("numbered notice instructions survive evidence finalization and public response", async () => {
-  const query = "Kuidas esitada metsateatist?";
-  const searchResults = {
-    ...listing(),
-    items: [noticeGuidanceSource],
-    evidenceCandidates: [noticeGuidanceSource],
-  };
-  const result = await searchEnvironmentLive(query, {
-    startedAt: Date.now(),
-    deadlineAt: Date.now() + 5_000,
-    searchResults,
-    filters: DEFAULT_FILTERS,
-    useCache: false,
-    generateAnswer: async () => assert.fail("reviewed notice instructions must not be replaced by model output"),
-  });
-  const response = result;
-
-  assert.equal(response.answer.format, "procedure");
-  assert.match(answerText(response.answer), /Logi sisse ID-kaardi, Mobiil-ID või Smart-IDga\./u);
-  assert.ok(response.sources.some((source) => source.id === noticeGuidanceSource.id));
-  assert.equal(response.usage_telemetry.status, "deterministic_zero");
-});
-
-test("notice review duration survives the public answer path with its official citation", async () => {
-  const searchResults = {
-    ...listing(),
-    items: [noticeGuidanceSource],
-    evidenceCandidates: [noticeGuidanceSource],
-  };
-  for (const question of [
-    "Kui kaua metsateatist menetletakse?",
-    "Kui kaua menetlus kestab? Kuidas esitada metsateatist?",
-  ]) {
-    let modelRequests = 0;
-    const response = await searchEnvironmentLive(question, {
+for (const query of [
+  "Kuidas esitada metsateatist?",
+  "Olen metsaomanik. Kuidas ma metsateatise esitan?",
+  "Ma olen metsaomanik ja soovin esitada metsateatise. Kuidas ma seda teen?",
+]) {
+  test(`notice instructions survive the public response: ${query}`, async () => {
+    const searchResults = {
+      ...listing(),
+      items: [noticeGuidanceSource],
+      evidenceCandidates: [noticeGuidanceSource],
+    };
+    const response = await searchEnvironmentLive(query, {
       startedAt: Date.now(),
       deadlineAt: Date.now() + 5_000,
       searchResults,
       filters: DEFAULT_FILTERS,
       useCache: false,
-      generateAnswer: async () => {
-        modelRequests += 1;
-        throw new Error("Reviewed processing time must not need model generation");
-      },
+      generateAnswer: async () => assert.fail("reviewed notice instructions must not be replaced by model output"),
     });
-    assert.equal(modelRequests, 0, question);
-    assert.equal(response.usage_telemetry.status, "deterministic_zero", question);
-    const text = answerText(response.answer);
-    assert.notEqual(response.answer.eyebrow, "Vastust ei leitud", question);
-    assert.match(text, /15 tööpäeva/u, question);
-    assert.match(text, /kuni 30 tööpäeva/u, question);
-    assert.doesNotMatch(text, /Ava metsaregister|24 kuu/u, question);
-    const citations = [...(response.answer.introCitations || []), ...response.answer.parts.flatMap((part) => part.citations || [])];
-    assert.ok(response.sources.some((source) => source.url === noticeGuidanceSource.url && citations.includes(source.citation)), question);
-  }
+
+    assert.equal(response.answer.format, "procedure");
+    const steps = response.answer.parts.filter((part) => part.role === "step");
+    assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+    assert.match(steps[0].text, /Ava metsaregister/iu);
+    assert.match(steps[1].text, /Logi sisse ID-kaardi, Mobiil-ID või Smart-IDga/iu);
+    assert.match(steps[2].text, /Vali oma kinnistu/iu);
+    assert.match(steps[3].text, /Täida metsateatise vorm ja esita/iu);
+    assert.ok(steps.every((part) => part.citations.some((citation) => response.sources.some((source) => source.citation === citation && source.id === noticeGuidanceSource.id))));
+    assert.equal(response.usage_telemetry.status, "deterministic_zero");
+  });
+}
+
+test("notice review duration alone survives the public answer path with its official citation", async () => {
+  const searchResults = {
+    ...listing(),
+    items: [noticeGuidanceSource],
+    evidenceCandidates: [noticeGuidanceSource],
+  };
+  const response = await searchEnvironmentLive("Kui kaua metsateatist menetletakse?", {
+    startedAt: Date.now(),
+    deadlineAt: Date.now() + 5_000,
+    searchResults,
+    filters: DEFAULT_FILTERS,
+    useCache: false,
+    generateAnswer: async () => assert.fail("reviewed processing time must not need model generation"),
+  });
+  assert.equal(response.usage_telemetry.status, "deterministic_zero");
+  const text = answerText(response.answer);
+  assert.notEqual(response.answer.eyebrow, "Vastust ei leitud");
+  assert.match(text, /15 tööpäeva/u);
+  assert.match(text, /kuni 30 tööpäeva/u);
+  assert.doesNotMatch(text, /Ava metsaregister|24 kuu/u);
+  const citations = [...(response.answer.introCitations || []), ...response.answer.parts.flatMap((part) => part.citations || [])];
+  assert.ok(response.sources.some((source) => source.url === noticeGuidanceSource.url && citations.includes(source.citation)));
+});
+
+for (const query of [
+  "Kui kaua menetlus kestab? Kuidas esitada metsateatist?",
+  "Olen metsaomanik. Kuidas esitan metsateatise ja kui kaua seda menetletakse?",
+  "Kuidas esitada metsateatist ja kui kaua selle menetlemine kestab?",
+]) {
+  test(`filing and review duration both survive the public answer: ${query}`, async () => {
+    const searchResults = {
+      ...listing(),
+      items: [noticeGuidanceSource],
+      evidenceCandidates: [noticeGuidanceSource],
+    };
+    const response = await searchEnvironmentLive(query, {
+      startedAt: Date.now(),
+      deadlineAt: Date.now() + 5_000,
+      searchResults,
+      filters: DEFAULT_FILTERS,
+      useCache: false,
+      generateAnswer: async () => assert.fail("reviewed filing steps and processing time must not need model generation"),
+    });
+    const steps = response.answer.parts.filter((part) => part.role === "step");
+    assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+    assert.match(steps[0].text, /Ava metsaregister/iu);
+    assert.match(steps[1].text, /Logi sisse/iu);
+    assert.match(steps[2].text, /Vali oma kinnistu/iu);
+    assert.match(steps[3].text, /Täida metsateatise vorm ja esita/iu);
+    const duration = response.answer.parts.find((part) => /15 tööpäeva/u.test(part.text));
+    assert.match(duration?.text || "", /kuni 30 tööpäeva/u);
+    assert.ok(duration.citations.some((citation) => response.sources.some((source) => source.citation === citation && source.id === noticeGuidanceSource.id)));
+    assert.ok(steps.every((part) => part.citations.some((citation) => response.sources.some((source) => source.citation === citation && source.id === noticeGuidanceSource.id))));
+    const witness = response.sources.find((source) => source.id === noticeGuidanceSource.id);
+    for (const step of steps) assert.ok(witness.evidenceExcerpt.includes(step.text));
+    assert.match(witness.evidenceExcerpt, /15 tööpäeva/u);
+    assert.match(witness.evidenceExcerpt, /30 tööpäeva/u);
+    assert.doesNotMatch(answerText(response.answer), /24 kuu/u);
+    assert.equal(response.usage_telemetry.status, "deterministic_zero");
+  });
+}
+
+test("a notice source without a processing period cannot supply one", async () => {
+  const content = noticeGuidanceSource.content.replace(/Keskkonnaamet vaatab teatise läbi 15 tööpäeva jooksul; kui vaja kooskõlastust või ekspertiisi, võib menetlus kesta kuni 30 tööpäeva\.\s*/u, "");
+  const source = { ...noticeGuidanceSource, content, summary: content };
+  const response = await searchEnvironmentLive("Kui kaua menetlus kestab? Kuidas esitada metsateatist?", {
+    startedAt: Date.now(),
+    deadlineAt: Date.now() + 5_000,
+    searchResults: { ...listing(), items: [source], evidenceCandidates: [source] },
+    filters: DEFAULT_FILTERS,
+    useCache: false,
+    generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "degraded", reason: "local-rejected" } }),
+  });
+  assert.doesNotMatch(answerText(response.answer), /(?:15|30)\s+tööpäeva/u);
+});
+
+test("cached notice processing time is not numbered as a filing step", async () => {
+  const query = "Kui kaua menetlus kestab? Kuidas esitada metsateatist?";
+  const revision = "notice-procedure-duration-cache";
+  const parts = [
+    { title: "Samm 1", text: "Ava metsaregister.", citations: [1], role: "step", step: 1 },
+    { title: "Samm 2", text: "Logi sisse.", citations: [1], role: "step", step: 2 },
+    { title: "Menetlusaeg", text: "Keskkonnaamet vaatab teatise läbi 15 tööpäeva jooksul.", citations: [1], role: "context" },
+  ];
+  assert.equal(writeSearchAnswerCache({
+    query,
+    revision,
+    response: { answer: { format: "procedure", parts }, sources: [{ ...noticeGuidanceSource, citation: 1 }] },
+  }), true);
+  const cached = await readSearchAnswerCache({
+    query,
+    revision,
+    listing: { items: [noticeGuidanceSource] },
+    filters: DEFAULT_FILTERS,
+    enabled: true,
+    validate: () => true,
+  });
+  assert.equal(cached.usage_telemetry.status, "cache_hit");
+  assert.deepEqual(cached.answer.parts, parts);
+});
+
+test("cached owner reporting keeps the filing procedure format", async () => {
+  const query = "Kuidas metsaomanik saab oma raiest teatada?";
+  const revision = "owner-felling-notice-cache";
+  const parts = [{ title: "Samm 1", text: "Ava metsaregister.", citations: [1], role: "step", step: 1 }];
+  assert.equal(writeSearchAnswerCache({
+    query,
+    revision,
+    response: { query, answer: { format: "procedure", parts }, sources: [{ ...noticeGuidanceSource, citation: 1 }] },
+  }), true);
+  const cached = await readSearchAnswerCache({
+    query,
+    revision,
+    listing: { items: [noticeGuidanceSource] },
+    filters: DEFAULT_FILTERS,
+    enabled: true,
+    validate: () => true,
+  });
+  assert.equal(cached.usage_telemetry.status, "cache_hit");
+  assert.equal(cached.query, query);
+  assert.equal(cached.answer.format, "procedure");
+  assert.deepEqual(cached.answer.parts, parts);
 });
 
 test("current weather answer survives structured search and public response", async () => {

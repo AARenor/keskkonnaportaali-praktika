@@ -103,6 +103,7 @@ const WITHHELD_COPY_EYEBROW = "Allikas ei ole enam avaldatav";
 const WITHHELD_COPY_TITLE = "Sisu ei ole enam avaldatav";
 const WITHHELD_COPY_INTRO = "Selle allika sisu ei ole enam avaldatav, seega ei esita ma selle põhjal vastust. Allikate lingid on alles.";
 const WITHHELD_COPY_CLARIFICATION = "Ava allikas uuesti, et näha selle praegust sisu.";
+const PARTIAL_COPY_CLARIFICATION = "Osa küsimusest jäi vastuseta, sest allika sisu ei ole enam avaldatav.";
 
 function citationSetOf(response = {}) {
   const cited = new Set();
@@ -408,7 +409,9 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
   // specifically. A policy may release the snippet and withhold the model
   // evidence: that source still shows its link and its snippet, but it cannot
   // support a claim or a figure.
-  const evidenceWithheld = (source) => !copyPermittedFor(source, "evidence");
+  const sourceCurrentAtPublication = (source) => answer?.format !== "compound"
+    || sourceCanSupportPublicCitation(source, { now: copyClock }).eligible;
+  const evidenceWithheld = (source) => !copyPermittedFor(source, "evidence") || !sourceCurrentAtPublication(source);
   const withheldCitations = new Set(sources.filter(evidenceWithheld).map((source) => Number(source?.citation)));
   const citesWithheldCopy = (citations) => (Array.isArray(citations) ? citations : [])
     .some((citation) => withheldCitations.has(Number(citation)));
@@ -418,7 +421,7 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
   // on this clock.
   const publicSourceList = (list, { copiedText = true } = {}) => list.map((source, index) => {
     const publicKeys = [...PUBLIC_LINK_FIELDS];
-    if (copiedText) {
+    if (copiedText && sourceCurrentAtPublication(source)) {
       if (source.evidenceExcerpt && copyPermittedFor(source, "evidence")) publicKeys.push("evidenceExcerpt");
       else if (source.summary && copyPermittedFor(source, "snippet")) publicKeys.push("summary");
     }
@@ -465,9 +468,25 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
   const compactCitations = (citations = []) => [...new Set(citations
     .map((citation) => citationMap.get(citation))
     .filter(Number.isInteger))];
+  const retainedParts = answerParts.filter((part) => !citesWithheldCopy(part?.citations));
+  const partialCompound = answer?.format === "compound" && !withheldAnswer
+    && retainedParts.length < answerParts.length;
+  const publishedSources = publicSourceList(visibleSources);
+  const remainingCitations = partialCompound
+    ? new Set([
+      ...(answer.introCitations || []),
+      ...retainedParts.flatMap((part) => part.citations || []),
+      ...(chart && !withheldCitations.has(Number(chart.citation)) ? [chart.citation] : []),
+    ])
+    : usedCitations;
+  const expirySources = partialCompound
+    ? visibleSources.filter((source, index) => remainingCitations.has(source.citation)
+      || publishedSources[index].summary || publishedSources[index].evidenceExcerpt)
+    : visibleSources;
   return attachPublicationCopyExpiry({
     ...response,
-    clarification: withheldAnswer ? WITHHELD_COPY_CLARIFICATION : response.clarification,
+    clarification: withheldAnswer ? WITHHELD_COPY_CLARIFICATION
+      : partialCompound ? PARTIAL_COPY_CLARIFICATION : response.clarification,
     chart: chart && !withheldCitations.has(Number(chart.citation))
       ? { ...chart, citation: citationMap.get(chart.citation) }
       : undefined,
@@ -475,16 +494,15 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
       ? withheldAnswerCard()
       : {
         ...answer,
+        ...(partialCompound ? { eyebrow: "Osaline vastus", title: "Vastus küsimuse osale", note: "" } : {}),
         intro: condenseRedundantSentences(answer.intro, { mergeDefinitions: true }),
         introCitations: compactCitations(answer.introCitations),
-        parts: answerParts
-          .filter((part) => !citesWithheldCopy(part?.citations))
-          .map((part) => ({
+        parts: retainedParts.map((part) => ({
             ...part,
             text: condenseRedundantSentences(part.text, { mergeDefinitions: true }),
             citations: compactCitations(part.citations),
           })),
       }) : answer,
-    sources: publicSourceList(visibleSources),
-  }, visibleSources, usedCitations);
+    sources: publishedSources,
+  }, expirySources, remainingCitations);
 }

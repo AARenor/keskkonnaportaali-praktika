@@ -1,5 +1,6 @@
 import { specialistSubjectRoot, specialistSubjectVariants } from "./topic-keywords.mjs";
 import { resolvePublicForestryIntent } from "./forestry-public.mjs";
+import { namedDefinitionSubject, stripAnswerStyleHints } from "./query_intent.mjs";
 export function normalize(value = "") {
   return value
     .toLocaleLowerCase("et")
@@ -749,7 +750,8 @@ function isForestDepletionQuestion(value) {
 }
 
 export function queryTerms(query) {
-  const normalizedQuery = normalize(query);
+  const routingQuery = stripAnswerStyleHints(normalize(query));
+  const normalizedQuery = namedDefinitionSubject(routingQuery) || routingQuery;
   const multilingualPhrases = isMultilingualSearchEnabled();
   // Modals are filler for discovery queries but carry the permission intent
   // of "kas … võib …" questions. Keep them out of the token stream and add

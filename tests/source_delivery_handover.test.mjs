@@ -1057,6 +1057,100 @@ test("a closed publisher window withholds a claim that shows no copied field", (
     "a closed publisher window cannot support a claim that shows no copied field");
 });
 
+function compoundPublicationFixture() {
+  const startedAt = Date.now();
+  const closedAt = startedAt + 1_000;
+  const currentText = "Praegune ametlik allikas kirjeldab metsa uuendamist.";
+  const currentPart = "Sama allikas kirjeldab uuendamise järgmist sammu.";
+  const expiredText = "PIIRATUD_KLAUSLI_SISU";
+  const current = fetchedRecord({
+    citation: 1,
+    summary: currentText,
+    content: `${currentText} ${currentPart}`,
+  });
+  const expiring = fetchedRecord({
+    citation: 2,
+    url: OTHER_URL,
+    summary: expiredText,
+    content: expiredText,
+    witness: policyFor({
+      finalUrl: OTHER_URL,
+      html: `<meta name="robots" content="unavailable-after: ${new Date(closedAt).toISOString()}">`
+        + `<main><p>${expiredText}</p></main>`,
+    }),
+  });
+  const draft = {
+    query: "Kuidas uuendada metsa ja mis on teine teema?",
+    total: 2,
+    answer: {
+      format: "compound",
+      eyebrow: "Allikapõhine vastus",
+      title: "Kahe teema vastus",
+      intro: currentText,
+      introCitations: [1],
+      parts: [
+        { title: "Esimene teema", text: currentPart, citations: [1], role: "context" },
+        { title: "Teine teema", text: expiredText, citations: [2], role: "context" },
+      ],
+      note: expiredText,
+    },
+    sources: [current, expiring],
+  };
+  return { startedAt, closedAt, currentText, currentPart, draft };
+}
+
+test("a compound answer labels a late-withheld second claim as partial", () => {
+  const { startedAt, closedAt, currentText, currentPart, draft } = compoundPublicationFixture();
+  const before = publicResponse(draft, { now: startedAt, copyNow: startedAt });
+  assert.equal(before.answer.parts.length, 2, "both claims are supported before the window closes");
+
+  const after = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(after.answer.eyebrow, "Osaline vastus");
+  assert.equal(after.answer.intro, currentText);
+  assert.deepEqual(after.answer.introCitations, [1]);
+  assert.deepEqual(after.answer.parts.map((part) => part.text), [currentPart]);
+  assert.equal(after.answer.note, "", "an uncited note cannot retain a withdrawn claim");
+  assert.match(after.clarification, /osa|osaliselt/iu);
+  assert.equal(after.clarification.includes(draft.query), false, "the notice must not repeat the raw query");
+  assert.equal(after.sources[1].url, OTHER_URL, "the withdrawn source remains as a link");
+  assert.doesNotMatch(JSON.stringify(after), /PIIRATUD_KLAUSLI_SISU/u);
+  assert.ok(after[ANSWER_SOURCE_EXPIRY] === null || after[ANSWER_SOURCE_EXPIRY] > closedAt + 1,
+    "a removed source cannot immediately expire the remaining current answer");
+});
+
+test("a compound answer still withholds the card when its intro source expires", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  draft.answer.intro = "PIIRATUD_KLAUSLI_SISU";
+  draft.answer.introCitations = [2];
+  draft.answer.parts = [{ title: "Muu", text: APPROVED_TEXT, citations: [1], role: "context" }];
+
+  const response = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(response.answer.eyebrow, "Allikas ei ole enam avaldatav");
+  assert.equal(response.answer.parts.length, 0);
+  assert.doesNotMatch(JSON.stringify(response.answer), /PIIRATUD_KLAUSLI_SISU|Kinnitatud keha/u);
+});
+
+test("a compound intro that becomes stale during generation is not presumed safe", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  draft.sources[0]._evidenceStatusAt = new Date(startedAt).toISOString();
+  draft.sources[0].freshness = {
+    class: "cached-official-page",
+    basis: "retrieved-at",
+    maxAgeMs: 1_000,
+    requiresSourceTimestamp: true,
+  };
+  draft.sources[1] = fetchedRecord({
+    citation: 2,
+    url: OTHER_URL,
+    witness: policyFor({ finalUrl: OTHER_URL }),
+  });
+
+  const response = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(response.answer.eyebrow, "Allikas ei ole enam avaldatav");
+  assert.equal(response.answer.parts.length, 0);
+  assert.doesNotMatch(JSON.stringify(response.answer), /Praegune ametlik allikas/u);
+});
+
 // A policy may release the snippet and withhold the model evidence. The
 // observer never produces that pair on its own, but the schema allows it and
 // `validateSourcePolicy` only forbids the opposite direction

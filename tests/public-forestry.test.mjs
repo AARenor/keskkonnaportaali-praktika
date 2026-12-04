@@ -66,7 +66,7 @@ const DETERMINISTIC_CASES = [
   ["Kas praegu raiutakse rohkem kui 20 aastat tagasi?", "harvest-over-time", /2002\. aasta hinnang 10,157[\s\S]*2022\. aasta hinnang 12,077[\s\S]*18,9% suurem[\s\S]*ei tähenda ühtlast kasvutrendi/iu],
   ["Kas meie metsad muutuvad nooremaks?", "forest-age-trend", /suurenes?b?\b nii noorte kui (ka )?vanade metsade pindala/iu],
   ["Kui palju lageraiet on viimase 10 aasta jooksul tehtud?", "clearcut-last-ten-years", /2015[.–]+2024[\s\S]*31,6[\s\S]*34,0[\s\S]*319,3[\s\S]*ei kirjelda tingimata kordumatut maa-ala/iu],
-  ["Kas kuusk või mänd domineerib Eestis?", "pine-versus-spruce", /695,3[\s\S]*431,8[\s\S]*Mänd oli kuusest suurem/iu],
+  ["Kas kuusk või mänd domineerib Eestis?", "pine-versus-spruce", /2025[\s\S]*mänd\s+29%[\s\S]*kuusk\s+19%/iu],
   ["Kas kaitsealadel raiutakse?", "logging-in-protected-areas", /(?=[\s\S]*sihtkaitsevööndis)(?=[\s\S]*piiranguvööndis)(?=[\s\S]*registreeritud raie)(?=[\s\S]*läbi viidud raietööde kohta andmed puuduvad)/iu],
 ];
 
@@ -772,6 +772,79 @@ test("explicit 2014–2024 clearcut trend keeps the requested period and non-uni
   assert.match(text, /ei saa kirjeldada ühtlase kasvutrendina/iu);
   assert.doesNotMatch(text, /319,3/u);
   assertNumericClaimsHaveVisibleWitnesses(draft, query);
+});
+
+test("pine and spruce figures retain their observation year in the public answer and its witnesses", async () => {
+  const directory = officialServiceCatalogueDocuments();
+  for (const [query, expected, excluded] of [
+    ["Männikud vs kuusikud", /2025[\s\S]*mänd\s+29%[\s\S]*kuusk\s+19%/iu, /695,3|431,8/u],
+    ["Võrdle männi ja kuuse metsamaa pindala 2025. aastal.", /2025[\s\S]*mänd\s+29%[\s\S]*kuusk\s+19%/iu, /695,3|431,8/u],
+    ["Kui suur on männi ja kuuse metsamaa pindala hektarites?", /2024[\s\S]*695,3[\s\S]*431,8/iu, /mänd\s+29%|kuusk\s+19%/iu],
+    ["Võrdle männi ja kuuse metsamaa pindala 2024. aastal.", /2024[\s\S]*695,3[\s\S]*431,8/iu, /mänd\s+29%|kuusk\s+19%/iu],
+    ["Võrdle männi ja kuuse metsamaa osakaalu 2024. aastal.", /2024[\s\S]*29,6%[\s\S]*18,4%/iu, /mänd\s+29%|kuusk\s+19%/iu],
+  ]) {
+    const visible = rankPublicSearchCandidates(query, directory, {
+      intentDocuments: directory,
+      now: Date.now(),
+    }).slice(0, 12);
+    const response = await searchEnvironmentLive(query, {
+      deadlineAt: Date.now() + 400,
+      searchResults: { total: visible.length, items: visible },
+      useCache: false,
+    });
+    const text = answerText(response);
+    assert.match(text, expected, query);
+    assert.doesNotMatch(text, excluded, query);
+    assertNumericClaimsHaveVisibleWitnesses(response, query);
+    const witnesses = [...usedCitations(response)]
+      .map((citation) => response.sources.find((source) => source.citation === citation)?.evidenceExcerpt || "")
+      .join(" ");
+    assert.match(witnesses, expected, `${query}: visible evidence must contain the same year and figures`);
+  }
+});
+
+test("species comparisons never substitute a different year or an unverified hectare value", async () => {
+  const directory = officialServiceCatalogueDocuments();
+  for (const query of [
+    "Võrdle männi ja kuuse metsamaa pindala 2023. aastal.",
+    "Võrdle männi ja kuuse metsamaa pindala 2024 ja 2025. aastal.",
+    "Kui suur oli männi ja kuuse metsamaa pindala hektarites 2025. aastal?",
+    "Kui suur on männi ja kuuse tagavara?",
+  ]) {
+    const visible = rankPublicSearchCandidates(query, directory, {
+      intentDocuments: directory,
+      now: Date.now(),
+    }).slice(0, 12);
+    const plan = selectAnswerEvidence(query, visible);
+    assert.equal(plan?.strong, false, query);
+    assert.equal(plan?.requiresStrictScopeEvidence, true, query);
+    const response = await searchEnvironmentLive(query, {
+      deadlineAt: Date.now() + 400,
+      searchResults: { total: visible.length, items: visible },
+      useCache: false,
+    });
+    assert.equal(usedCitations(response).size, 0, query);
+    assert.doesNotMatch(answerText(response), /695,3|431,8|mänd\s+29%|kuusk\s+19%/iu, query);
+  }
+  const withoutCurrentSources = directory.filter((source) => ![
+    "forest-smi-2025-tables",
+    "forest-smi-2025-presentation",
+  ].includes(source.id));
+  const query = "Männikud vs kuusikud";
+  const visible = rankPublicSearchCandidates(query, withoutCurrentSources, {
+    intentDocuments: withoutCurrentSources,
+    now: Date.now(),
+  }).slice(0, 12);
+  const plan = selectAnswerEvidence(query, visible);
+  assert.equal(plan?.strong, false);
+  assert.equal(plan?.requiresStrictScopeEvidence, true);
+  const response = await searchEnvironmentLive(query, {
+    deadlineAt: Date.now() + 400,
+    searchResults: { total: visible.length, items: visible },
+    useCache: false,
+  });
+  assert.equal(usedCitations(response).size, 0);
+  assert.doesNotMatch(answerText(response), /695,3|431,8/u);
 });
 
 test("91 varied forestry keyword formulations preserve the intended route and strong visible evidence", () => {

@@ -560,6 +560,23 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     ],
     minimumSupportingDocuments: 2,
   },
+  "forest-register-download": {
+    serviceDocumentIds: ["official-geoserver"],
+    discoveryQueries: ["Metsaregistri andmed kaart allalaadimine GeoServer"],
+    evidenceGroups: [
+      ["andmed ja kaart"],
+    ],
+    minimumSupportingDocuments: 1,
+  },
+  "forest-register-distribution": {
+    serviceDocumentIds: ["official-geoserver"],
+    discoveryQueries: ["Metsaregister GeoServer WFS"],
+    evidenceGroups: [
+      ["metsaregistri andmeid saab kasutada wms/wfs"],
+      ["loo selle aadressiga wfs-ühendus"],
+    ],
+    minimumSupportingDocuments: 1,
+  },
   "property-forest-data": {
     serviceDocumentIds: ["forest-register-workflow", "forest-notice-guidance", "metsaregister", "forest-spatial-data"],
     discoveryQueries: ["Metsaportaal kinnistu metsaandmed", "Metsaregister katastritunnus eraldised"],
@@ -634,16 +651,16 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     minimumSupportingDocuments: 1,
   },
   "pine-versus-spruce": {
-    serviceDocumentIds: ["forest-smi-2025-presentation", "forest-area", "forest-stock-stable"],
+    serviceDocumentIds: ["forest-smi-2025-tables", "forest-smi-2025-presentation"],
     discoveryQueries: ["SMI mänd kuusk pindala tagavara", "männikud kuusikud Eestis"],
     evidenceGroups: [
+      ["2025"],
       ["mänd", "männi"],
       ["kuusk", "kuuse"],
-      ["695,3", "29%", "29,6%"],
-      ["431,8", "19%", "18,4%"],
-      ["suurem", "domineer"],
+      ["29%"],
+      ["19%"],
     ],
-    minimumSupportingDocuments: 2,
+    minimumSupportingDocuments: 1,
   },
   "logging-in-protected-areas": {
     serviceDocumentIds: ["nature-conservation-law", "forest-register-workflow", "metsainfo-hetkeseis", "forest-law"],

@@ -1,5 +1,7 @@
-import { analyzeQueryIntent, supportsIntentConcept } from "./query_intent.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { analyzeQueryIntent, namedDefinitionSubject, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 
 // Full text of the forest laws, read from Riigi Teataja's own data feed.
 //
@@ -27,6 +29,8 @@ export const FOREST_LAWS = [
 
 const SUPERSCRIPT = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" };
 const lawState = new Map();
+let pendingForestLawRefresh;
+let pendingForestActCheck;
 
 function decodeXmlText(value) {
   return String(value || "")
@@ -186,8 +190,23 @@ async function checkLaw(law, { fetchImpl, now }) {
   });
 }
 
-export async function refreshForestLaws({ fetchImpl = fetch, now = Date.now() } = {}) {
-  const outcomes = await Promise.allSettled(FOREST_LAWS.map((law) => checkLaw(law, { fetchImpl, now })));
+export function refreshForestLaws(options = {}) {
+  if (!pendingForestLawRefresh) {
+    pendingForestLawRefresh = refreshForestLawChecks(options).finally(() => {
+      pendingForestLawRefresh = undefined;
+      pendingForestActCheck = undefined;
+    });
+  }
+  return pendingForestLawRefresh;
+}
+
+async function refreshForestLawChecks({ fetchImpl = fetch, now = Date.now() } = {}) {
+  const checks = FOREST_LAWS.map((law) => {
+    const check = checkLaw(law, { fetchImpl, now });
+    if (law.key === "metsaseadus") pendingForestActCheck = check;
+    return check;
+  });
+  const outcomes = await Promise.allSettled(checks);
   outcomes.forEach((outcome, index) => {
     if (outcome.status === "rejected") {
       console.warn(JSON.stringify({ event: "forest-law-check-failed", law: FOREST_LAWS[index].key, message: String(outcome.reason?.message || "").slice(0, 120) }));
@@ -205,6 +224,27 @@ export function currentForestLawDocuments({ now = Date.now() } = {}) {
     const state = lawState.get(law.key);
     return usable(state, now) ? state.documents : [];
   });
+}
+
+// Join the already-running check, not the network. The request keeps its
+// own wait budget and can leave without canceling the shared startup work.
+export function waitForPendingForestLaw(query, { timeoutMs, signal } = {}) {
+  if (!pendingForestActCheck || signal?.aborted || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return false;
+  const intent = analyzeQueryIntent(query);
+  if (intent.intent !== "definition" || !["clearcut", "forest"].includes(intent.topic)
+    || !supportsIntentConcept(intent) || isStatisticalContext(query)) return false;
+  const anchor = intent.topic === "clearcut" ? "para29" : "para3";
+  const ready = () => {
+    const state = lawState.get("metsaseadus");
+    return usable(state, Date.now()) && Boolean(lawSectionByAnchor(state.documents, anchor));
+  };
+  if (ready()) return false;
+  const timer = new AbortController();
+  const waitSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+  return Promise.race([
+    pendingForestActCheck.then(ready, () => false),
+    delay(timeoutMs, false, { signal: waitSignal }).catch(() => false),
+  ]).finally(() => timer.abort());
 }
 
 function plainWord(value) {
@@ -251,10 +291,10 @@ function definitionPattern(words) {
   const phrases = orders.map((order) => order.map(termPattern).join(" (?:on )?"));
   const phrase = `(?:${phrases.join("|")})`;
   const nonDefinition = "(?:lubatud|lubatav\\p{L}*|keelatud|keelatuks|lubatuks|esitat\\p{L}*|tehtud|toimunud|vajalik\\p{L}*|kohustuslik\\p{L}*|voimalik\\p{L}*)";
-  const copula = `(?:^|[.;:] )${phrase} on\\s+(?!${nonDefinition}\\b)`;
+  const copula = `(?:^|[.;:] )${phrase} (?:on|tahendab|tahistab)\\s+(?!${nonDefinition}\\b)`;
   const classified = `\\bloetakse\\s+${phrase}(?!\\s+${nonDefinition}\\b)`;
   const clearcutActivity = words.length === 1 && plainWord(words[0]) === "lageraie"
-    ? `(?:^|[.;:] )${termPattern("lageraie")} korral\\b`
+    ? `(?:^|[.;:] )${termPattern("lageraie")} korral raiutakse\\b`
     : "";
   // A law also defines inside a numbered list ("4) trassiraie, mille hulka
   // kuulub …", "6) kujundusraie, mida tehakse …"), by naming the term in
@@ -272,18 +312,21 @@ function isStatisticalContext(query) {
 }
 
 export function askedLawTerm(query) {
-  const text = plainWord(query).replace(/[?!.,]+/gu, " ").replace(/\s+/gu, " ").trim();
   const intent = analyzeQueryIntent(query);
+  if (intent.hasDistinctDefinitionClauses) return null;
+  const text = stripAnswerStyleHints(plainWord(query).replace(/[?!.,:;]+/gu, " ").replace(/\s+/gu, " "));
   if (["definition", "criteria"].includes(intent.intent)
     && ["forest", "clearcut"].includes(intent.topic)
     && !isStatisticalContext(query)) {
+    if (intent.topic === "clearcut" && supportsIntentConcept(intent)) return ["lageraie"];
     const relevant = intent.terms
       .map(plainWord)
       .filter((word) => !LAW_QUERY_CONTEXT_WORDS.has(word));
     // "mis on täius metsas" asks about täius; "metsas" only says where.
     if (relevant.length && relevant.every((word) => ["mets", "metsamaa", "lageraie"].includes(word))) return relevant;
   }
-  const asked = text.match(/^mis on (\p{L}+(?: \p{L}+)?)$/u)?.[1]
+  const asked = (intent.intent === "definition" && namedDefinitionSubject(text))
+    || text.match(/^mis on (\p{L}+(?: \p{L}+)?)$/u)?.[1]
     || text.match(/^mida tahendab (\p{L}+(?: \p{L}+)?)$/u)?.[1]
     || text.match(/^(\p{L}+(?: \p{L}+)?) (?:(?:mis|mida) see tahendab|mida tahendab|mis (?:see )?on)$/u)?.[1]
     || text.match(/^(\p{L}+(?: \p{L}+)?) (?:moiste|tahendus|definitsioon)$/u)?.[1]
@@ -331,6 +374,51 @@ function focusedClearcutSection(documents, subsectionNumber) {
   if (subsectionNumber === 1
     && !definitionPattern(["lageraie"]).test(plainWord(content.replace(/^\(\d+[^)]*\)\s*/u, "")))) return null;
   return focusSection(section, content, ["lageraie"], subsectionNumber === 1);
+}
+
+const SHELTERWOOD_FORMS = /^turberaie(?:ks|l|le|lt|s|se|st|ga|ta|na|ni|t|te|d)?$/u;
+const SHELTERWOOD_ACTIVITY = [
+  /^Turberaie jaguneb [^.]+\./iu,
+  /^Aegjärkse raie korral raiutakse [^.]+\./iu,
+  /^Häilraie korral raiutakse [^.]+\./iu,
+  /^Veerraie korral raiutakse [^.]+\./iu,
+];
+
+// Only clearcut's activity and exceptions in § 29(1), and the named
+// shelterwood variants and their activities in § 30(1–4), answer this
+// comparison. Permission rules in later subsections do not describe it.
+export function currentLawActivityDescription(topic, visibleEvidenceDocuments, { now = Date.now() } = {}) {
+  const form = plainWord(topic).trim();
+  const clearcut = REVIEWED_FORMS_BY_ROOT.get("lageraie").has(form);
+  if (!clearcut && !SHELTERWOOD_FORMS.test(form)) return null;
+
+  const state = lawState.get("metsaseadus");
+  if (!usable(state, now)) return null;
+  const current = lawSectionByAnchor(state.documents, clearcut ? "para29" : "para30");
+  if (!current) return null;
+  const candidate = visibleEvidenceDocuments.find((document) => document.id === current.id
+    && document.url === current.url && document._lawSection && document._lawVersionId === state.versionId
+    && document.sourceTier === "official" && sourceCanSupportPublicCitation(document, { now }).eligible);
+  if (!candidate) return null;
+
+  const permitted = projectSourceCopy(candidate, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS });
+  if (!permitted.permitted || !permitted.fields.content) return null;
+  const paragraphs = sectionSubsections(current.content);
+  const paragraph = (number) => (paragraphs.get(String(number)) || "").replace(/^\(\d+\)\s*/u, "");
+  const spans = clearcut
+    ? [/^Lageraie korral raiutakse [\s\S]+\.$/iu.exec(paragraph(1))?.[0]]
+    : SHELTERWOOD_ACTIVITY.map((activity, index) => activity.exec(paragraph(index + 1))?.[0]);
+  // Verify the exact text against the allowed visible copy, not just its ID
+  // and nominal version. The feed supplies scope, never extra visible text.
+  const visibleBody = permitted.fields.content.normalize("NFKC");
+  const isVisible = (span) => span && visibleBody.includes(span.normalize("NFKC"));
+  // The classification plus one explicitly named subtype can stand alone
+  // when the later descriptions do not fit. Clearcut keeps its exceptions.
+  const minimumSpans = clearcut ? spans : spans.slice(0, 2);
+  if (!minimumSpans.every(isVisible)) return null;
+  const minimumText = minimumSpans.join(" ");
+  const text = spans.every(isVisible) ? spans.join(" ") : minimumText;
+  return { text, minimumText, sourceId: candidate.id, sourceUrl: candidate.url };
 }
 
 function focusedForestSection(documents, words, intent) {

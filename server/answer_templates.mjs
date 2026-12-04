@@ -1,6 +1,6 @@
-import { analyzeQueryIntent, isNoticeFeeQuestion, supportsIntentConcept } from "./query_intent.mjs";
+import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { normalize, queryRootVariants } from "./search_query_terms.mjs";
-import { answersNoticeQualifiers } from "./answer_coverage.mjs";
+import { answersNoticeQualifiers, asksNoticeFilingProcedure } from "./answer_coverage.mjs";
 
 const LAW_HOSTS = new Set(["riigiteataja.ee", "www.riigiteataja.ee"]);
 const AGENCY_HOSTS = new Set(["keskkonnaamet.ee", "www.keskkonnaamet.ee"]);
@@ -301,6 +301,8 @@ function asksAboutSpecificProperty(query) {
 function noticeProcedure(query, sources) {
   const source = noticeGuidanceSource(sources);
   if (!source) return null;
+  const asksReviewDuration = isNoticeReviewDurationQuestion(query);
+  if (asksReviewDuration && !asksNoticeFilingProcedure(query)) return null;
   const citation = citationOf(source);
   const procedureIntro = sourceText(source).match(/Esitamise sammud Metsaregistris:/iu)?.[0] || "";
   if (!procedureIntro) return null;
@@ -315,7 +317,10 @@ function noticeProcedure(query, sources) {
   const propertyGuide = asksAboutSpecificProperty(query)
     ? sourceText(source).match(/Konkreetse kinnistu[^.]*\./iu)?.[0] || ""
     : "";
-  const selectedEvidence = [procedureIntro, ...steps.map((item) => item.text), propertyGuide].join(" ");
+  const reviewDuration = asksReviewDuration
+    ? sourceText(source).match(/Keskkonnaamet vaatab teatise läbi \d{1,3} tööpäeva jooksul; kui vaja kooskõlastust või ekspertiisi, võib menetlus kesta kuni \d{1,3} tööpäeva\./iu)?.[0] || ""
+    : "";
+  const selectedEvidence = [procedureIntro, ...steps.map((item) => item.text), propertyGuide, reviewDuration].join(" ");
   if (!answersNoticeQualifiers(query, selectedEvidence)) return null;
   return answer({
     eyebrow: "Keskkonnaameti metsateatise juhis",
@@ -325,6 +330,7 @@ function noticeProcedure(query, sources) {
     parts: [
       ...steps.map((item) => ({ title: `Samm ${item.step}`, text: item.text, citations: [citation], role: "step", step: item.step })),
       ...(propertyGuide ? [{ title: "Konkreetse kinnistu andmed", text: propertyGuide, citations: [citation], role: "context" }] : []),
+      ...(reviewDuration ? [{ title: "Menetlusaeg", text: reviewDuration, citations: [citation], role: "context" }] : []),
     ],
     note: "See on üldjuhis. See ei kinnita konkreetse kinnistu raieluba.",
     format: "procedure",

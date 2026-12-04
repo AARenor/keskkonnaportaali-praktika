@@ -9,7 +9,7 @@ import {
   rankPublicSearchCandidates,
   withFocusedLawSection,
 } from "../server/retrieval_ranking.mjs";
-import { FOREST_LAWS, currentForestLawDocuments, definesLawTerm, focusedLawSection, joinLawList, lawNumberSections, topicalLawSection, forestLawVersionStamp, parseLawSections, refreshForestLaws, resetForestLawsForTests, reviewedLawSummaryIsOutdated } from "../server/law-texts.mjs";
+import { FOREST_LAWS, currentForestLawDocuments, currentLawActivityDescription, definesLawTerm, focusedLawSection, joinLawList, lawNumberSections, topicalLawSection, forestLawVersionStamp, parseLawSections, refreshForestLaws, resetForestLawsForTests, reviewedLawSummaryIsOutdated, waitForPendingForestLaw } from "../server/law-texts.mjs";
 import { asksOnlyForestAmount } from "../server/forest-series.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { assessEvidence, splitTextPassages } from "../server/search_evidence.mjs";
@@ -405,6 +405,123 @@ function lawFeed({ inForce = "112052026020", starts = "2026-06-30T21:00:00Z", en
   return { fetchImpl, calls };
 }
 const LAW_NOW = Date.parse("2026-11-05T12:00:00Z");
+
+test("public fallback cannot replace a natural definition with a national area or permission sentence", async () => {
+  const directory = officialServiceCatalogueDocuments();
+  const area = directory.find((source) => source.id === "forest-area");
+  assert.ok(area);
+  const unrelated = [area, {
+    ...area,
+    id: "clearcut-permission-only",
+    summary: "Lageraie on lubatud ainult kehtivate nõuete täitmisel.",
+    content: "Lageraie on lubatud ainult kehtivate nõuete täitmisel.",
+  }];
+  for (const query of [
+    "Selgita lihtsalt, mida tähendab lageraie metsas.",
+    "Räägi palun, mida tähendab lageraie lihtsate sõnadega.",
+  ]) {
+    for (const source of unrelated) assert.equal(answersAskedConcept(query, source.summary), false, query);
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { total: unrelated.length, items: unrelated, evidenceCandidates: unrelated },
+      useCache: false,
+      recordSearch: () => {},
+      generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: {} }),
+    });
+    assert.equal(response.answer.eyebrow, "Vastust ei leitud", query);
+    assert.ok(response.sources.some((source) => source.url === area.url), query);
+    assert.deepEqual(response.answer.introCitations || [], [], query);
+  }
+  assert.equal(answersAskedConcept("Kui palju on Eestis metsamaad?", area.summary), true);
+});
+
+test("cold public retrieval can use the current law from a pending verification", async () => {
+  const minimums = FOREST_LAWS.map((law) => law.minimumSections);
+  resetForestLawsForTests();
+  FOREST_LAWS.forEach((law) => { law.minimumSections = 1; });
+  const gate = Promise.withResolvers();
+  const feed = lawFeed({ xml: CLEARCUT_LAW_XML });
+  const pending = refreshForestLaws({ fetchImpl: async (url) => {
+    await gate.promise;
+    return feed.fetchImpl(url);
+  } });
+  try {
+    const query = "Selgita lihtsalt, mida tähendab lageraie metsas.";
+    assert.deepEqual(currentForestLawDocuments(), []);
+    assert.equal(await waitForPendingForestLaw("Kui palju on Eestis metsamaad?", { timeoutMs: 200 }), false);
+    assert.equal(await waitForPendingForestLaw(query, { timeoutMs: 10 }), false);
+    assert.equal(feed.calls.length, 0);
+    const listingPromise = prepareRankedSearchResults(query, { deadlineAt: Date.now() + 8_000 });
+    gate.resolve();
+    const listing = await listingPromise;
+    assert.ok(publicSearchListing(listing).items.some((source) => source.url.endsWith("#para29")));
+    const response = await searchEnvironmentLive(query, {
+      searchResults: listing,
+      useCache: false,
+      recordSearch: () => {},
+      generateAnswer: () => assert.fail("the verified law does not need the model"),
+    });
+    assert.match(response.answer.intro, /Lageraie korral.*ühe aasta jooksul/u);
+    assert.ok(response.answer.introCitations.some((citation) =>
+      response.sources.some((source) => source.citation === citation && source.url.endsWith("#para29"))));
+  } finally {
+    gate.resolve();
+    await pending;
+    FOREST_LAWS.forEach((law, index) => { law.minimumSections = minimums[index]; });
+    resetForestLawsForTests();
+  }
+});
+
+test("comparison activities require visible permitted descriptions from the verified law version", async () => {
+  const shelter = [
+    "Turberaie jaguneb aegjärkseks, häil- ja veerraieks.",
+    "Aegjärkse raie korral raiutakse uuendamisele kuuluvas metsas puid hajali üle raielangi kahe või enama raiejärguna.",
+    "Häilraie korral raiutakse uuendamisele kuuluv mets häiludena korduvate raiejärkudena. Sisseraiutavate häilude arvu ja suuruse kehtestab valdkonna eest vastutav minister.",
+    "Veerraie korral raiutakse uuendamisele kuuluvas metsas puud langi servast lageraie korras korduvate raiejärkudena mitte rohkem kui puistu kõrguse laiuselt.",
+    "Turberaiet võib teha puistus, mis kuulub metsatüüpi, kus turberaie on lubatud.",
+    "Turberaie tegemisel peab raiejärkude vahe olema vähemalt viis aastat.",
+  ];
+  const xml = CLEARCUT_LAW_XML.replace("</oigusakt>", `<paragrahv id="para30"><kuvatavNr>§ 30.</kuvatavNr><paragrahvPealkiri>Turberaie</paragrahvPealkiri>${shelter.map((text, index) => `<loige><kuvatavNr>(${index + 1})</kuvatavNr><tavatekst>${text}</tavatekst></loige>`).join("")}</paragrahv></oigusakt>`);
+  const minimums = FOREST_LAWS.map((law) => law.minimumSections);
+  resetForestLawsForTests();
+  FOREST_LAWS.forEach((law) => { law.minimumSections = 1; });
+  try {
+    assert.equal(await refreshForestLaws({ fetchImpl: lawFeed({ xml }).fetchImpl, now: LAW_NOW }), true);
+    const options = { now: LAW_NOW };
+    const sources = currentForestLawDocuments(options).map((source) => ({
+      ...source,
+      sourceTier: "official",
+      evidencePolicy: "versioned",
+      _answerEvidenceEligible: true,
+      _evidenceVersion: source._lawVersionId,
+    }));
+    const clearcut = currentLawActivityDescription("lageraiest", sources, options);
+    assert.equal(clearcut?.sourceUrl, "https://www.riigiteataja.ee/akt/MS#para29");
+    assert.match(clearcut.text, /ühe aasta jooksul.*välja arvatud.*säilikpuud/u);
+    assert.doesNotMatch(clearcut.text, /on lubatud/u);
+    assert.equal(clearcut.minimumText, clearcut.text);
+    const turberaie = sources.find((source) => source.id === "law-metsaseadus-para30");
+    const visible = evidenceDocumentsFromListing({ items: [turberaie] }, options);
+    const description = currentLawActivityDescription("turberaiel", visible, options);
+    assert.equal(description?.sourceId, turberaie.id);
+    assert.equal(description.sourceUrl, turberaie.url);
+    assert.match(description.text, /Turberaie jaguneb.*Aegjärkse raie korral.*Häilraie korral.*Veerraie korral/u);
+    assert.doesNotMatch(description.text, /kehtestab|lubatud|vähemalt viis aastat/u);
+    const minimumText = `${shelter[0]} ${shelter[1]}`;
+    assert.equal(description.minimumText, minimumText);
+    const minimum = currentLawActivityDescription("turberaie", [{ ...turberaie, content: minimumText }], options);
+    assert.equal(minimum?.text, minimumText);
+    assert.equal(minimum.minimumText, minimumText);
+    assert.equal(currentLawActivityDescription("turberaie", [{ ...turberaie, content: shelter[0] }], options), null);
+    assert.equal(currentLawActivityDescription("turberaie", [], options), null);
+    assert.equal(currentLawActivityDescription("turberaie", [{ ...turberaie, _lawVersionId: "obsolete" }], options), null);
+    assert.equal(currentLawActivityDescription("turberaie", [{ ...turberaie, content: shelter[4] }], options), null);
+    assert.equal(currentLawActivityDescription("turberaie", [{ ...turberaie, retrieval: "approved-page-hydration", _contentHash: "a".repeat(64) }], options), null);
+    assert.equal(currentLawActivityDescription("turberaie", visible, { now: LAW_NOW + 25 * 60 * 60 * 1000 }), null);
+  } finally {
+    FOREST_LAWS.forEach((law, index) => { law.minimumSections = minimums[index]; });
+    resetForestLawsForTests();
+  }
+});
 const LAWS_WITH_ONE_SECTION = FOREST_LAWS.length;
 
 test("law text keeps linked phrases and tables, and drops amendment marks and repealed subsections", () => {

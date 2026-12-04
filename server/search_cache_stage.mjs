@@ -2,23 +2,25 @@ import { createHash } from "node:crypto";
 import { createByteBoundedLruCache } from "./upstream.mjs";
 import { buildIntentAnswer } from "./answer_templates.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { noticeFilingCandidate } from "./notice_query.mjs";
 import { cacheHitUsageTelemetry } from "./search_usage_projection.mjs";
 import { projectSourceCacheCopy, SOURCE_EVIDENCE_COPY_CHARS } from "./source-registry.mjs";
 import { publicSourceWitnessKey } from "./source-identity.mjs";
 
 function answerWithCurrentIntentMetadata(cached, query) {
   if (!cached?.answer || typeof cached.answer !== "object") return cached;
-  const classification = analyzeQueryIntent(query);
+  const templateQuery = noticeFilingCandidate(query) || query;
+  const classification = analyzeQueryIntent(templateQuery);
   const template = buildIntentAnswer({
-    query,
+    query: templateQuery,
     intent: classification.intent,
     topic: classification.topic,
     sources: cached.sources || [],
   });
   const format = template?.format || classification.intent;
   const parts = (Array.isArray(cached.answer.parts) ? cached.answer.parts : []).map((part, index) => (
-    classification.intent === "procedure"
-      ? { ...part, role: part?.role || "step", step: Number.isInteger(part?.step) ? part.step : index + 1 }
+    classification.intent === "procedure" && (!part?.role || part.role === "step")
+      ? { ...part, role: "step", step: Number.isInteger(part?.step) ? part.step : index + 1 }
       : part
   ));
   return {

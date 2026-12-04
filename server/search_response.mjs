@@ -78,6 +78,7 @@ export function composeSearchResponse(query, rankedDocuments, options = {}) {
       answerable: directEvidence,
       documentIds: chosen.map((source) => source.id),
       quality: options.quality || null,
+      ...(options.quality?.answerIntent === "multi-source-synthesis" ? { answerIntent: "multi-source-synthesis" } : {}),
     },
   };
 }

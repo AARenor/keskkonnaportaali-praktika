@@ -29,26 +29,31 @@ function procedureStepHeading(part) {
 }
 
 export default function AnswerParts({ answer, sources = [], Citation, headingLevel = "h2" }) {
-  const { format, sections, steps } = answerPartsPresentation(answer);
-  if (!sections.length && !steps.length) return null;
+  const { format, blocks } = answerPartsPresentation(answer);
+  if (!blocks.length) return null;
   return (
     <div className={`answer-parts answer-parts--${format}`}>
-      {sections.map((part) => (
-        <section key={answerPartKey(part)}>
-          <PartTitle headingLevel={headingLevel}>{part.title}</PartTitle>
-          <p><CitedText Citation={Citation} part={part} sources={sources} /></p>
-        </section>
-      ))}
-      {steps.length ? (
-        <ol aria-label="Protseduuri sammud" className="answer-procedure-steps">
-          {steps.map((part) => (
-            <li key={answerPartKey(part)} value={part.step}>
-              <PartTitle headingLevel={headingLevel}>{procedureStepHeading(part)}</PartTitle>
-              <p><CitedText Citation={Citation} part={part} sources={sources} /></p>
-            </li>
-          ))}
-        </ol>
-      ) : null}
+      {blocks.map((block) => {
+        if (block.kind === "steps") {
+          return (
+            <ol key={answerPartKey(block.parts[0])} aria-label="Protseduuri sammud" className="answer-procedure-steps">
+              {block.parts.map((part) => (
+                <li key={answerPartKey(part)} value={part.step}>
+                  <PartTitle headingLevel={headingLevel}>{procedureStepHeading(part)}</PartTitle>
+                  <p><CitedText Citation={Citation} part={part} sources={sources} /></p>
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        const { part } = block;
+        return (
+          <section key={answerPartKey(part)}>
+            <PartTitle headingLevel={headingLevel}>{part.title}</PartTitle>
+            <p><CitedText Citation={Citation} part={part} sources={sources} /></p>
+          </section>
+        );
+      })}
     </div>
   );
 }

@@ -9,6 +9,9 @@
 //
 // This module never reaches the network and never touches an Express request.
 
+import { stablePublicResultId } from "./retrieval_listing.mjs";
+import { publicSourceWitnessKey } from "./source-identity.mjs";
+import { extractSourceText } from "./source_policy.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
   publicationCopyExpiry,
@@ -44,25 +47,65 @@ function earliestBound(...candidates) {
 function linksOnlyListing(listing) {
   if (!listing || typeof listing !== "object") return listing;
   const items = Array.isArray(listing.items) ? listing.items : [];
+  const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
   return {
     ...listing,
-    items: items.map((item) => (item && typeof item === "object" && item.summary === undefined
-      ? item
-      : { ...item, summary: "" })),
+    items: links.map((item, index) => ({
+      ...item,
+      ...(items[index]?.summary !== undefined ? { summary: "" } : {}),
+    })),
   };
 }
 
-// The bound of an event is the earliest window among everything it shows:
-// 1. the raw listing items, which are the only place the publisher decision
-//    still exists once the public listing has dropped it, and
-// 2. the card the answer stage produced, which reports its own private bound
-//    through the internal symbol and may cite sources the listing never had.
+// The listing's private records carry the policy, while the public items carry
+// the text actually shown. Bind the two by position, exact URL, stable ID and
+// witness before using a record's expiry. A missing or ambiguous binding fails
+// closed rather than borrowing another source's permission.
+function listingCopyExpiry(listing, rawItems) {
+  if (!listing) return null;
+  if (!Array.isArray(listing.items) || listing.items.length !== rawItems.length) return 0;
+  const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
+  if (links.length !== rawItems.length) return 0;
+  const visible = [];
+  const seen = new Set();
+  for (let index = 0; index < rawItems.length; index += 1) {
+    const source = rawItems[index];
+    const item = listing.items[index];
+    if (!source || typeof source !== "object" || !item || typeof item !== "object") return 0;
+    if (Object.keys(item).some((key) => key !== "summary" && key !== "topics"
+      && !Object.hasOwn(links[index], key))) return 0;
+    const summary = item.summary;
+    if (summary !== undefined && typeof summary !== "string") return 0;
+    if (!summary && !source.summary) continue;
+
+    const witness = publicSourceWitnessKey(source);
+    const id = stablePublicResultId(source);
+    const identity = JSON.stringify([id, source.url, source.locator ?? null]);
+    if (!witness || !id || seen.has(identity)
+      || item.id !== id || item.url !== source.url || item.locator !== source.locator
+      || publicSourceWitnessKey(item) !== witness) return 0;
+    seen.add(identity);
+
+    if (summary) {
+      const original = String(source.summary ?? "");
+      const extracted = extractSourceText(original).normalize("NFKC");
+      if (original.trim() !== summary && !extracted.startsWith(summary)) return 0;
+      visible.push(source);
+    }
+  }
+  return publicationCopyExpiry({ sources: visible });
+}
+
+// The answer carries its own expiry. A listing adds only the windows behind the
+// snippets that this event actually publishes, not windows for already withheld
+// text in the private listing.
 function eventExpiryBound({ payload, rawListing }) {
   const card = payload?.result ?? null;
   const rawItems = Array.isArray(rawListing?.items) ? rawListing.items : [];
   return earliestBound(
     card ? publicationCopyExpiry(card) : null,
-    rawItems.length ? publicationCopyExpiry({ sources: rawItems }) : null,
+    listingCopyExpiry(payload?.searchResults, rawItems),
+    listingCopyExpiry(card?.searchResults, rawItems),
   );
 }
 

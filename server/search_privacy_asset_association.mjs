@@ -93,6 +93,10 @@ function hasEarlyNamedPersonSensitiveAssociation(value) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
       const nameParts = [match[1], match[2], match[3]].filter(Boolean);
+      // These short Estonian question frames are not two-part names. Ignore
+      // only this match; all other associations in the original query remain.
+      if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN
+        && /^(?:(?:Ma|ma|Mina|mina)\s+olen|(?:Kuhu|kuhu)\s+saab)\s+metsaomanik$/u.test(match[0])) continue;
       if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN
         && nameParts.some((part) => /^(?:county\w*|maakon\w*)$/iu.test(part))) continue;
       // The optional third token is intentionally permissive so three-part

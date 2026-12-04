@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildEvidencePack } from "../server/evidence-pack.mjs";
-import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
+import { assertAnswerAddressesQuery, validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import {
   assertClaimGrounding,
   groundingValidationContext,
@@ -43,6 +43,92 @@ function approvedSource(overrides = {}) {
     ...overrides,
   };
 }
+
+test("a duration requires a counted time unit tied to the requested process", () => {
+  const query = "Kui kaua taastub mets pärast lageraiet?";
+  for (const text of [
+    "Mets taastub pärast lageraiet kaua. Hektarile istutatakse 2000 taime.",
+    "Mets taastub pärast lageraiet kaua. Metsateatise läbivaatamiseks kulub 15 tööpäeva.",
+    "Mets taastub pärast lageraiet 2025. aastal.",
+  ]) {
+    assert.throws(() => assertAnswerAddressesQuery(text, query), /does not give the time/u, text);
+  }
+  assert.equal(assertAnswerAddressesQuery("Mets taastub pärast lageraiet 12 aastaga.", query), true);
+  assert.equal(assertAnswerAddressesQuery("Lageraie järel kestab metsa taastumine kolm aastakümmet.", query), true);
+});
+
+test("a sourced explanation of variable duration need not invent a number", () => {
+  const query = "Kui kaua taastub mets pärast lageraiet?";
+  const variable = "Metsa taastumise aeg pärast lageraiet sõltub kasvukohast ja puuliigist.";
+  const noFixedTime = "Metsa taastumiseks pärast lageraiet ei ole üht kindlat aega.";
+  for (const text of [variable, noFixedTime]) {
+    const sources = [approvedSource({ content: text })];
+    const draft = { answer: { title: query, intro: text, introCitations: [1], parts: [] }, sources };
+    const result = validateGroundedAnswer({ intro: text, intro_citations: [1], parts: [] }, draft, query,
+      buildEvidencePack({ sources, query }));
+    assert.equal(result.answer?.intro, text, result.rejectionDetail);
+    assert.deepEqual(result.answer.introCitations, [1]);
+  }
+  assert.throws(() => assertAnswerAddressesQuery(
+    "Metsa taastumise aeg pärast lageraiet sõltub mitmest tegurist.",
+    query,
+  ), /does not give the time/u);
+});
+
+test("a partial synthesis names the uncovered effect rather than using topic overlap", () => {
+  const query = "Kuidas lageraie mõjutab elurikkust ja mulda?";
+  const biodiversity = "Lageraie mõjutab elurikkust, sest muudab metsaelupaiku.";
+  const soil = "Lageraie mõjutab mulda, sest rasked masinad tihendavad mullapinda.";
+  const sources = [approvedSource({ content: `${biodiversity} ${soil}` })];
+  const draft = {
+    answer: { title: query, intro: biodiversity, introCitations: [1], parts: [], note: "" },
+    sources,
+    evidence: { answerIntent: "multi-source-synthesis" },
+  };
+  const evidencePack = buildEvidencePack({ sources, query });
+  const analyze = (parts) => validateGroundedAnswer({
+    intro: biodiversity,
+    intro_citations: [1],
+    parts,
+  }, draft, query, evidencePack);
+  const partial = analyze([]);
+  assert.equal(partial.answer?.intro, biodiversity, partial.rejectionDetail);
+  assert.match(partial.answer.note, /lahtiseks.*„muld“/u);
+  assert.doesNotMatch(partial.answer.note, /elurikkust/u);
+  const full = analyze([{ text: soil, citations: [1] }]);
+  assert.equal(full.answer?.parts[0]?.text, soil, full.rejectionDetail);
+  assert.equal(full.answer.note, "");
+});
+
+test("a comparison synthesis may keep a cited one-practice fact only as a labelled partial", () => {
+  const query = "Mis vahe on lageraiel ja turberaiel?";
+  const clearcut = "Lageraie korral raiutakse raielangil puud üldjuhul ühe raiejärguga.";
+  const shelterwood = "Turberaie korral toimub raie mitme raiejärguga.";
+  const unsupportedComparison = "Lageraie põhiline vahe on selles, et raielangil raiutakse puud üldjuhul ühe raiejärguga.";
+  const sources = [
+    approvedSource({ content: `${clearcut} ${unsupportedComparison}` }),
+    approvedSource({ id: "shelterwood-policy-source", citation: 2, url: "https://keskkonnaamet.ee/metsandus/turberaie", content: shelterwood }),
+  ];
+  const draft = {
+    answer: { title: query, intro: clearcut, introCitations: [1], parts: [] },
+    sources,
+    evidence: { answerIntent: "multi-source-synthesis" },
+  };
+  const evidencePack = buildEvidencePack({ sources, query });
+  const analyze = (intro, parts = []) => validateGroundedAnswer({
+    intro,
+    intro_citations: [1],
+    parts,
+  }, draft, query, evidencePack);
+  const partial = analyze(clearcut);
+  assert.equal(partial.answer?.intro, clearcut, partial.rejectionDetail);
+  assert.match(partial.answer.note, /Võrdlus jäi osaliseks.*nr 2/u);
+  assert.equal(analyze(unsupportedComparison).answer, null);
+  const full = analyze(clearcut, [{ text: shelterwood, citations: [2] }]);
+  assert.equal(full.answer?.parts[0]?.text, shelterwood, full.rejectionDetail);
+  assert.deepEqual(full.answer.parts[0].citations, [2]);
+  assert.equal(full.answer.note, "");
+});
 
 test("one source may support concise cited synthesis and sources need distinct contributions", () => {
   const oneSource = prompt("Mis on metsaandmed?", [{
@@ -133,6 +219,48 @@ test("procedure answers keep ordered steps after local grounding", () => {
     { role: "step", step: 2 },
   ]);
   assert.ok(validated.answer.parts.every((part) => part.citations.length === 1));
+});
+
+test("grounded filing steps need not repeat the subject of their numbered procedure", () => {
+  const query = "Kuidas metsateatis esitada?";
+  const intro = "Metsateatis esitatakse kavandatavate raiete kohta.";
+  const steps = [
+    "Ava metsaregister.",
+    "Logi sisse ID-kaardi, Mobiil-ID või Smart-IDga.",
+    "Vali oma kinnistu.",
+    "Täida metsateatise vorm ja esita see.",
+  ];
+  const source = approvedSource({
+    content: `${intro} Esitamise sammud Metsaregistris: (1) ${steps[0]} (2) ${steps[1]} (3) ${steps[2]} (4) ${steps[3]} Teatis esitatakse Keskkonnaametile. Vali registrist ilmateate kaart.`,
+  });
+  const draft = { answer: { title: query, intro, introCitations: [1], parts: [] }, sources: [source] };
+  const evidencePack = buildEvidencePack({ sources: [source], query });
+  const validated = validateGroundedAnswer({
+    intro,
+    intro_citations: [1],
+    parts: [...steps, "Vali registrist ilmateate kaart."].map((text) => ({ text, citations: [1] })),
+  }, draft, query, evidencePack);
+  assert.deepEqual(validated.answer?.parts.map(({ step, text, citations }) => [step, text, citations]), [
+    [1, "Ava metsaregister.", [1]],
+    [2, "Logi sisse ID-kaardi, Mobiil-ID või Smart-IDga.", [1]],
+    [3, "Vali oma kinnistu.", [1]],
+    [4, "Täida metsateatise vorm ja esita see.", [1]],
+  ], validated.rejectionDetail);
+});
+
+test("a same-source numbered list about a different task cannot supply filing steps", () => {
+  const query = "Kuidas metsateatis esitada?";
+  const intro = "Metsateatis esitatakse kavandatavate raiete kohta.";
+  const source = approvedSource({
+    content: `${intro} Metsaportaali kaardi kasutamise sammud: (1) Vali registrist ilmateate kaart. (2) Salvesta kiht.`,
+  });
+  const draft = { answer: { title: query, intro, introCitations: [1], parts: [] }, sources: [source] };
+  const result = validateGroundedAnswer({
+    intro,
+    intro_citations: [1],
+    parts: [{ text: "Vali registrist ilmateate kaart.", citations: [1] }],
+  }, draft, query, buildEvidencePack({ sources: [source], query }));
+  assert.deepEqual(result.answer?.parts, []);
 });
 
 test("oversized generated answers are rejected whole instead of being sliced", () => {

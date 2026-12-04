@@ -4,6 +4,8 @@ Uuendatud: 24.11.2026; täiendatud allikate loendi, korpuse katvuseauditi ning m
 
 See register kirjeldab, millised allikad on otsingu päringuteel aktiivsed, millised on kasutajale suunavad kataloogiallikad ning milliseid teenuseid ei kasutata enne eraldi valideeritud adapterit. Ükski allikas ei anna mudelile õigust kasutada üldteadmisi: vastus peab jääma tagastatud tõendite piiresse.
 
+Allika tõendatud sisu määrab, kas see selgitab mõistet, luba, menetlussammu või menetlusaega; ühte ei asendata teisega. Registri allalaadimisvõimalus, WFS-teenus ja kaardivaade on erinevad ligipääsuteed ning nende võimalusi või piiranguid ei laiendata allikas öeldust kaugemale. Mitme allika kasutamisel jääb iga eristuv väide seotuks seda toetava allikaga.
+
 Korpuse sünkroonimine ei piirdu Keskkonnaportaali sitemap'iga. Iga 24-tunnine jooks loeb ka heakskiidetud ametlike väljaandjate avalikke sitemap'e: keskkonnaagentuur.ee, keskkonnaamet.ee, kliimaministeerium.ee, rmk.ee (`wp-sitemap.xml`), www.ilmateenistus.ee (`sitemap_index.xml`), terviseamet.ee, keskkonnaharidus.ee ja kik.ee. Järgitakse portaali sitemap'i Drupal'i `?page=`-leheküljestamist ja ametlike sitemap'ide indekseid; avalik otsing on eestikeelne, seetõttu jäetakse kõrvalkeelte URL-i harud välja ning iga hosti `robots.txt`-i reegleid kontrollitakse enne päringut. Ühe allika blokeering või katkenud sitemap ei katkesta teiste omade jooksu.
 
 Leheteksti hüdratiseeritakse kõigilt lubatud ametlikelt hostidelt, mitte ainult portaalist. Täissünkroonimiste vahel täidab piiratud taustapartii veel tühje või aegunud leheteksti ridu (`CORPUS_CONTINUOUS_BACKFILL`, `CORPUS_BACKFILL_INTERVAL_MS`, `CORPUS_BACKFILL_BATCH_SIZE`); sama nõuandelukk hoiab kõrvuti töötavad replikad ohutuna.

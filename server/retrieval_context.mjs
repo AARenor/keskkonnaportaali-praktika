@@ -2,8 +2,29 @@ import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.m
 import { assessSearchQuery } from "./search_query_assessment.mjs";
 import { containsPrivatePersonLookup } from "./search_query_privacy.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
-import { isNeutralElaborationToken } from "./search_query_terms.mjs";
-import { normalize } from "./search_query_terms.mjs";
+import { comparisonSubjects } from "./comparison_query.mjs";
+import { analyzeQueryIntent } from "./query_intent.mjs";
+import { isNeutralElaborationToken, normalize, textHasQueryRoot } from "./search_query_terms.mjs";
+
+const NOTICE_FILING_CONTEXT_TERMS = new Set([
+  "metsateatis", "esitamine", "samm", "sammud", "sammude", "etapp", "etapid",
+  "ma", "mina", "olen", "metsaomanik", "soovin", "tahan", "teen", "teha", "tuleb", "saab",
+]);
+
+function isSimpleNoticeFilingContext(value) {
+  const analysis = analyzeQueryIntent(value);
+  if (analysis.topic !== "forest_notice" || analysis.intent !== "procedure") return false;
+  const words = normalize(value).split(/\s+/u);
+  const questionFrames = words.filter((word) => ["kuidas", "kuhu", "mis", "mida", "millised", "milline"].includes(word));
+  if (questionFrames.length > 1 || (String(value).match(/\?/gu) || []).length > 1) return false;
+  return analysis.terms.every((term) => NOTICE_FILING_CONTEXT_TERMS.has(normalize(term)));
+}
+
+function isBareNoticeReviewDurationQuestion(value) {
+  const text = normalize(value);
+  return /^(?:(?:aga|ja)\s+)?kui\s+kaua\s+(?:(?:see|selle|seda|teatise)\s+){0,2}(?:(?:menetlus|menetlemine|labivaatamine)\s+(?:kestab|aega\s+votab|votab\s+aega)|kestab\s+(?:menetlus|menetlemine|labivaatamine)|menetletakse)$/u.test(text);
+}
+
 export function contextualRetrievalQuery(rootQuery, question, previousQuestions = []) {
   const safeFragment = (value) => {
     const input = canonicalizePublicSearchQuery(value);
@@ -17,6 +38,26 @@ export function contextualRetrievalQuery(rootQuery, question, previousQuestions 
     .map(safeFragment)
     .filter(Boolean)
     .slice(-3);
+  if (!previous.length && isSimpleNoticeFilingContext(root) && isBareNoticeReviewDurationQuestion(followUp)) {
+    // The earlier filing instructions supply the subject, not a second
+    // request to repeat the instructions in the new answer.
+    return "Kui kaua metsateatise menetlus kestab?";
+  }
+  const comparedSubjects = comparisonSubjects([root, ...previous].filter(Boolean).join(" "));
+  const namedSubjects = (text) => comparedSubjects.filter((subject) => textHasQueryRoot(text, subject));
+  const hasReference = (text) => /\b(?:see|seda|selle|sellel|selles|sellest|sellega|need|neid|nende|nendega|sama)\b/u
+    .test(normalize(text));
+  const standaloneSubject = (text) => text
+    && namedSubjects(text).length === 1
+    && !hasReference(text)
+    && !comparisonSubjects(text).length
+    && assessSearchQuery(text).kind === "answerable";
+  if (standaloneSubject(followUp)) return followUp;
+  const recent = previous.at(-1);
+  if (followUp && namedSubjects(followUp).length === 0 && hasReference(followUp) && standaloneSubject(recent)) {
+    const narrowed = canonicalizePublicSearchQuery(`${followUp} ${recent}`);
+    if (narrowed.ok) return narrowed.query;
+  }
   // A complete question that continues nothing starts a new subject. Everything
   // else keeps the conversation topic, even when it also passes on its own.
   if (followUp && !isContinuationFollowUp(followUp) && assessSearchQuery(followUp).kind === "answerable") return followUp;
@@ -24,6 +65,13 @@ export function contextualRetrievalQuery(rootQuery, question, previousQuestions 
   for (const fragment of [followUp, previous.at(-1), root].filter(Boolean)) {
     const candidate = canonicalizePublicSearchQuery([retrievalQuery, fragment].filter(Boolean).join(" "));
     if (candidate.ok) retrievalQuery = candidate.query;
+    else if (fragment === root && comparedSubjects.length && isContinuationFollowUp(recent)) {
+      // The latest continuation can be too long to fit beside both the
+      // question and the root. Keep the root's subjects, not an anonymous
+      // continuation that would leave the comparison impossible to resolve.
+      const withRoot = canonicalizePublicSearchQuery([followUp, root].filter(Boolean).join(" "));
+      if (withRoot.ok) retrievalQuery = withRoot.query;
+    }
   }
   return retrievalQuery;
 }
@@ -126,6 +174,7 @@ export function isContextAnchoredFollowUp(question, contextQuery = "") {
   if (contextAssessment.kind === "out-of-scope") return false;
   const assessment = assessSearchQuery(text);
   if (assessment.kind !== "out-of-scope" || assessment.reason !== "outside-environment-domain") return false;
+  if (isSimpleNoticeFilingContext(context) && isBareNoticeReviewDurationQuestion(text)) return true;
   // Normalize both sides: the follow-up keeps its diacritics while context
   // words fold them away, so "mõjusid" must still match "mõju".
   const contextTokens = normalize(context).split(" ").filter(Boolean);

@@ -1,5 +1,7 @@
 import { definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { comparisonSubjects } from "./comparison_query.mjs";
+import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { publicSourceAllowed } from "./citation-policy.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
 import { isClimateDailyMeanQuery } from "./climate.mjs";
@@ -24,11 +26,12 @@ import {
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
 } from "./search_privacy_public_exceptions.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { scoreDocument, splitTextPassages } from "./search_evidence.mjs";
-import { sourceCanSupportPublicCitation, sourceSupportsRouteClass } from "./source-registry.mjs";
+import { currentLawComparisonDescriptions, scoreDocument, splitTextPassages } from "./search_evidence.mjs";
+import { projectSourceCopy, sourceCanSupportPublicCitation, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
 import { isStatisticsHazardousWasteQuery, isStatisticsTotalWasteRecoveryQuery, isStatisticsWastewaterBht7Query, isStatisticsWaterAbstractionQuery } from "./statistics.mjs";
 import { clean, finiteMetric, hasIndependentEvidenceCapability, resultPublishedAt, deduplicateResults } from "./retrieval_deduplication.mjs";
+import { resultMatchesFilters } from "./retrieval_listing.mjs";
 import { currentListingEvidencePlan, retainOverviewPlan, selectSmiDefinitionEvidence, FOREST_OVERVIEW_ROLES, measurementEdition, forestAreaOnlyEvidence, forestComparisonRolesEvidence, hasForestRegisterRole, smiNationalEvidence, overviewEvidenceForDocument, factCheckEvidence, requestedQueryYear, requestedPeriodQuery, measurementPassagesContainRequestedYear, containsEvidenceYear, compareForestryFacts, genericForestryEvidence, beetlePassageMatchesYear, intentEvidenceForDocument, forestBalanceClaimEvidence, uniquePassages } from "./retrieval_evidence.mjs";
 const CADASTRE_PATTERN = /\b\d{5}:\d{3}:\d{4}\b/u;
 const CADASTRE_SERVICE_IDS = new Set(["official-cadastre-wfs", "official-forest-register-wfs"]);
@@ -201,6 +204,28 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
     };
   }
   const queryYear = requestedQueryYear(query);
+  if (intent.kind === "pine-versus-spruce") {
+    const text = normalize(query);
+    const years = [...new Set(text.match(/\b(?:19|20)\d{2}\b/gu) || [])];
+    const wantsHectares = /\bhektar\w*\b/u.test(text);
+    const wantsStock = /\b(?:tagavar|puiduvar|metsavar|puidumaht|tihumeet)\w*\b|\bm3\b/u.test(text);
+    if (years.length > 1 || years.some((year) => year !== "2024" && year !== "2025")
+      || (wantsHectares && years.includes("2025")) || wantsStock) {
+      return {
+        kind: intent.kind,
+        strong: false,
+        requiresStrictScopeEvidence: true,
+        directDocumentId: null,
+        supportingDocumentIds: [],
+        passages: [],
+        passagesByDocument: {},
+        evidenceGroups: intent.evidenceGroups.map((group) => [...group]),
+        missingEvidenceGroups: [],
+        missingEvidenceRequirements: ["query-bound-year-unit-value"],
+        reason: "species-comparison-year-unit-evidence-required",
+      };
+    }
+  }
   const eligibleDocuments = (documents || []).filter((document) => sourceCanSupportPublicCitation(document).eligible);
   const edition = measurementEdition(query, eligibleDocuments, rankingOptions.now);
   const dimensions = statisticalReferenceDimensions(query);
@@ -411,7 +436,7 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
         },
       } : {}),
       evidenceGroups: intent.evidenceGroups.map((group) => [...group]),
-      requiresStrictScopeEvidence: intent.kind === "protected-forest-share" || beetleYears.length > 0,
+      requiresStrictScopeEvidence: ["protected-forest-share", "pine-versus-spruce"].includes(intent.kind) || beetleYears.length > 0,
       directDocumentId: direct?.document?.id || null,
       passages: direct?.passages || [],
       supportingDocumentIds: supporting.map((candidate) => candidate.document.id),
@@ -961,6 +986,14 @@ const CRITERIA_FRAME_ROOTS = new Set(["loetakse", "arvatakse", "peetakse"]);
 function rankingQueryAnalysis(query) {
   const analysis = analyzePublicSearchQuery(query);
   const intent = analyzeQueryIntent(query);
+  const comparedSubjects = comparisonSubjects(query);
+  if (comparedSubjects.length) {
+    return {
+      ...analysis,
+      roots: [...new Set([...analysis.roots, ...comparedSubjects])],
+      comparedSubjects,
+    };
+  }
   if (intent.authoritySubjectTerms.length) {
     const roots = [...new Set(intent.terms.map(normalize).filter(Boolean))];
     const domainRoots = [...new Set(intent.authoritySubjectTerms.map(normalize).filter(Boolean))];
@@ -1131,6 +1164,8 @@ export function scoreSearchCandidate(query, document, sourceRank = 0, now = Date
     || liveService > 0
     || servicePriority >= 3
     || (!primarySubjectTopic && routePriority > 0);
+  const comparisonSubjectMatched = !analysis.comparedSubjects?.length
+    || analysis.comparedSubjects.some((subject) => fieldHasRoot(`${titleText} ${summaryText} ${bodyText}`, subject));
   const semanticIntentMatched = forestryIntent?.kind !== "forest-depletion" || intentEvidence.score > 0;
   const specializedDirectoryIntentMatched = document.id !== "organizational-footprint"
     || roots.includes("jalajalg");
@@ -1185,7 +1220,7 @@ export function scoreSearchCandidate(query, document, sourceRank = 0, now = Date
   const provenIntentMatch = Boolean((forestryIntent || balanceIntent) && scopeMatch
     && (intentEvidence.satisfies || intentEvidence.roles?.length
       || intentEvidence.matchedGroupIndexes?.length));
-  const primaryIntentMatched = lexicalPrimaryIntentMatched || provenIntentMatch;
+  const primaryIntentMatched = (lexicalPrimaryIntentMatched || provenIntentMatch) && comparisonSubjectMatched;
   const roleCount = forestryIntent?.kind === "forest-overview" ? FOREST_OVERVIEW_ROLES.length
     : forestryIntent?.kind === "forest-area-method" ? 2
       : balanceIntent || ["forest-depletion", "forest-data-sources"].includes(forestryIntent?.kind)
@@ -1433,7 +1468,55 @@ export function rankPublicSearchCandidates(query, documents = [], {
     Number.isFinite(Number(rankingOptions.now)) ? Number(rankingOptions.now) : Date.now(),
   ).filter(publicSourceAllowed);
   retainOverviewPlan(result, query, forestry.plan, rankingOptions.sort || "relevance");
-  return withFocusedLawSection(query, result, available);
+  const clauses = splitIndependentQuestions(query);
+  if (clauses) return withCompoundFocusedLawSections(clauses, result, available, rankingOptions);
+  const focused = withFocusedLawSection(query, result, available);
+  return withCurrentLawComparisonCandidates(query, focused, available, rankingOptions);
+}
+
+
+function withCurrentLawComparisonCandidates(query, ranked, available, options) {
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const eligible = available.filter((document) => document?._lawSection && resultMatchesFilters(document, options.filters));
+  const descriptions = currentLawComparisonDescriptions(query, eligible, { now });
+  if (!descriptions) return ranked;
+  const selected = descriptions.map(({ sourceId, sourceUrl }) =>
+    eligible.find((document) => document.id === sourceId && document.url === sourceUrl));
+  if (selected.some((source) => !source)) return ranked;
+  const reordered = [...selected, ...ranked.filter((document) =>
+    !selected.some((source) => source.id === document.id && source.url === document.url))];
+  for (const key of Object.keys(ranked)) {
+    if (!/^\d+$/u.test(key)) reordered[key] = ranked[key];
+  }
+  return reordered;
+}
+function withCompoundFocusedLawSections(clauses, ranked, available, options) {
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const eligible = available.filter((document) => document?._lawSection
+    && resultMatchesFilters(document, options.filters)
+    && sourceCanSupportPublicCitation(document, { now }).eligible
+    && projectSourceCopy(document, { purpose: "evidence", now }).permitted);
+  const selected = [];
+  for (const clause of clauses) {
+    const focused = focusedLawSection(clause, eligible);
+    if (!focused) continue;
+    const existing = selected.findIndex((entry) => entry.id === focused.id && sameSourceResource(entry.url, focused.url));
+    if (existing < 0) {
+      selected.push(focused);
+    } else {
+      // Separate questions can focus different subsections of one law source.
+      // Keep that source's full current section rather than dropping a clause.
+      const original = eligible.find((entry) => entry.id === focused.id && sameSourceResource(entry.url, focused.url));
+      if (original) selected[existing] = original;
+    }
+  }
+  if (!selected.length) return ranked;
+  const reordered = [...selected, ...ranked.filter((document) =>
+    !selected.some((source) => source.id === document.id && sameSourceResource(source.url, document.url)))];
+  for (const key of Object.keys(ranked)) {
+    if (!/^\d+$/u.test(key)) reordered[key] = ranked[key];
+  }
+  return reordered;
 }
 
 // Keskkonnaagentuur and the reviewed pages stay first: the law only leads when

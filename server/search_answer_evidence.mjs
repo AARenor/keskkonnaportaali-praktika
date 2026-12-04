@@ -1,5 +1,9 @@
 import { specialistSubjectVariants } from "./topic-keywords.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { comparisonSubjectCoverage } from "./comparison_query.mjs";
+import { evidencePackMatchesSources } from "./evidence-pack.mjs";
+import { sourceEvidenceBinding } from "./source-identity.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS } from "./source-registry.mjs";
 import { answersAskedHectares, extractAnswersQuery } from "./answer_coverage.mjs";
 import { claimTokens, safeSemanticInference, tokensShareStem } from "./llm_claim_grounding.mjs";
 import { relationshipClaimHasPassageWitness } from "./proposition-grounding.mjs";
@@ -15,6 +19,7 @@ import {
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
 import {
+  currentLawComparisonDescriptions,
   hasCompleteSentenceEnding,
   passageDisclaimsEvidence,
   splitTextPassages,
@@ -829,10 +834,86 @@ function claimHasVisibleWitnessInDraft(draft, claim) {
     && claimHasVisibleWitness(claim.text, witnesses, claim.relationshipText || claim.text, draft.query);
 }
 
+export function currentLawComparisonEvidencePlan(draft) {
+  const now = Date.now();
+  const sources = draft?.sources || [];
+  const descriptions = currentLawComparisonDescriptions(draft?.query, sources, { now });
+  if (!descriptions) return null;
+  const compact = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const roleWitnesses = {};
+  for (const [index, description] of descriptions.entries()) {
+    const source = sources.find((item) => item.id === description.sourceId && item.url === description.sourceUrl);
+    if (!source) return null;
+    const copy = projectSourceCopy(source, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS });
+    if (!copy.permitted || !copy.fields.content) return null;
+    const windows = splitTextPassages(sanitizeLlmEvidenceText(copy.fields.content)).map(compact);
+    const needed = splitTextPassages(sanitizeLlmEvidenceText(description.minimumText)).map(compact);
+    const passages = needed.map((span) => windows.find((window) => window.includes(span)));
+    if (!needed.length || passages.some((passage) => !passage)) return null;
+    const role = `comparison-activity-${index + 1}`;
+    roleWitnesses[role] = {
+      documentId: source.id,
+      ...sourceEvidenceBinding(source),
+      passages: [...new Set(passages)],
+    };
+  }
+  return { requiredRoles: Object.keys(roleWitnesses), roleWitnesses, requiredOnly: true };
+}
+
+function currentLawComparisonAnswer(draft, evidencePack) {
+  const descriptions = currentLawComparisonDescriptions(draft.query, draft.sources);
+  if (!descriptions || !evidencePackMatchesSources(evidencePack, draft.sources)) return null;
+  const compact = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const entries = descriptions.map((description) => {
+    const source = draft.sources.find((item) => item.id === description.sourceId && item.url === description.sourceUrl);
+    const citation = sourceCitation(source);
+    const packed = evidencePack.entries.find((entry) => entry.citation === citation);
+    const content = compact(packed?.content);
+    if (!citation || !content) return null;
+    const text = [description.text, description.minimumText].filter(Boolean).find((candidate) =>
+      splitTextPassages(candidate).every((passage) => content.includes(compact(passage))));
+    if (!text) return null;
+    return { citation, text };
+  });
+  if (entries.some((entry) => !entry)) return null;
+  return {
+    eyebrow: "Allikapõhine vastus",
+    title: draft.answer?.title || draft.query,
+    intro: entries[0].text,
+    introCitations: [entries[0].citation],
+    parts: entries.slice(1).map((entry) => ({
+      title: "",
+      text: entry.text,
+      citations: [entry.citation],
+    })),
+    note: "",
+  };
+}
+
 export function finalizeVisibleAnswerWitnesses(draft, query, evidencePack) {
+  const legalAnswer = currentLawComparisonAnswer(draft, evidencePack);
+  const proposed = legalAnswer ? {
+    ...draft,
+    answer: legalAnswer,
+    clarification: null,
+    evidence: { ...draft.evidence, answerable: true, intentTemplate: true },
+  } : draft;
+  if (legalAnswer) delete proposed.evidence.offTargetIntro;
   const attached = rebindAnswerCitationsToVisibleWitnesses(
-    attachEvidenceExcerpts(draft, query, evidencePack),
+    attachEvidenceExcerpts(proposed, query, evidencePack),
   );
+  const passages = [attached.answer?.intro, ...(attached.answer?.parts || []).map((part) => part.text)]
+    .filter(Boolean).flatMap(splitTextPassages);
+  const compared = comparisonSubjectCoverage(attached.query, passages);
+  if (compared.subjects.length && compared.missing.length && attached.answer?.eyebrow !== NO_ANSWER_EYEBROW) {
+    // The model may still use the complete evidence pack, but a copied lead
+    // about only one practice is not a full comparison.
+    return {
+      ...attached,
+      clarification: null,
+      answer: { ...attached.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+    };
+  }
   if (answerClaimsHaveVisibleWitnesses(attached)) return attached;
 
   const introClaim = {
@@ -854,12 +935,13 @@ export function finalizeVisibleAnswerWitnesses(draft, query, evidencePack) {
       },
       evidence: {
         ...attached.evidence,
-        // An uncited placeholder ("Leidsin seotud allikad, kuid …") claims
-        // nothing, so it shows as a no-answer while the model may still answer
-        // from the same sources. Only a cited claim without a witness is unanswerable.
-        // A planned intent (a figure that needs its method source, …) keeps its
-        // own stricter rule: its missing evidence never goes to the model.
-        answerable: introClaim.citations.length === 0 && !attached.evidence?.quality?.answerIntent,
+        // A missing lead cannot stand in for a planned measurement or its
+        // method. A complete synthesis pack is different: no one extract
+        // needs to answer the whole question before the model can use it.
+        answerable: introClaim.citations.length === 0 && (
+          !attached.evidence?.quality?.answerIntent
+          || (attached.evidence.answerIntent === "multi-source-synthesis" && evidencePack?.complete === true)
+        ),
       },
     };
   }
@@ -876,6 +958,16 @@ export function finalizeVisibleAnswerWitnesses(draft, query, evidencePack) {
       parts,
     },
   };
+  const retained = [reduced.answer?.intro, ...(reduced.answer?.parts || []).map((part) => part.text)]
+    .filter(Boolean).flatMap(splitTextPassages);
+  const coverage = comparisonSubjectCoverage(reduced.query, retained);
+  if (coverage.subjects.length && coverage.missing.length) {
+    return {
+      ...reduced,
+      clarification: null,
+      answer: { ...reduced.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+    };
+  }
   return attachEvidenceExcerpts(reduced, query, evidencePack);
 }
 

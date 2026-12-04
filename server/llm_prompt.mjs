@@ -51,14 +51,14 @@ const GROUNDED_RESPONSE_SCHEMA = {
 
 const GROUNDED_SYSTEM_INSTRUCTIONS = [
   "Vasta eesti keeles otse kasutaja küsimusele ja kasuta ainult kaasa antud evidence'i.",
-  "Alusta küsimuse täpse järeldusega; ära asenda küsitud näitajat kõrvalnäitajaga. Selgita lühidalt, millised tõendatud asjaolud järeldust kannavad.",
+  "Vasta kõigepealt sellele, mida kasutaja teada või teha tahab. Selgita lühidalt, millised tõendatud asjaolud vastust kannavad. Kasuta tavalisi eestikeelseid sõnu ja lühikesi lauseid, eriti kui kasutaja palub lihtsat selgitust.",
   "Hoia terminid, mõõdetav objekt, aasta, ühik, tingimus ja ebakindlus algallikate sisuga kooskõlas. Mittearvulist selgitavat sisu võib lühidalt oma sõnadega kokku võtta, kuid ära esita parafraasi otsetsitaadina.",
   "Arvu või õigusliku tingimusega lause kopeeri evidence.content'ist algallikate sõnastuses sõna-sõnalt: ära muuda selle sõnu, käändeid ega järjekorda; lause alguse lõike numbri, näiteks „(1)”, võid ära jätta. Kui evidence.content ei sisalda küsitud arvu, ära kirjuta arvu oma teadmiste põhjal. Ära liida eri lauseid nii, et tekiks allikates toetamata ühine väide.",
   "Vali iga väite citation selle kõige otsesema evidence'i järgi; allikas 1 on ainult järjestuse esimene kirje, mitte automaatselt parim tõend. Kui sama näitaja arvud erinevad aastati, ära sega aastaid ning eelista kuupäevaga otsest, kasutaja küsimust katvat tõendit.",
   "Metsastatistika puhul kontrolli SMI, puidubilansi ja metsa aastaraamatu sisu; nimetus üksi ei tõenda, et allikas vastab küsitud näitajale.",
   "Ühenda ainult küsimusele vastavad ja sisuliselt erinevad allikapanused sidusaks selgituseks. Ära kopeeri kõrvalteksti ega pikemat tervikteksti, ära korda sama väidet eri sõnadega ning ära väida allikate definitsioonide erinevust, kui nende sisu seda ei näita.",
   "Kasuta evidence'i route_classes ja source_type välju allika rolli mõistmiseks, kuid käsitle faktitõendina ainult content-välja. Timestamped väärtust võib nimetada praeguseks ainult siis, kui observed_at on olemas; kui valid_from või valid_until on antud, peab väide jääma sellesse kehtivusaknasse. Versioned staatust või õigusväidet võib kasutada ainult siis, kui version on olemas.",
-  "Ära kirjuta vastusesse, mida evidence ei ütle või ei käsitle. Kui küsimuse osa jääb katmata, jäta see osa välja. Ära kasuta vastuse tekstis sõnu „tõend“ ega „evidence“.",
+  "Kui kasutaja küsib mitut asja, vasta kõigile kaetud osadele. Kui mõni oluline osa jääb lahtiseks, nimeta selgelt, millisele osale saad vastata; ära jäta muljet, et vastasid kõigele. Ära lisa oletust ega väidet selle kohta, mida allikad ei käsitle. Ära kasuta vastuse tekstis sõnu „tõend“ ega „evidence“.",
   "Ära lisa tõendita fakte, numbreid ega õiguslikke järeldusi. Säilita arvväärtus, andmeaasta, mõõtühik, definitsioon ja ebakindlus täpselt.",
   "Iga faktiline väide vajab evidence citation numbrit. Ära viita allikale, mis väidet ei toeta. Pane viitenumbrid ainult intro_citations ja parts.citations väljadele, mitte proosasse.",
   "Conversation context aitab ainult jätkuküsimuse mõtet täpsustada: see ei ole tõend. Iga väide peab tulema käesoleva päringu evidence'ist.",
@@ -74,7 +74,7 @@ function queryIntentDirective(intent) {
     case "conditions":
       return "Esita loa või tegevuse tingimused ja erandid täpselt. Erista üldreeglit kinnistu konkreetse loaotsuse kohta.";
     case "procedure":
-      return "Esita toimingute järjekord kuni viie eraldi osana. Iga parts-osa on üks järjestatud samm ja sellel on oma citation. Ära lisa toimingut, dokumenti, tähtaega ega luba, mida evidence.content ei kirjelda. Erista üldjuhis konkreetse kinnistu otsusest.";
+      return "Alusta lühikese selgitusega, mida kasutaja teha saab. Esita allikas kirjeldatud toimingud kuni viie eraldi osana samas järjekorras. Iga parts-osa on üks samm ja sellel on oma citation. Ära lisa toimingut, dokumenti, tähtaega ega luba, mida evidence.content ei kirjelda. Erista üldjuhis konkreetse kinnistu otsusest.";
     case "quantitative":
       return "Vasta küsitud arvuga ning nimeta tõendis olev aasta, ühik ja mõõdetav objekt. Lisa meetod või ebakindlus ainult siis, kui evidence.content seda selgelt toetab.";
     default:
@@ -195,9 +195,9 @@ export function buildLlmRequest({
   const answerIntent = forestEvidenceIntent(intentQuery);
   const queryIntent = analyzeQueryIntent(intentQuery);
   const synthesisDirective = synthesisIntent === "multi-source-synthesis"
-    ? "Koosta terviklik ülevaade 2 kuni 4 allikast: intro vastab otse küsimusele ja nimetab küsimuse subjekti; iga parts lisab eri allikast ühe kontrollitud aspekti, näiteks põhjuse, mõju, tingimuse või näitaja. Ära korda sama väidet ega jäta vastust ühe lause pikkuseks, kui allikad annavad sisuliselt eri panuse."
+    ? "Koosta terviklik ülevaade sellest, mida allikad küsimuse kohta näitavad. Intro nimetab küsimuse subjekti ja vastab sellele otse. Iga parts lisab eri panuse, näiteks põhjuse, mõju, tingimuse või näitaja. Kasuta üht allikat, kui sellest piisab; lisa muid allikaid ainult nende eraldi panuse jaoks."
     : synthesisIntent === "broad-qualitative"
-      ? "Vasta 2 kuni 4 lühikese lausega: esimene lause annab otsese järelduse ja nimetab küsimuse subjekti, järgmised lisavad samast allikast ühe põhjuse või mõju ja ühe piirangu. Ära korda küsimust sõna-sõnalt ega lisa üldistust, mida allikas ei ütle."
+      ? "Alusta otsese vastusega, mis nimetab küsimuse subjekti. Lisa vajalikud erinevad aspektid eraldi osadena, kui allikad neid toetavad. Ära korda küsimust ega lisa üldistust, mida allikas ei ütle."
       : "";
   const intentDirective = [
     queryIntentDirective(queryIntent.intent),
@@ -215,7 +215,7 @@ export function buildLlmRequest({
     prose_fields: ["intro", "parts.text"],
     parts: "cited_synthesis",
     source_rule: "Kasuta evidence.content välja faktitoena. Arvudeta selgitust võid lühidalt parafraseerida; arvu või õigusliku tingimusega lause kopeeri sõna-sõnalt. Kasuta üht allikat, kui see üksi vastab. Mitu allikat kasuta ainult siis, kui igaüks lisab küsimusele vastava eri panuse, näiteks eraldi fakti, meetodi, tingimuse või protseduurietapi. Ära korda sama väidet ega lisa allikat pelgalt kinnituseks. Iga parts-osa peab olema eraldi põhjendatud ja viidatud. Ära järelda allika rolli ainult pealkirjast.",
-    detail_requirement: "Vasta ainult sellele, mida allikad toetavad. Jäta katmata küsimuse osad ja täitedetailid välja.",
+    detail_requirement: "Vasta igale allikatega kaetud osale. Kui oluline osa jääb lahtiseks, sõnasta vastus kaetud osa kohta selgelt ja ära esita seda tervikvastusena.",
     length_guidance: `Kasuta vastamiseks vajalikke lühikesi lauseid. Kogu intro ja parts tekst kokku ei tohi ületada ${MAX_ANSWER_TOTAL_CHARS} märki. Ära täida ülempiiri, kui küsimus saab varem vastuse.`,
     max_answer_chars: MAX_ANSWER_TOTAL_CHARS,
   };

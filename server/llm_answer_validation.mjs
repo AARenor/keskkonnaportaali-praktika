@@ -1,9 +1,9 @@
 import { acceptedClaim } from "./delivered-outcome.mjs";
 import { evidencePackMatchesSources } from "./evidence-pack.mjs";
-import { hasCompleteSentenceEnding } from "./search_evidence.mjs";
-import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { splitTextPassages } from "./search_evidence.mjs";
+import { answersAskedDuration, hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
+import { DOMAIN_ROOTS, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { answersAskedHectares, namesAskedAreaKind, namesDefinitionTerm, statesAskedAge, statesAskedTime } from "./answer_coverage.mjs";
+import { comparisonSubjectCoverage } from "./comparison_query.mjs";
 import {
   MAX_ANSWER_INTRO_CHARS,
   MAX_ANSWER_PART_CHARS,
@@ -73,7 +73,7 @@ function hasNationalSampleMethod(text) {
 // How a question is asked is not what it asks about: "kui kiiresti peab ...
 // tegema" is answered by "ühe aasta jooksul", which repeats none of these words.
 const QUESTION_FORM_ROOTS = new Set([
-  "millal", "mitu", "kiiresti", "tegema", "olema", "olla", "pean", "peab", "aja", "ajaks",
+  "millal", "mitu", "kaua", "pikalt", "kiiresti", "tegema", "olema", "olla", "pean", "peab", "aja", "ajaks",
   // Words that set the scene ("leidsin oma metsast", "eelmine omanik oli juba")
   // or ask for a choice ("milliseid valida"), not the subject being asked about.
   "eelmine", "veel", "juba", "nuud", "seal", "oma", "leidsin", "ostsin", "milliseid", "valida",
@@ -107,6 +107,7 @@ const SAYS_SOURCES_DO_NOT_ANSWER = /\b(?:(?:esitatud|antud|need|kaasa\s+antud)\s
 // letters: at least five, and all but the last three.
 function answerHasRoot(answer, root) {
   if (textHasQueryRoot(answer, root)) return true;
+  if (root === "parast" && /\b(?:jarel|jargselt)\b/u.test(answer)) return true;
   // SMI states forest age and stock per "puistu" (forest stand).
   if (root === "mets" && /\bpuistu\p{L}*/u.test(answer)) return true;
   // "pesitsusperiood", "pesitsusrahu" and "pesitsemise aeg" name the same season.
@@ -138,7 +139,49 @@ function askedEstonianPlace(query) {
   return base.length >= 3 ? base : "";
 }
 
-export function assertAnswerAddressesQuery(text, query, label = "answer", { synthesis = false } = {}) {
+const IMPACT_QUESTION = /\b(?:mojutab|mojutavad|moju)\b/u;
+const IMPACT_RELATION = /\b(?:moju|muut|suuren|vahen|kaasne|kahjust|halven|paran|tihenda|tekita|pohjusta|soodusta|ohusta|moodusta)\w*/u;
+
+function recognizedFacetRoot(root) {
+  if (DOMAIN_ROOTS.has(root)) return root;
+  const stem = root.replace(/[aeiu]$/u, "");
+  return DOMAIN_ROOTS.has(stem) ? stem : "";
+}
+
+function coordinatedImpactCoverage(query, text) {
+  const normalized = normalize(query);
+  const frame = IMPACT_QUESTION.exec(normalized);
+  if (!frame) return null;
+  const targetText = normalized.slice(frame.index + frame[0].length).trim();
+  const facets = targetText.split(/\s+(?:ja|ning)\s+/u).map(queryTerms);
+  if (facets.length < 2 || facets.some((roots) => !roots.length)) return null;
+  const head = normalized.slice(0, frame.index).trim();
+  const primaryRoot = queryTerms(head).reduce((longest, root) => root.length > longest.length ? root : longest, "");
+  if (!primaryRoot) return null;
+  const subject = head.split(" ").find((word) => queryTerms(word).includes(primaryRoot)) || primaryRoot;
+  const claims = splitTextPassages(text).map(normalize).filter((claim) => (
+    answerHasRoot(claim, subject) && IMPACT_RELATION.test(claim)
+  )).map((text) => ({ text, roots: new Set(queryTerms(text)) }));
+  const missing = facets.flatMap((roots, index) => {
+    if (claims.some((claim) => roots.every((root) => (
+      answerHasRoot(claim.text, root) || claim.roots.has(recognizedFacetRoot(root))
+    )))) return [];
+    // The label in the public/cached note is a known topic or ordinal,
+    // never a copied fragment of the (potentially personal) search string.
+    const label = roots.length === 1 ? recognizedFacetRoot(roots[0]) : "";
+    return [label ? `„${label}“` : `nr ${index + 1}`];
+  });
+  return { covered: facets.length - missing.length, missing };
+}
+
+export function assertAnswerAddressesQuery(text, query, label, options) {
+  answerCoverageResult(text, query, label, options);
+  return true;
+}
+
+const COMPARISON_CONCLUSION = /\b(?:vahe|peamine\s+erinevus|erinev\w*|erinevalt|erineb|erinevad|vorreldes|rohkem|vahem|tugevam\w*|suurem\w*|vaiksem\w*|parem\w*|halvem\w*)\b/u;
+
+function answerCoverageResult(text, query, label = "answer", { synthesis = false, allowPartialComparison = false } = {}) {
   const answerIntent = forestEvidenceIntent(query);
   const roots = queryTerms(query).filter((root) => !QUESTION_FORM_ROOTS.has(root)).slice(0, 6);
   if (!roots.length) return true;
@@ -156,9 +199,12 @@ export function assertAnswerAddressesQuery(text, query, label = "answer", { synt
   if (namedPlace && !normalizeMunicipalityText(text).replace(/\s+/gu, "").includes(namedPlace)) {
     throw new Error(`LLM ${label} does not speak about the place the question names`);
   }
+  if (!answersAskedDuration(query, text)) {
+    throw new Error(`LLM ${label} does not give the time the question asks for`);
+  }
   // "Kui suur, mitu, kui palju" is answered by an amount. A rule about the same
   // place without one ("kaitsealal võib määrata raied") does not answer it.
-  if (/\b(?:kui\s+(?:suur|lai|korge|pikk|palju|vana|kaua)\w*|mitu|mitme)\b/u.test(asked)
+  if (/\b(?:kui\s+(?:suur|lai|korge|pikk|palju|vana)\w*|mitu|mitme)\b/u.test(asked)
     && !/\d|\b(?:uks|uhe|kaks|kahe|kolm|kolme|neli|nelja|viis|viie|kuus|kuue|seitse|seitsme|kaheksa|uheksa|kumme|kumne|sada|saja|tuhat|tuhande|pool|poole)\b/u.test(answer)) {
     throw new Error(`LLM ${label} does not give the amount the question asks for`);
   }
@@ -269,6 +315,27 @@ export function assertAnswerAddressesQuery(text, query, label = "answer", { synt
     && (!/\bkeskeal\w*/u.test(answer) || !/\bosakaal\w*/u.test(answer) || !hasDirection)) {
     throw new Error(`LLM ${label} does not explain the requested middle-aged forest share direction`);
   }
+  const comparison = comparisonSubjectCoverage(query, splitTextPassages(text));
+  if (comparison.subjects.length) {
+    if (!comparison.missing.length) return true;
+    if (!allowPartialComparison || comparison.missing.length === comparison.subjects.length
+      || COMPARISON_CONCLUSION.test(answer)) {
+      throw new Error(`LLM ${label} does not answer the requested intent for both comparison subjects`);
+    }
+    // The omission note is presentation only. The remaining prose must
+    // already be a grounded fact about one practice, never a comparative claim.
+    const positions = comparison.missing.map((subject) => `nr ${comparison.subjects.indexOf(subject) + 1}`);
+    return positions.length === 1
+      ? `Võrdlus jäi osaliseks. Küsimuse osa ${positions[0]} jäi vastuseta.`
+      : `Võrdlus jäi osaliseks. Küsimuse osad ${positions.join(", ")} jäid vastuseta.`;
+  }
+  if (synthesis) {
+    const impact = coordinatedImpactCoverage(query, text);
+    if (impact) {
+      if (!impact.covered) throw new Error(`LLM ${label} does not answer the requested intent`);
+      return impact.missing;
+    }
+  }
   const matched = roots.filter((root) => answerHasRoot(answer, root));
   // A synthesis explains the asked aspect instead of repeating its wording:
   // "metsaraie mõju loodusele" may answer with raie, metsade seisund and
@@ -299,9 +366,78 @@ function answerPartAddressesQuery(part, query) {
   const roots = queryTerms(query).slice(0, 6);
   if (!roots.length) return true;
   const text = String(part?.text || "");
+  const comparison = comparisonSubjectCoverage(query, splitTextPassages(text));
+  if (comparison.subjects.length) return comparison.missing.length < comparison.subjects.length;
   const intent = forestEvidenceIntent(query);
   return (["forest-area", "forest-area-method"].includes(intent?.kind) && hasNationalSampleMethod(text))
     || roots.some((root) => textHasQueryRoot(text, root));
+}
+
+const PROCEDURE_ITEM = /^(?:(?<heading>[^:]+):\s+)?\((?<number>[1-9]\d?)\)\s+(?<text>.+)$/u;
+const PROCEDURE_HEADING = /\b(?:sammud|toimingud|jarjekord|juhis)\b/u;
+const PROCEDURE_ACTION = /^(?:ava|alusta|logi|vali|taida|lisa|kontrolli|sisesta|salvesta|esita|kinnita|laadi|klopsa|vajuta|mine|saada|taotle|registreeri|jargi|lopeta)\b/u;
+
+function contextualProcedureSteps(query, citations, evidencePack) {
+  const stepsByCitation = new Map();
+  if (!citations.size) return stepsByCitation;
+  const subject = queryTerms(query)
+    .filter((root) => !QUESTION_FORM_ROOTS.has(root))
+    .reduce((longest, root) => root.length > longest.length ? root : longest, "");
+  if (!subject) return stepsByCitation;
+  for (const entry of evidencePack.entries) {
+    if (!citations.has(entry.citation)) continue;
+    const items = new Map();
+    const passages = splitTextPassages(entry.content);
+    const procedureHeading = passages
+      .map((passage) => passage.match(PROCEDURE_ITEM)?.groups)
+      .find((item) => item?.number === "1" && item.heading && PROCEDURE_HEADING.test(normalize(item.heading)))?.heading || "";
+    let hasAmbiguousNumbering = false;
+    for (const passage of passages) {
+      const item = passage.match(PROCEDURE_ITEM)?.groups;
+      if (!item) continue;
+      if (items.has(item.number)) {
+        hasAmbiguousNumbering = true;
+        break;
+      }
+      items.set(item.number, item.text);
+    }
+    if (!procedureHeading) continue;
+    // A numbered list on the same page is not necessarily the requested task.
+    // Keep an empty entry when its identity or numbering is ambiguous so the
+    // generic topic-overlap fallback cannot promote its steps instead.
+    stepsByCitation.set(entry.citation, []);
+    if (hasAmbiguousNumbering) continue;
+
+    // Packed passages are ranked, not necessarily in their original order.
+    // Only use the contiguous numbered action list opened by the heading;
+    // a same-page sentence elsewhere is not evidence that it is a step.
+    const steps = [];
+    for (let number = 1; items.has(String(number)); number += 1) {
+      const text = items.get(String(number));
+      if (!PROCEDURE_ACTION.test(normalize(text))) break;
+      steps.push(text);
+    }
+    const heading = normalize(procedureHeading);
+    const namesFilingPurpose = /\b(?:esita\w*|taotlus\w*|taotle\w*)\b/u.test(heading);
+    if (steps.length && namesFilingPurpose && (textHasQueryRoot(procedureHeading, subject)
+      || steps.some((text) => textHasQueryRoot(text, subject)))) stepsByCitation.set(entry.citation, steps);
+  }
+  return stepsByCitation;
+}
+
+function procedureStepIndex(text, steps) {
+  const words = normalize(text).split(" ");
+  if (words.length < 2) return -1;
+  return steps.findIndex((step) => {
+    const sourceWords = normalize(step).split(" ");
+    let position = 0;
+    for (const word of words) {
+      if (sourceWords[position] === "oma" && word !== "oma") position += 1;
+      if (sourceWords[position] !== word) return false;
+      position += 1;
+    }
+    return true;
+  });
 }
 
 function preserveReviewedDefinitions(intro, parts, draft) {
@@ -486,10 +622,27 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     introError = error;
     if (reviewTraceState.shadowTraceIntro) reviewTraceState.shadowTraceIntro.error = error;
   }
+  const introProcedureSteps = isProcedure && groundedIntro
+    && answerPartAddressesQuery({ text: evaluatedIntro }, query)
+    ? contextualProcedureSteps(query, new Set(groundedIntroCitations), evidencePack)
+    : null;
+  const bindTerseProcedureStep = (part) => {
+    const phrase = normalize(part.text);
+    if (!hasCompleteSentenceEnding(part.text) || !/^[a-z]+ [a-z]+$/u.test(phrase)) return null;
+    for (const citation of part.citations) {
+      const sourceStep = introProcedureSteps?.get(citation)?.find((step) => normalize(step).startsWith(`${phrase} `));
+      if (!sourceStep) continue;
+      const bound = rebindGroundedCitations(sourceStep, [citation], draft, "procedure step", query, evidencePack, validationContext);
+      if (bound.length) return { ...part, text: sourceStep, citations: bound };
+    }
+    return null;
+  };
   const groundedParts = parts.flatMap((part) => {
     try {
       const citations = rebindGroundedCitations(part.text, part.citations, draft, "part", query, evidencePack, validationContext);
-      return citations.length ? [{ ...part, citations }] : [];
+      if (citations.length) return [{ ...part, citations }];
+      const sourceStep = bindTerseProcedureStep(part);
+      return sourceStep ? [sourceStep] : [];
     } catch (error) {
       if (error?.code === "LLM_GROUNDING_WORK_LIMIT") throw error;
       return [];
@@ -498,8 +651,8 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   // A citation proves provenance, not relevance. A side statistic from the
   // direct source must still answer the user's actual question before it can
   // enter the public response.
-  const queryRelevantParts = groundedParts.filter((part) => answerPartAddressesQuery(part, query));
-  const promotableParts = queryRelevantParts.filter((part) => (
+  const directlyRelevantParts = groundedParts.filter((part) => answerPartAddressesQuery(part, query));
+  const promotableParts = directlyRelevantParts.filter((part) => (
     !directDraftCitations.length || directDraftCitations.some((citation) => part.citations.includes(citation))
   ));
   if (!groundedIntro && !promotableParts.length) throw introError || new Error("LLM answer has no supported claims");
@@ -507,6 +660,22 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   const promotedPart = groundedIntro ? null : promotableParts[0];
   const finalIntro = groundedIntro ? evaluatedIntro : promotedPart.text;
   const finalIntroCitations = groundedIntro ? groundedIntroCitations : promotedPart.citations;
+  const contextualSteps = isProcedure ? contextualProcedureSteps(query, new Set([
+    ...(answerPartAddressesQuery({ text: finalIntro }, query) ? finalIntroCitations : []),
+    ...directlyRelevantParts.flatMap((part) => part.citations),
+  ]), evidencePack) : null;
+  const procedureOrder = (part) => {
+    for (const citation of part.citations) {
+      const steps = contextualSteps?.get(citation);
+      if (!steps) continue;
+      const index = procedureStepIndex(part.text, steps);
+      if (index >= 0) return index;
+    }
+    return -1;
+  };
+  const queryRelevantParts = contextualSteps?.size
+    ? groundedParts.filter((part) => procedureOrder(part) >= 0)
+    : directlyRelevantParts;
   if (!namesDefinitionTerm(query, finalIntro)) {
     throw new Error("LLM introduction does not name the defined term");
   }
@@ -526,13 +695,19 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     ? (draft.answer.parts || []).filter((part) => answerPartAddressesQuery(part, query)).flatMap(groundRetainedPart)
     : [];
   const candidateParts = remainingGroundedParts.length ? remainingGroundedParts : fallbackParts;
-  const finalParts = preserveReviewedDefinitions(finalIntro, candidateParts, draft)
+  const retainedParts = preserveReviewedDefinitions(finalIntro, candidateParts, draft)
     .flatMap((part) => candidateParts.includes(part) ? [part] : groundRetainedPart(part));
+  const finalParts = contextualSteps?.size
+    ? retainedParts.filter((part) => procedureOrder(part) >= 0)
+      .sort((left, right) => procedureOrder(left) - procedureOrder(right))
+    : retainedParts;
   // Query coverage belongs to the complete independently grounded answer.
   // A measured lead need not repeat a method that its retained part explains;
   // rejected fields, headings and notes cannot supply the missing facet.
-  assertAnswerAddressesQuery([finalIntro, ...finalParts.map((part) => part.text)].join(" "), query, "answer", {
-    synthesis: draft?.evidence?.answerIntent === "multi-source-synthesis",
+  const synthesis = draft?.evidence?.answerIntent === "multi-source-synthesis";
+  const coverage = answerCoverageResult([finalIntro, ...finalParts.map((part) => part.text)].join(" "), query, "answer", {
+    synthesis,
+    allowPartialComparison: synthesis,
   });
   if ([finalIntro, ...finalParts.map((part) => part.text)].filter(Boolean).join("\n").length > MAX_ANSWER_TOTAL_CHARS) {
     throw new Error("LLM final answer exceeds the configured character limit");
@@ -540,6 +715,10 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   const answerParts = isProcedure
     ? finalParts.map((part, index) => ({ ...part, role: "step", step: index + 1 }))
     : finalParts;
+  const missingFacets = Array.isArray(coverage) ? coverage : [];
+  const scopeNote = typeof coverage === "string" ? coverage
+    : missingFacets.length === 1 ? `Selles vastuses jäi lahtiseks küsimuse osa ${missingFacets[0]}.`
+      : missingFacets.length ? `Selles vastuses jäid lahtiseks küsimuse osad ${missingFacets.join(", ")}.` : "";
   const answer = {
     eyebrow: "Allikapõhine kokkuvõte",
     title: proposedTitle,
@@ -547,7 +726,7 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     intro: finalIntro,
     introCitations: finalIntroCitations,
     parts: answerParts,
-    note: String(draft.answer.note || "").trim().slice(0, 700),
+    note: [scopeNote, String(draft.answer.note || "").trim()].filter(Boolean).join(" ").slice(0, 700),
   };
   const acceptedClaims = [
     ...(groundedIntro && !protectedIntro ? [acceptedClaim(finalIntro, finalIntroCitations, evidencePack)] : []),

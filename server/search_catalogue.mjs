@@ -277,6 +277,8 @@ const SEARCH_DOCUMENTS = [
     ],
     summary:
       "Avalik GeoServer jagab EELISe ja Metsaregistri ruumikihte WMS- ja WFS-teenustena, sealhulgas Emajõe avaliku vooluveekogu kirjet, ning võimaldab valitud kihte GeoJSONi või muude GIS-vormingutena pärida.",
+    content:
+      "Metsaregistri GeoServeri kaardikihte saab vaadata ja alla laadida Keskkonnaportaali Andmed ja kaart kaardirakenduses (https://register.keskkonnaportaal.ee/register) Shapefile, GeoJSON ja TAB formaatides. Metsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/metsaregister/ows?). GIS-tarkvaras loo selle aadressiga WFS-ühendus ja vali soovitud kiht.",
     answer:
       "Ruumilise küsimuse puhul tuleb teada õiget tööruumi ja kihi nime ning kasutada võimalikult täpset ruumi- või atribuudifiltrit; avalikest kihtidest võivad tundlikud liigiandmed puududa.",
   },
@@ -1805,7 +1807,7 @@ export const OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     dataAsOf: "30.07.2025",
     url: "https://keskkonnaportaal.ee/sites/default/files/Teemad/Mets/SMI2024/SMI_2024.pdf",
     tags: ["mets", "metsamaa", "SMI", "pindala", "metsasus", "statistika", "tagavara", "juurdekasv", "lageraie", "mänd", "kuusk"],
-    summary: "SMI 2024 järgi oli metsamaa pindala 2 350,6 tuhat hektarit: 51,84% kogu Eesti pindalast või 54,08%, kui nimetajast jätta välja Peipsi ja Võrtsjärv. Pindalahinnangu suhteline viga oli ±1,2%.",
+    summary: "SMI 2024 järgi oli metsamaa pindala 2 350,6 tuhat hektarit: 51,84% kogu Eesti pindalast või 54,08%, kui nimetajast jätta välja Peipsi ja Võrtsjärv. Pindalahinnangu suhteline viga oli ±1,2%. SMI 2024 järgi oli männi metsamaa pindala 695,3 tuhat hektarit ehk 29,6% ja kuuse pindala 431,8 tuhat hektarit ehk 18,4% enamuspuuliigi alusel.",
     content: "SMI 2024 andmetel oli Eesti metsamaa pindala 2 350,6 tuhat hektarit ehk 51,84% kogu Eesti 4 533,9 tuhande hektari suurusest pindalast ning suhteline viga oli ±1,2%. Sama metsamaa pindala on 54,08% siis, kui nimetajast jäetakse välja Peipsi ja Võrtsjärv ning Eesti pindalana kasutatakse 4 346,7 tuhat hektarit. Seega võivad 51,84% ja 54,08% mõlemad olla õiged: erineb arvutuse nimetaja. Metsaga kaetud pindala ehk puistute pindala oli 2 135,8 tuhat hektarit ehk 47,11% kogu Eesti pindalast. Metsamaa ja metsaga kaetud pindala on eri näitajad. Kogu metsamaa kasvava metsa tagavara hinnang oli 452,831 miljonit tihumeetrit suhtelise veaga ±1,5%. Tagavara ei ole aastane raiemaht ega automaatselt raiutav puidukogus. SMI 2024 järgi oli 19,7% metsamaast mittemajandatav ja 10,1% majanduspiiranguga. Ka majandusmetsas sõltub puidu kasutus vanusest, seisundist, juurdekasvust, õiguslikest piirangutest, ligipääsust ja omaniku otsusest. SMI 2024 tabeli järgi oli mudeli alusel arvutatud metsamaa juurdekasvu hinnang 15,4303 miljonit tihumeetrit aastas ehk 6,6 tihumeetrit hektari kohta aastas ning suhteline viga oli ±1,4%. 2023. aasta raiete tagavara hinnang oli 11,736 miljonit tihumeetrit suhtelise veaga ±10,1%. 2023. aasta lageraie pindala hinnang oli 32,0 tuhat hektarit ja viie aasta keskmine 30,5 tuhat hektarit aastas. Enamuspuuliigi järgi oli männi metsamaa pindala 695,3 tuhat hektarit ehk 29,6% ning kuuse pindala 431,8 tuhat hektarit ehk 18,4%. Mänd oli kuusest suurem ka tagavara osakaalu järgi.",
     locator: "SMI 2024, lk 3, 7, 8, 12, 22 ja 57–59: pindala, tagavara, juurdekasv, puuliigid ning raiete hinnangud koos suhtelise veaga.",
   },

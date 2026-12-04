@@ -4,13 +4,16 @@ import test from "node:test";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { citedEvidenceAnswersQuestion, extractAnswersQuery, withRepeatedAnswerNote } from "../server/answer_coverage.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { assessSearchQuery } from "../server/search_query_assessment.mjs";
+import { containsPrivatePersonLookup } from "../server/search_query_privacy.mjs";
+import { noticeFilingCandidate } from "../server/notice_query.mjs";
 import { createPortalDraft, searchEnvironmentLive } from "../server/pipeline.mjs";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 
 async function search(query) {
   const directory = officialServiceCatalogueDocuments();
-  const visible = rankPublicSearchCandidates(query, directory, {
+  const visible = rankPublicSearchCandidates(noticeFilingCandidate(query) || query, directory, {
     intentDocuments: directory,
     now: NOW,
   }).slice(0, 12);
@@ -54,6 +57,87 @@ test("raieteatise esitamine returns a cited ordered procedure without parcel per
   assert.equal(draft.answer.parts.some((part) => part.role === "context"), false);
   assert.match(draft.answer.note, /üldjuhis[\s\S]*ei kinnita konkreetse kinnistu raieluba/iu);
 });
+
+test("owner wording selects the reviewed notice procedure from the public catalogue", async () => {
+  const draft = await search("Olen metsaomanik. Kuidas ma metsateatise esitan?");
+  const steps = draft.answer.parts.filter((part) => part.role === "step");
+  assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+  assert.ok(steps.every((part) => part.citations.length > 0));
+  assert.ok(draft.sources.some((source) => source.id === "forest-notice-guidance"));
+});
+
+const OWNER_REPORTING_QUERIES = [
+  "Kuidas metsaomanik saab oma raiest teatada?",
+  "Olen metsaomanik. Kuidas teatan kavandatavast raiest?",
+  "Kuhu saab metsaomanik oma plaanitud raiest teatada?",
+];
+for (const query of OWNER_REPORTING_QUERIES) {
+  test(`owner reporting planned felling finds the filing procedure: ${query}`, async () => {
+    const draft = await search(query);
+    const steps = draft.answer.parts.filter((part) => part.role === "step");
+    assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+    assert.ok(steps.every((part) => part.citations.length > 0));
+    assert.ok(draft.sources.some((source) => source.id === "forest-notice-guidance"));
+  });
+}
+
+for (const query of OWNER_REPORTING_QUERIES) {
+  test(`owner reporting planned felling survives the public response: ${query}`, async () => {
+    const directory = officialServiceCatalogueDocuments();
+    const items = rankPublicSearchCandidates(noticeFilingCandidate(query) || query, directory, { intentDocuments: directory, now: NOW }).slice(0, 12);
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { total: items.length, items },
+      useCache: false,
+      deadlineAt: Date.now() + 5_000,
+      recordSearch: async () => {},
+      generateAnswer: async () => assert.fail("reviewed notice instructions must not need a model"),
+    });
+    assert.equal(response.query, query);
+    const steps = response.answer.parts.filter((part) => part.role === "step");
+    assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+    const guide = response.sources.find((source) => source.id === "forest-notice-guidance");
+    assert.ok(guide);
+    assert.ok(steps.every((part) => part.citations.includes(guide.citation) && guide.evidenceExcerpt.includes(part.text)));
+  });
+}
+
+test("first person notice wording does not hide a private lookup in another clause", () => {
+  const filing = "Ma olen metsaomanik ja soovin esitada metsateatise. Kuidas ma seda teen?";
+  assert.equal(containsPrivatePersonLookup(filing), false);
+  assert.notEqual(assessSearchQuery(filing).reason, "personal-data-lookup");
+  for (const query of [
+    `${filing} Kus elab Liira Tolven?`,
+    `Kus asub Liira Tolveni kinnistu? ${filing}`,
+    `${filing} Näita Liira Tolveni metsamaa.`,
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), true, query);
+    assert.equal(assessSearchQuery(query).reason, "personal-data-lookup", query);
+  }
+});
+
+test("a where to report question does not hide a private-person lookup", () => {
+  const filing = "Kuhu saab metsaomanik oma plaanitud raiest teatada?";
+  assert.equal(containsPrivatePersonLookup(filing), false);
+  const withPrivateRequest = `${filing} Kus elab Liira Tolven?`;
+  assert.equal(containsPrivatePersonLookup(withPrivateRequest), true);
+  assert.equal(assessSearchQuery(withPrivateRequest).reason, "personal-data-lookup");
+});
+
+for (const query of [
+  "Kuidas metsaomanik teatab kahtlasest ebaseaduslikust raiest?",
+  "Kuidas metsaomanik teatab naabri raiest?",
+  "Kuidas metsaomanik teatab oma metsa kahjustusest?",
+  "Kuidas metsaomanik teatab oma raiekahjustusest?",
+  "Kuidas metsaomanik teatab oma raiest, kui tööd on lõpetatud?",
+  "Kuidas metsaomanik saab oma raiest teatada ja kui suur on riigilõiv?",
+]) {
+  test(`other reporting questions are not silently replaced with filing instructions: ${query}`, async () => {
+    assert.equal(noticeFilingCandidate(query), null);
+    const draft = await search(query);
+    const steps = draft.answer.parts.filter((part) => part.role === "step");
+    assert.notDeepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+  });
+}
 
 test("a property specific filing question retains cited registry lookup guidance", async () => {
   const draft = await search("Kuidas esitada metsateatist oma kinnistule?");
@@ -119,11 +203,10 @@ test("review duration requires a cited processing period, not filing or validity
   const validity = "Raiet lubav metsateatis kehtib 24 kuud metsaregistris registreerimisest.";
   const filing = "Metsateatis esitatakse Metsaregistri kaudu enne raiet.";
   const answer = { introCitations: [1], parts: [] };
-  for (const query of ["Kui kaua metsateatist menetletakse?", "Kui kaua menetlus kestab? Kuidas esitada metsateatist?"]) {
-    assert.equal(citedEvidenceAnswersQuestion(query, answer, [{ citation: 1, evidenceExcerpt: timing }]), true, query);
-    for (const evidenceExcerpt of [filing, validity]) {
-      assert.equal(citedEvidenceAnswersQuestion(query, answer, [{ citation: 1, evidenceExcerpt }]), false, query);
-    }
+  const timingQuery = "Kui kaua metsateatist menetletakse?";
+  assert.equal(citedEvidenceAnswersQuestion(timingQuery, answer, [{ citation: 1, evidenceExcerpt: timing }]), true);
+  for (const evidenceExcerpt of [filing, validity]) {
+    assert.equal(citedEvidenceAnswersQuestion(timingQuery, answer, [{ citation: 1, evidenceExcerpt }]), false);
   }
   assert.equal(citedEvidenceAnswersQuestion("Kui kaua kestab metsateatise menetlus 2023. aastal?", answer, [
     { citation: 1, evidenceExcerpt: timing },
@@ -136,6 +219,30 @@ test("review duration requires a cited processing period, not filing or validity
       { citation: 1, evidenceExcerpt: timing },
     ]), false, qualifier);
   }
+});
+
+test("combined notice questions require cited filing instructions as well as a processing period", () => {
+  const query = "Kui kaua menetlus kestab? Kuidas esitada metsateatist?";
+  const timing = "Keskkonnaamet vaatab teatise läbi 15 tööpäeva jooksul; kui vaja kooskõlastust või ekspertiisi, võib menetlus kesta kuni 30 tööpäeva.";
+  const steps = "Esitamise sammud Metsaregistris: Ava metsaregister. Logi sisse. Vali oma kinnistu. Täida metsateatise vorm ja esita see.";
+  const answer = { introCitations: [1], parts: [] };
+  for (const evidenceExcerpt of [timing, steps]) {
+    assert.equal(citedEvidenceAnswersQuestion(query, answer, [{ citation: 1, evidenceExcerpt }]), false);
+  }
+  assert.equal(citedEvidenceAnswersQuestion(query, answer, [{ citation: 1, evidenceExcerpt: `${steps} ${timing}` }]), true);
+  assert.equal(citedEvidenceAnswersQuestion("Kuidas esitada metsateatist ja kui kaua selle menetlemine kestab?", answer, [
+    { citation: 1, evidenceExcerpt: `${steps} ${timing}` },
+  ]), true);
+  assert.equal(citedEvidenceAnswersQuestion(`${query} Kas see kehtib hoiualal?`, answer, [
+    { citation: 1, evidenceExcerpt: `${steps} ${timing}` },
+  ]), false);
+});
+
+test("a notice filing procedure need not repeat the asker's identity", () => {
+  const steps = "Esitamise sammud Metsaregistris: Ava metsaregister. Logi sisse. Vali oma kinnistu. Täida metsateatise vorm ja esita see.";
+  assert.equal(extractAnswersQuery("Olen metsaomanik. Kuidas ma metsateatise esitan?", steps), true);
+  assert.equal(extractAnswersQuery("Kuidas ma esitan metsateatise hoiualal?", steps), false);
+  assert.equal(extractAnswersQuery("Kuidas ma esitan metsateatise 2023. aastal?", steps), false);
 });
 
 test("repeated follow-ups require relevant evidence from one currently cited source", () => {

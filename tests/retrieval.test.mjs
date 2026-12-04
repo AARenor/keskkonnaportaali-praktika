@@ -175,6 +175,25 @@ test("a named Metsaregister overview ranks the exact register ahead of generic f
   assert.ok(ranked.findIndex((document) => document.id === "forest-overview") > 0);
 });
 
+test("registry distribution questions use relevant official evidence, not unrelated services", () => {
+  const documents = officialServiceCatalogueDocuments();
+  const registry = documents.find((document) => document.id === "metsaregister");
+  const geoserver = documents.find((document) => document.id === "official-geoserver");
+  const unrelated = documents.find((document) => document.id === "open-data-downloader");
+  for (const query of [
+    "Kuidas saan metsaregistri andmestiku endale arvutisse salvestada?",
+    "Kus on metsaregistri ruumiandmete WFS, mida saan GIS tarkvaras kasutada?",
+  ]) {
+    const plan = selectAnswerEvidence(query, [registry, geoserver]);
+    assert.equal(plan?.strong, true, query);
+    assert.ok(["metsaregister", "official-geoserver"].includes(plan.directDocumentId), query);
+    assert.ok(plan.passages.some((passage) => /metsaregis/i.test(passage)), query);
+    assert.notEqual(selectAnswerEvidence(query, [unrelated])?.strong, true, query);
+    assert.notEqual(selectAnswerEvidence(query, [{ ...geoserver, evidencePolicy: "route-only", _answerEvidenceEligible: false }])?.strong, true, query);
+  }
+  assert.notEqual(forestEvidenceIntent("Kus saab metsaregistri andmeid kaardil vaadata?")?.kind, "forest-register-download");
+});
+
 test("a bare forest overview leads with its verified measurement rather than a keyword-heavy portal card", () => {
   const directory = officialServiceCatalogueDocuments();
   const overview = directory.find((document) => document.id === "metsainfo-hetkeseis");

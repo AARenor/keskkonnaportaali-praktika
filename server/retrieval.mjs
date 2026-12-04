@@ -8,6 +8,8 @@ import { searchOfficialSites } from "./integrations.mjs";
 import { loadStructuredIndicatorDocuments } from "./indicators.mjs";
 import { buildDiscoveryQueries } from "./search.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
+import { waitForPendingForestLaw } from "./law-texts.mjs";
+import { noticeFilingCandidate } from "./notice_query.mjs";
 import {
   assessSearchQuery,
   isForestRelatedQuery,
@@ -111,9 +113,13 @@ export async function prepareRankedSearchResults(query, {
     };
   }
   throwIfRetrievalClosed(signal, deadlineAt);
+  // Privacy and scope are checked against the original request above. Only
+  // then may a simple owner's filing request use the reviewed search terms.
+  const filingQuery = noticeFilingCandidate(acceptedQuery);
+  const candidateQuery = filingQuery || query;
   const prefixLocalLimit = 50;
   const retrievalWindowGeneration = retrievalListingWindows.generation();
-  const localRequest = searchCorpus(acceptedQuery, {
+  const localRequest = searchCorpus(filingQuery || acceptedQuery, {
     page: 1, pageSize: prefixLocalLimit, includeContent: true,
     preferSnapshot: false, filters: appliedFilters, returnRankedWindow: true, signal, deadlineAt,
   });
@@ -176,7 +182,7 @@ export async function prepareRankedSearchResults(query, {
     retainOverviewPlan(
       listing,
       query,
-      currentListingEvidencePlan(cached.listing, query, cached.rankedPrefix, appliedFilters.sort),
+      currentListingEvidencePlan(cached.listing, candidateQuery, cached.rankedPrefix, appliedFilters.sort),
       appliedFilters.sort,
     );
     return listing;
@@ -186,15 +192,17 @@ export async function prepareRankedSearchResults(query, {
   const scoreCache = new Map();
   const fanoutResult = process.env.AI_MODE_FANOUT_ENABLED === "false"
     ? Promise.resolve({ subqueries: [], documents: [], statuses: [] })
-    : searchCorpusFanout(query, { filters: appliedFilters, deadlineAt, signal })
+    : searchCorpusFanout(candidateQuery, { filters: appliedFilters, deadlineAt, signal })
       .catch(() => ({ subqueries: [], documents: [], statuses: [] }));
-  const directory = shouldUseLiveDiscovery(safePage)
-    ? officialServiceCatalogueDocuments().filter((document) => resultMatchesFilters(document, appliedFilters))
-    : [];
-  const reviewedDirectory = forestEvidenceIntent(query)?.kind === "forest-overview"
-    ? rankPublicSearchCandidates(query, directory, { sort: appliedFilters.sort, intentDocuments: directory, scoreCache })
+  const useLiveDiscovery = shouldUseLiveDiscovery(safePage);
+  const visibleDirectory = () => officialServiceCatalogueDocuments()
+    .filter((document) => resultMatchesFilters(document, appliedFilters));
+  const reviewedOverview = useLiveDiscovery && forestEvidenceIntent(candidateQuery)?.kind === "forest-overview";
+  let directory = reviewedOverview ? visibleDirectory() : [];
+  const reviewedDirectory = reviewedOverview
+    ? rankPublicSearchCandidates(candidateQuery, directory, { sort: appliedFilters.sort, intentDocuments: directory, scoreCache })
     : null;
-  const reviewedPlan = currentListingEvidencePlan(reviewedDirectory, query, reviewedDirectory || [], appliedFilters.sort);
+  const reviewedPlan = currentListingEvidencePlan(reviewedDirectory, candidateQuery, reviewedDirectory || [], appliedFilters.sort);
   let reviewedRankedPrefix = null;
   if (reviewedPlan) {
     const [local, fanout] = await Promise.all([
@@ -206,7 +214,7 @@ export async function prepareRankedSearchResults(query, {
     const fanoutCandidates = Array.isArray(fanout.documents) ? fanout.documents : [];
     const reviewedCandidates = [...localCandidates, ...fanoutCandidates];
     const ranked = reviewedCandidates.length
-      ? rankPublicSearchCandidates(query, [...reviewedCandidates, ...directory], {
+      ? rankPublicSearchCandidates(candidateQuery, [...reviewedCandidates, ...directory], {
           sort: appliedFilters.sort,
           intentDocuments: directory,
           previouslyRanked: reviewedDirectory,
@@ -216,7 +224,7 @@ export async function prepareRankedSearchResults(query, {
       : reviewedDirectory;
     // Reuse only the unchanged actual role set. A changed required snapshot
     // runs the ordinary planner and retains normal retrieval even if it passes.
-    if (currentListingEvidencePlan(ranked, query, ranked.slice(0, safePageSize), appliedFilters.sort) === reviewedPlan) {
+    if (currentListingEvidencePlan(ranked, candidateQuery, ranked.slice(0, safePageSize), appliedFilters.sort) === reviewedPlan) {
       reviewedRankedPrefix = ranked;
     }
   }
@@ -224,13 +232,13 @@ export async function prepareRankedSearchResults(query, {
   // Discovery providers reject foreign-script queries outright, so build
   // discovery terms from the raw query: the Russian bridge and dictionary
   // roots translate Cyrillic intent into searchable Estonian/English terms.
-  const discoveryQueries = buildDiscoveryQueries(query, 3);
+  const discoveryQueries = buildDiscoveryQueries(candidateQuery, 3);
   const discoveryTimeout = Math.max(250, Math.min(2_200, remaining(deadlineAt, 12_000)));
   // Structured official datasets are compact and high-value evidence. The
   // hydrology PostgREST endpoint can take roughly four seconds, so keep each
   // structured fetch bounded at 5.5 s inside the stream's 7.5 s listing half.
   const structuredTimeout = Math.max(250, Math.min(5_500, remaining(deadlineAt, 9_000)));
-  const liveDiscovery = !reviewedOverviewReady && shouldUseLiveDiscovery(safePage)
+  const liveDiscovery = !reviewedOverviewReady && useLiveDiscovery
     ? discoveryQueries.map((discoveryQuery) => searchOfficialSites(discoveryQuery, 6, {
       timeoutMs: discoveryTimeout,
       signal,
@@ -245,6 +253,17 @@ export async function prepareRankedSearchResults(query, {
     }),
     ...liveDiscovery,
   ]);
+  if (useLiveDiscovery && !reviewedOverview) {
+    // Take the curated snapshot after work that was already running, so a
+    // startup verification completed in parallel is available in this listing.
+    const pendingLaw = waitForPendingForestLaw(candidateQuery, {
+      timeoutMs: Math.min(1_000, remaining(deadlineAt, 600)),
+      signal,
+    });
+    if (pendingLaw) await pendingLaw;
+    throwIfRetrievalClosed(signal, deadlineAt);
+    directory = visibleDirectory();
+  }
   throwIfRetrievalClosed(signal, deadlineAt);
   const local = localResult.status === "fulfilled"
     ? localResult.value
@@ -265,7 +284,7 @@ export async function prepareRankedSearchResults(query, {
   // here ('сортировка мусора' -> 'coptиpoвka муcopa'), so ranking must use
   // the raw query whose analysis merges the Russian keyword bridge.
   const localCandidates = local.rankedWindow || local.items || [];
-  const rankedPrefix = (reviewedRankedPrefix || rankPublicSearchCandidates(query, [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], {
+  const rankedPrefix = (reviewedRankedPrefix || rankPublicSearchCandidates(candidateQuery, [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], {
     sort: appliedFilters.sort,
     intentDocuments: directory,
     scoreCache,
@@ -276,7 +295,7 @@ export async function prepareRankedSearchResults(query, {
   // doubled the blocking CPU of every search; the retained-plan path keeps its
   // own ranking because its prefix is a filtered subset.
   const facetExtras = (reviewedRankedPrefix
-    ? rankAndDeduplicate(acceptedQuery, [...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], { scoreCache })
+    ? rankAndDeduplicate(filingQuery || acceptedQuery, [...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], { scoreCache })
     : rankedPrefix)
     .filter((document) => !localUrls.has(sourceWitnessKey(document)));
   let selected = rankedPrefix.slice(offset, offset + safePageSize);
@@ -287,7 +306,7 @@ export async function prepareRankedSearchResults(query, {
     // The initial corpus call above is settled; this fallback runs on a
     // degraded path, so a corpus failure must degrade to the ranked prefix
     // instead of throwing the whole retrieval away.
-    const tail = await searchCorpus(acceptedQuery, {
+    const tail = await searchCorpus(filingQuery || acceptedQuery, {
       page: 1,
       pageSize: missing,
       includeContent: true,

@@ -4,6 +4,7 @@ const ANSWER_FORMATS = new Set([
   "conditions",
   "procedure",
   "quantitative",
+  "compound",
   "general",
 ]);
 
@@ -15,18 +16,20 @@ function validPart(part) {
 
 export function answerPartsPresentation(answer = {}) {
   const format = ANSWER_FORMATS.has(answer?.format) ? answer.format : "general";
-  const parts = Array.isArray(answer?.parts) ? answer.parts.filter(validPart) : [];
-  const steps = format === "procedure"
-    ? parts
-      .map((part, index) => ({ part, index }))
-      .filter(({ part }) => part.role === "step" && Number.isInteger(part.step) && part.step > 0)
-      .sort((left, right) => left.part.step - right.part.step || left.index - right.index)
-      .map(({ part }) => part)
-    : [];
-  const stepParts = new Set(steps);
-  return {
-    format,
-    sections: parts.filter((part) => !stepParts.has(part)),
-    steps,
-  };
+  const usesSteps = format === "procedure" || format === "compound";
+  const blocks = [];
+  for (const part of Array.isArray(answer?.parts) ? answer.parts : []) {
+    if (!validPart(part)) continue;
+    if (usesSteps && part.role === "step" && Number.isInteger(part.step) && part.step > 0) {
+      const last = blocks.at(-1);
+      if (last?.kind === "steps") last.parts.push(part);
+      else blocks.push({ kind: "steps", parts: [part] });
+    } else {
+      blocks.push({ kind: "section", part });
+    }
+  }
+  for (const block of blocks) {
+    if (block.kind === "steps") block.parts.sort((a, b) => a.step - b.step);
+  }
+  return { format, blocks };
 }

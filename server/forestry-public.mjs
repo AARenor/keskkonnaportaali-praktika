@@ -184,11 +184,11 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     _catalogueReviewedAt: "2026-10-06T00:00:00.000Z",
     url: SMI_2025_TABLES_URL,
     tags: ["mets", "SMI", "puuliigid", "omandivorm", "okaspuu", "vanuseklass", "2025"],
-    summary: "SMI 2025 töövihik annab metsamaa pindala puuliigi, omandivormi ja vanuseklassi järgi ning sisaldab 1999–2025 aegridu.",
+    summary: "SMI 2025 töövihik annab metsamaa pindala puuliigi, omandivormi ja vanuseklassi järgi ning sisaldab 1999–2025 aegridu. SMI 2025 tabeli järgi moodustasid mänd 29% ja kuusk 19% metsamaa pindalast enamuspuuliigi alusel.",
     content: "SMI 2025 tabelite järgi oli Eesti metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% kogu Eesti 4 533,9 tuhande hektari suurusest pindalast koos Peipsi ja Võrtsjärvega; pindalahinnangu suhteline viga oli ±1,2%. Metsaga metsamaa ehk puistute pindala oli 2 151,2 tuhat hektarit ehk 47,45%; metsamaa ja metsaga kaetud metsamaa on eri näitajad. Tabeli 6 järgi olid Eesti metsamaa peamiste puuliikide osakaalud enamuspuuliigi alusel kask 30%, mänd 29% ja kuusk 19%. Need osakaalud kirjeldavad metsamaa enamuspuuliiki, mitte kõigi üksikpuude arvu. Omandivormi tabelis oli riigimetskondade metsamaad 1 088,108 tuhat hektarit ja muud riigimaad 93,158 tuhat hektarit ehk riigimaad kokku 1 181,266 tuhat hektarit ehk 50,0% metsamaast. Füüsiliste isikute metsamaad oli 618,223 ja juriidiliste isikute metsamaad 559,618 tuhat hektarit ehk eramaad kokku 1 177,841 tuhat hektarit ehk 49,9%; 1,093 tuhande hektari omand oli määramata. Töölehe 31 aegridade järgi oli männikute ja kuusikute ehk okaspuupuistute pindala 2016. aastal kokku 1 164,8 tuhat hektarit ning 2025. aastal 1 132,9 tuhat hektarit: vähenemine oli 31,9 tuhat ehk ümardatult 32 000 hektarit. Vanuseklasside tabeli järgi oli 2025. aastal üle 100-aastaste puistute pindala 184,0 tuhat hektarit. Kõrge vanus ise ei anna puistule automaatset õiguslikku kaitset; kaitsestaatus tuleb kontrollida kaitstava objekti, vööndi ja kehtivate ruumiandmete järgi. SMI 2025 väljaande töölehe 25 ajaloolises reas oli 2024. aasta Eesti metsamaa pindala 2 350,8 tuhat hektarit; see on hilisema väljaande muudetud hinnang, mitte SMI 2024 PDF-i 2 350,6 tuhande hektari hinnang. Töövihik ei selgita selle revisjoni põhjust ja eri väljaannete hinnanguid ei ühendata trendiks. "
       + "SMI 2025 töölehe 1 Metsamaa real oli Eesti metsamaa pindala 2 360,2 tuhat ha, osakaal kogu Eesti pindalast 52,1% ning pindalahinnangu suhteline viga ±1,2%. Töölehe 25 sama väljaande ajaloolise rea järgi oli Eesti metsamaa pindala 2024. aastal 2 350,8 tuhat ha ja 2025. aastal 2 360,2 tuhat ha.",
     locator: `${SMI_2025_EDITION.measurementLocator} ${SMI_2025_EDITION.historicalLocator} Töölehed 2, 6, 13 ja 31: omandivorm, enamuspuuliik ning vanuseklassid.`,
-    _forestryIntentKinds: ["forest-overview", "forest-area", "forest-area-method", "forest-covered-area", "forest-species-share", "forest-ownership-share", "conifer-area-trend", "old-forest-area-protection"],
+    _forestryIntentKinds: ["forest-overview", "forest-area", "forest-area-method", "forest-covered-area", "forest-species-share", "forest-ownership-share", "conifer-area-trend", "old-forest-area-protection", "pine-versus-spruce"],
   },
   {
     id: "rmk-managed-forest-area",
@@ -374,7 +374,7 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     published: "18.08.2026",
     url: "https://keskkonnaportaal.ee/sites/default/files/Teemad/Mets/SMI%20tulemused%202025/SMI%202025%20ettekanne.pdf",
     tags: ["mets", "SMI", "proovitükid", "metoodika", "tagavara", "juurdekasv", "raiemaht", "puuliigid", "vanusjaotus"],
-    summary: "SMI 2025 aastahinnang põhineb ligikaudu 28 000 proovitükil ja viie mõõtmisaasta andmetel; üks proovitükk esindab keskmiselt 156,2 hektarit.",
+    summary: "SMI 2025 aastahinnang põhineb ligikaudu 28 000 proovitükil ja viie mõõtmisaasta andmetel; üks proovitükk esindab keskmiselt 156,2 hektarit. SMI 2025 järgi moodustasid mänd 29% ja kuusk 19% metsamaa pindalast enamuspuuliigi alusel.",
     content: "SMI 2025 aastahinnang koondab ligikaudu 28 000 proovitükki ja viie aasta mõõtmised ning üks proovitükk esindab keskmiselt 156,2 hektarit. Valikuuringu tulemused üldistatakse kogu Eestile ning hinnangutega kaasneb valimist tulenev statistiline viga. 2025. aastal muudeti puude kõrguse, tagavara, alla 8 cm puude mahu, juurdekasvu, suremuse ja netojuurdekasvu arvutusmetoodikat; esitlus hoiatab, et seetõttu muutuvad kõik mahuhinnangud ja eri metoodikaga avaldatud arve ei tohi käsitleda täiesti võrreldavana. Uue metoodikaga oli metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% Eesti pindalast ning kasvava metsa tagavara 466 miljonit m³. Metsamaast oli 20,2% mittemajandatav, 10,4% majanduspiiranguga ja 69,4% majandusmets. Enamuspuuliigi järgi moodustasid mänd 29%, kuusk 19% ja kask 30% metsamaa pindalast. Nii noorte kui ka vanade metsade pindala suurenes, puistute keskmine vanus oli 55 aastat ning 2025. aasta raiemahu eksperthinnang 11,0 miljonit m³.",
     locator: "SMI 2025 tulemuste esitlus: valimi maht ja üldistamine, metoodikamuutus, pindala, tagavara, majanduskategooriad, puuliigid, vanusjaotus ja raiemaht.",
     _publishedAt: "2026-08-18",
@@ -656,6 +656,23 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     "mand", "kuusk", "okaspuu", "kooreurask", "kuusekooreurask",
     ...(multilingualForestry ? ["forest", "woodland"] : []),
   ], true) || (multilingualForestry && /\bforested\b/u.test(text)) || hasSmi || hasStem(tokens, ["rmk"]);
+
+  // Distribution questions need the registry's own service description,
+  // rather than the general registry overview or a literal match for the
+  // user's computer. Specific places, years and forest subjects retain their
+  // own evidence requirements.
+  const fileDestination = tokens.some((token) => /^(?:arvuti|fail)/u.test(token));
+  const acquisition = tokens.some((token) => /^(?:saa|hanki|votta)/u.test(token));
+  const wantsFile = tokens.some((token) => /^(?:laadi|allalaadi|salvesta|eksport|download)/u.test(token))
+    || (fileDestination && acquisition);
+  if (hasRegistry && !municipalityScope && !regionalScope
+    && !/\b(?:19|20)\d{2}\b/u.test(text)
+    && !hasNotice && !hasHarvest && !hasStock && !hasIncrement && !hasProtection
+    && !/\b(?:kinnistu|katastri|puuliig|vanus|kahjust|omanik)\w*/u.test(text)
+    && (wantsFile || tokens.some((token) => /^(?:wfs|wms|qgis|gis|geojson|ruumiandm|ruumikiht|kaart|kaard)/u.test(token)))) {
+    const namesService = tokens.some((token) => /^(?:wfs|wms|qgis|gis)/u.test(token));
+    return resolved(wantsFile && !namesService ? "forest-register-download" : "forest-register-distribution");
+  }
 
   if (hasForest && isForestFactCheckIntent(text)) return resolved("forest-fact-check");
   if (/\bpuidubilans\w*\b/u.test(text)) return resolved("wood-balance-definition");
@@ -987,7 +1004,14 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
   if (hasNotice || (/\btaotl/u.test(text) && /\b(?:eraldis|raie)\w*/u.test(text))
     || (/\braiekavatsus\w*\b/u.test(text) && /\blubav\w*\s+mar(?:k|g)\w*\b/u.test(text))) return resolved("forest-notice");
   if (hasStem(tokens, ["mand", "mann", "mannik"], true) && hasStem(tokens, ["kuusk", "kuus", "kuusik"], true)) {
-    return resolved("pine-versus-spruce");
+    const intent = resolved("pine-versus-spruce");
+    const years = [...new Set(text.match(/\b(?:19|20)\d{2}\b/gu) || [])];
+    const wantsHectares = /\bhektar\w*\b/u.test(text);
+    if ((years.length === 1 && years[0] === "2024") || (!years.length && wantsHectares)) {
+      intent.serviceDocumentIds = ["forest-area"];
+      intent.evidenceGroups = [["2024"], ["mänd", "männi"], ["kuusk", "kuuse"], ["695,3"], ["431,8"]];
+    }
+    return intent;
   }
   if (hasForest && /\b(?:noor\w*|vana\w*|vanusjaot\w*|vanuselis\w*|keskealis\w*|keskmine\s+vanus)\b/u.test(text)
     && (/\b(?:muutu\w*|suuren\w*|vahen\w*|rohkem|vahem|trend\w*|jaotus\w*|keskmine|kas)\b/u.test(text)

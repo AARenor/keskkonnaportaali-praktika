@@ -51,8 +51,9 @@ import {
 } from "./retrieval_ranking.mjs";
 import { resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { prepareRankedSearchResults } from "./retrieval.mjs";
-import { answersAskedConcept, extractAnswersQuery, givesAskedAmount, isForestNoticeFilingPassage, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
+import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isForestNoticeFilingPassage, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
+import { noticeFilingCandidate } from "./notice_query.mjs";
 import {
   assessSearchQuery,
   isForestRelatedQuery,
@@ -79,12 +80,13 @@ import {
   queryTerms,
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
-import { asksForImpact, assessEvidence, multiSourceSynthesisDocuments, rankedSetCoversSubject } from "./search_evidence.mjs";
+import { answersAskedDuration, asksForDuration, asksForImpact, assessEvidence, multiSourceSynthesisDocuments, rankedSetCoversSubject } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { queryNeedsFreshness } from "./corpus_query.mjs";
 import { configuredAnswerBudgetMs } from "./request-budget.mjs";
-import { analyzeQueryIntent, isNoticeReviewDurationQuestion } from "./query_intent.mjs";
+import { analyzeQueryIntent, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { buildIntentAnswer } from "./answer_templates.mjs";
+import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { readSearchAnswerCache, createSearchAnswerCacheRevision, prepareSearchAnswerCacheResponse, writeSearchAnswerCache } from "./search_cache_stage.mjs";
 import { searchUsageTelemetry } from "./search_usage_projection.mjs";
 import {
@@ -99,6 +101,7 @@ import {
   composeGenericForestOverviewFallback,
   composeOfficialForestryEvidenceFallback,
   composeSourceClaimPairs,
+  currentLawComparisonEvidencePlan,
   directEvidenceExtract,
   finalizeVisibleAnswerWitnesses,
   modelStartingDraft,
@@ -161,7 +164,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v117-notice-paraphrase";
+export const SEARCH_RESPONSE_REVISION = "answer-v118-natural-forestry-questions";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -272,22 +275,141 @@ function reviewedRelatedQuestions(reviewed = [], limit = 6) {
     })
     .slice(0, Math.max(1, Math.min(Number(limit) || 6, 6)));
 }
-// A retrieval plan can omit a source required by a reviewed template. Admit only candidates that template cites.
-function selectIntentTemplateDocuments(query, classification, documents = []) {
-  if (!TEMPLATE_INTENTS.has(classification?.intent)) return [];
-  const previewSources = documents.map((source, index) => ({ ...source, citation: index + 1 }));
-  const preview = buildIntentAnswer({
-    query,
-    intent: classification.intent,
-    topic: classification.topic,
-    sources: previewSources,
+// Each facet must have a supported, bounded meaning before a missing source
+// can be reported as a partial answer. Unknown qualifiers never become an
+// excuse to answer only the familiar part of the original request.
+function compoundTemplatePlan(query) {
+  const questions = splitIndependentQuestions(query);
+  if (!questions || assessSearchQuery(query).kind !== "answerable") return null;
+  const clauses = questions.map((question) => {
+    const templateQuery = question.replace(/(?<!\p{L})selleks(?!\p{L})/giu, "").replace(/\s+/gu, " ").trim();
+    const analysis = analyzeQueryIntent(templateQuery);
+    if (["definition", "criteria"].includes(analysis.intent)
+      && ["clearcut", "forest"].includes(analysis.topic)
+      && supportsIntentConcept(analysis)) {
+      const subject = analysis.topic === "forest" && analysis.terms.includes("metsamaa")
+        ? "metsamaa"
+        : analysis.topic;
+      return { question, query: templateQuery, analysis, subject };
+    }
+    if (analysis.topic === "forest_notice" && analysis.intent === "procedure"
+      && /^kuidas\b/iu.test(templateQuery)
+      && analysis.terms.includes("metsateatis") && analysis.terms.includes("esitamine")
+      && analysis.terms.every((term) => ["metsateatis", "esitamine", "ma", "mina"].includes(term))) {
+      return { question, query: templateQuery, analysis, subject: "forest_notice" };
+    }
+    return null;
   });
-  if (!preview) return [];
-  const citations = new Set([
+  if (clauses.some((clause) => !clause) || clauses[0].subject === clauses[1].subject) return null;
+  return { query, clauses };
+}
+
+function buildClauseTemplate(clause, sources) {
+  return buildIntentAnswer({
+    query: clause.query,
+    intent: clause.analysis.intent,
+    topic: clause.analysis.topic,
+    sources,
+  });
+}
+
+function singleTemplateAllowed(query) {
+  return !splitIndependentQuestions(query)
+    || (isNoticeReviewDurationQuestion(query) && asksNoticeFilingProcedure(query));
+}
+
+// A retrieval plan can omit a source required by a reviewed template. Admit
+// only listing candidates actually cited by one of the independently planned asks.
+function selectIntentTemplateDocuments(query, classification, documents = [], compoundPlan = compoundTemplatePlan(query)) {
+  const previewSources = documents.map((source, index) => ({ ...source, citation: index + 1 }));
+  const previews = compoundPlan
+    ? compoundPlan.clauses.map((clause) => buildClauseTemplate(clause, previewSources)).filter(Boolean)
+    : TEMPLATE_INTENTS.has(classification?.intent) && singleTemplateAllowed(query)
+      ? [buildIntentAnswer({
+        query,
+        intent: classification.intent,
+        topic: classification.topic,
+        sources: previewSources,
+      })].filter(Boolean)
+      : [];
+  const citations = new Set(previews.flatMap((preview) => [
     ...(Array.isArray(preview.introCitations) ? preview.introCitations : []),
     ...(Array.isArray(preview.parts) ? preview.parts.flatMap((part) => part?.citations || []) : []),
-  ].filter((citation) => Number.isInteger(citation) && citation > 0));
+  ]).filter((citation) => Number.isInteger(citation) && citation > 0));
   return documents.filter((_, index) => citations.has(index + 1));
+}
+
+function finalizeCompoundTemplate(draft, plan, query, evidencePack) {
+  const resolved = plan.clauses.map((clause) => {
+    const template = buildClauseTemplate(clause, draft.sources);
+    if (!template) return null;
+    const candidate = finalizeVisibleAnswerWitnesses({
+      ...draft,
+      answer: template,
+      evidence: { ...draft.evidence, answerable: true, intentTemplate: true },
+    }, clause.query, evidencePack);
+    const actual = candidate.answer;
+    const intactParts = actual.parts.length === template.parts.length
+      && actual.parts.every((part, index) => {
+        const expected = template.parts[index];
+        return part.text === expected.text && part.role === expected.role && part.step === expected.step
+          && part.citations.length > 0
+          && part.citations.every((citation) => expected.citations.includes(citation));
+      });
+    if (actual.eyebrow === NO_ANSWER_EYEBROW || actual.intro !== template.intro
+      || !actual.introCitations?.length || !intactParts || !answerCardAnswersQuery(candidate, clause.query)) return null;
+    return actual;
+  });
+  const supported = resolved.map((answer, index) => answer ? { answer, index } : null).filter(Boolean);
+  if (!supported.length) {
+    return {
+      ...draft,
+      answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+      clarification: null,
+      evidence: { ...draft.evidence, answerable: false },
+    };
+  }
+  const first = supported[0].answer;
+  const next = supported[1]?.answer;
+  const answer = next ? {
+    ...first,
+    eyebrow: "Allikapõhine vastus",
+    title: draft.answer.title,
+    parts: [
+      ...first.parts,
+      { title: next.title, text: next.intro, citations: next.introCitations, role: "context" },
+      ...next.parts,
+    ],
+    note: [first, next].find((item) => item.format === "procedure")?.note || first.note || next.note,
+    format: "compound",
+  } : first;
+  const missing = resolved.findIndex((item) => !item);
+  const clarification = missing < 0
+    ? null
+    : `Leitud allikad ei kata küsimuse osa „${plan.clauses[missing].question.replace(/[?!.]+$/u, "")}”.`;
+  const combined = finalizeVisibleAnswerWitnesses({
+    ...draft,
+    answer,
+    clarification,
+    evidence: { ...draft.evidence, answerable: true, answerIntent: "compound", intentTemplate: true, compoundIntent: true },
+  }, query, evidencePack);
+  // The combined card must retain every independently validated claim.
+  if (combined.answer.intro !== answer.intro || combined.answer.parts.length !== answer.parts.length
+    || !answerClaimsHaveVisibleWitnesses(combined)) {
+    return {
+      ...combined,
+      answer: { ...combined.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+      clarification: null,
+      evidence: { ...combined.evidence, answerable: false, intentTemplate: false, compoundIntent: false },
+    };
+  }
+  delete combined.evidence.offTargetIntro;
+  combined.evidence.compoundValidation = {
+    query,
+    answer: JSON.stringify(combined.answer),
+    clarification: combined.clarification,
+  };
+  return combined;
 }
 
 
@@ -301,7 +423,9 @@ export async function createPortalDraft(query, {
   clientKey = "unknown",
 } = {}) {
   throwIfRequestAborted(signal);
-  const listing = searchResults || await prepareRankedSearchResults(retrievalQuery, {
+  const rawRetrievalQuery = retrievalQuery;
+  if (retrievalQuery === query) retrievalQuery = noticeFilingCandidate(query) || retrievalQuery;
+  const listing = searchResults || await prepareRankedSearchResults(rawRetrievalQuery, {
     page: 1,
     pageSize: 12,
     deadlineAt,
@@ -309,7 +433,9 @@ export async function createPortalDraft(query, {
     clientKey,
     filters: { sort },
   });
-  const intentClassification = analyzeQueryIntent(query);
+  const templateQuery = noticeFilingCandidate(query) || query;
+  const intentClassification = analyzeQueryIntent(templateQuery);
+  const compoundPlan = compoundTemplatePlan(templateQuery);
   const candidates = conventionalEvidenceDocumentsFromListing(listing)
     .filter((document) => !isPermissionFocusedLawCandidate(document, intentClassification.intent));
   // Route-only federated cards stay visible as discovery results but cannot
@@ -332,11 +458,21 @@ export async function createPortalDraft(query, {
       ? [...withoutTopicalLaw.slice(0, topicalLawAt), topicalLawCandidate, ...withoutTopicalLaw.slice(topicalLawAt)]
       : portalRanked;
   const hydrationBudget = remainingBudget(deadlineAt, 7_000);
-  const answerCandidates = retainedPlan
+  const ordinaryCandidates = retainedPlan
     ? ranked.filter((source) => retainedPlan.supportingDocumentIds.includes(source.id))
     : ranked.slice(0, 10);
+  const compoundCandidates = compoundPlan
+    ? selectIntentTemplateDocuments(templateQuery, intentClassification, ranked, compoundPlan)
+    : [];
+  const candidateKeys = new Set();
+  const answerCandidates = [...compoundCandidates, ...ordinaryCandidates].filter((source) => {
+    const key = sourceWitnessKey(source) || source.id;
+    if (!key || candidateKeys.has(key)) return false;
+    candidateKeys.add(key);
+    return true;
+  }).slice(0, 10);
   const hydratedTop = retainedPlan ? answerCandidates : hydrationBudget >= 500
-    ? await hydrateOfficialDocuments(ranked.slice(0, 6), 6, {
+    ? await hydrateOfficialDocuments(answerCandidates.slice(0, 6), 6, {
       timeoutMs: Math.min(2_000, hydrationBudget),
       signal,
     })
@@ -444,7 +580,7 @@ export async function createPortalDraft(query, {
       ...reranked,
       ...conventionalEvidenceDocumentsFromListing(listing),
     ]);
-  const intentTemplateDocuments = selectIntentTemplateDocuments(query, intentClassification, reranked);
+  const intentTemplateDocuments = selectIntentTemplateDocuments(templateQuery, intentClassification, reranked, compoundPlan);
   const allPlannedAnswerDocuments = answerEvidenceDocuments(reranked, plannedEvidence, forestBalance);
   const compositeRequiredIds = plannedEvidence?.kind === "forest-area-method"
     && !plannedEvidence.strong
@@ -461,7 +597,9 @@ export async function createPortalDraft(query, {
     : [];
   const seenAnswerDocuments = new Set();
   const evidenceAnswerDocuments = synthesisDocuments.length ? synthesisDocuments : plannedAnswerDocuments;
-  const answerDocuments = [...compositeNavigationDocuments, ...evidenceAnswerDocuments, ...intentTemplateDocuments]
+  const answerDocuments = (compoundPlan
+    ? [...intentTemplateDocuments, ...compositeNavigationDocuments, ...evidenceAnswerDocuments]
+    : [...compositeNavigationDocuments, ...evidenceAnswerDocuments, ...intentTemplateDocuments])
     .filter((document) => {
       const key = sourceWitnessKey(document) || document?.id;
       if (!key || seenAnswerDocuments.has(key)) return false;
@@ -672,12 +810,12 @@ export async function createPortalDraft(query, {
     draft.clarification = "Täpsusta tegevust või objekti; praegused allikad kirjeldavad teist teemat.";
     draft.evidence.answerable = false;
   }
-  const intentTemplateAnswer = buildIntentAnswer({
-    query,
+  const intentTemplateAnswer = !compoundPlan && singleTemplateAllowed(templateQuery) ? buildIntentAnswer({
+    query: templateQuery,
     intent: intentClassification.intent,
     topic: intentClassification.topic,
     sources: draft.sources,
-  });
+  }) : null;
   if (intentTemplateAnswer) {
     // A supported template replaces the answer that set this marker.
     delete draft.evidence.offTargetIntro;
@@ -690,13 +828,34 @@ export async function createPortalDraft(query, {
     };
     draft.clarification = null;
   }
-  const evidencePack = buildEvidencePack({ sources: draft.sources, query: retrievalQuery, plan: packPlan });
+  const evidencePack = buildEvidencePack({
+    sources: draft.sources,
+    query: retrievalQuery,
+    plan: compoundPlan ? null : currentLawComparisonEvidencePlan(draft) || packPlan,
+  });
   draft.evidence.sourceEvidencePack = evidencePack;
-  const finalized = draft.evidence?.answerable === true
-    ? finalizeVisibleAnswerWitnesses(draft, retrievalQuery, evidencePack)
-    : attachEvidenceExcerpts(draft, retrievalQuery, evidencePack);
+  const finalized = compoundPlan
+    ? finalizeCompoundTemplate(draft, compoundPlan, retrievalQuery, evidencePack)
+    : draft.evidence?.answerable === true
+      ? finalizeVisibleAnswerWitnesses(draft, retrievalQuery, evidencePack)
+      : attachEvidenceExcerpts(draft, retrievalQuery, evidencePack);
+  const asksReviewDuration = isNoticeReviewDurationQuestion(retrievalQuery);
+  const asksFilingAndDuration = asksReviewDuration && asksNoticeFilingProcedure(retrievalQuery);
+  if (asksFilingAndDuration && finalized.evidence?.intentTemplate === true) {
+    const steps = (finalized.answer?.parts || []).filter((part) => part.role === "step");
+    if (finalized.answer?.eyebrow === NO_ANSWER_EYEBROW
+      || steps.length !== 4
+      || steps.some((part, index) => part.step !== index + 1)
+      || !answerCardAnswersQuery(finalized, retrievalQuery)) {
+      // The evidence pack can drop a claim whose visible witness was removed.
+      // Do not lock or publish a partial procedure as the complete answer.
+      finalized.answer = { ...finalized.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" };
+      finalized.clarification = null;
+      delete finalized.evidence.intentTemplate;
+    }
+  }
   // A verified official timing excerpt does not need another model pass.
-  if (isNoticeReviewDurationQuestion(retrievalQuery)
+  if (asksReviewDuration && !asksFilingAndDuration
       && finalized.evidence?.answerable === true
       && evidencePack.complete === true
       && finalized.answer?.intro
@@ -718,8 +877,15 @@ function answerCardText(draft) {
 }
 function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } = {}) {
   if (!draft.answer?.intro || draft.answer.eyebrow === NO_ANSWER_EYEBROW) return true;
+  const compoundValidation = draft.evidence?.compoundValidation;
+  if (deterministicEvidence && compoundValidation?.query === query
+    && compoundValidation.answer === JSON.stringify(draft.answer)
+    && compoundValidation.clarification === draft.clarification
+    && answerClaimsHaveVisibleWitnesses(draft)) return true;
   const intro = String(draft.answer.intro);
   const text = answerCardText(draft);
+  const durationQuestion = deterministicEvidence && asksForDuration(query);
+  if (durationQuestion && !answersAskedDuration(query, text)) return false;
   const eurostatLead = draft.evidence?.kind === "structured-forest-balance"
     && draft.answer.introCitations?.some((citation) => draft.sources?.[citation - 1]?.id === "forest-balance-eurostat");
   const comparisonEvidenceKind = deterministicEvidence
@@ -842,6 +1008,7 @@ async function searchWithinBudget(cleanQuery, {
     ...(filters || {}),
   };
   const cacheEnabled = useCache && !String(conversationContext || "").trim()
+    && !compoundTemplatePlan(cleanQuery)
     && isSearchCacheEnabled() && !isCurrentWeatherObservationQuery(cleanQuery);
   const cacheRevision = createSearchAnswerCacheRevision({
     responseRevision: SEARCH_RESPONSE_REVISION,
@@ -1527,6 +1694,8 @@ export async function searchEnvironmentLive(query, options = {}) {
   if (directAssessment.kind === "out-of-scope" && !validatedEllipticalFollowUp) {
     return publicResponse(composeScopeResponse(cleanQuery, directAssessment), { now: startedAt });
   }
+  const filingCandidate = retrievalInput.query === cleanQuery ? noticeFilingCandidate(cleanQuery) : null;
+  const safeRetrievalQuery = filingCandidate || retrievalInput.query;
   const contextInput = canonicalizePublicSearchQuery(options.conversationContext || "", {
     maximumLength: 1_400,
   });
@@ -1534,7 +1703,7 @@ export async function searchEnvironmentLive(query, options = {}) {
   const canonicalFallbackOptions = {
     ...options,
     assessmentQuery: assessmentInput.query,
-    retrievalQuery: retrievalInput.query,
+    retrievalQuery: safeRetrievalQuery,
     conversationContext: safeConversationContext,
   };
   let acceptedGroundedDraft = null;
@@ -1605,7 +1774,7 @@ export async function searchEnvironmentLive(query, options = {}) {
     deadlineAt: absoluteDeadline,
     signal,
     assessmentQuery: assessmentInput.query,
-    retrievalQuery: retrievalInput.query,
+    retrievalQuery: safeRetrievalQuery,
     searchResults: options.searchResults,
     filters: options.filters || {},
     conversationContext: safeConversationContext,

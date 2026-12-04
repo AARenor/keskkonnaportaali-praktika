@@ -11,6 +11,12 @@ import {
   textHasActionRoot,
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
+import { comparisonSubjects } from "./comparison_query.mjs";
+import { answersNoticeQualifiers } from "./answer_coverage.mjs";
+import { analyzeQueryIntent, isNoticeReviewDurationQuestion } from "./query_intent.mjs";
+import { sourceResourceKey } from "./source-identity.mjs";
+import { projectSourceCopy, sourceCanSupportPublicCitation } from "./source-registry.mjs";
+import { currentLawActivityDescription } from "./law-texts.mjs";
 import { forestrySourcePreference } from "./forestry-source-policy.mjs";
 import {
   classifyForestryGeographyScope,
@@ -234,14 +240,44 @@ function documentCarriesFactCheckPair(document, terms) {
 }
 
 const PRECISE_QUANTITY_PATTERN = /\b(?:kui\s+palju|mitu|arv|kogus|maht|pindala|protsent|osakaal|tase|hind|temperatuur|heide|heitkogus|saastekogus)\b/u;
+const DURATION_QUERY = /\bkui\s+(?:kaua|pikalt)\b/u;
+const DURATION_FRAME_WORDS = new Set(["kaua", "pikalt", "kestab", "kestavad", "kulub", "kuluvad", "parast", "enne"]);
+const PROCESS_FORM_ENDING = /(?:[aiu]b|mine|takse)$/u;
+const COUNTED_DURATION = /\b(?:\d+|uks|uhe|kaks|kahe|kolm|kolme|neli|nelja|viis|viie|kuus|kuue|seitse|seitsme|kaheksa|uheksa|kumme|kumne|sada|saja|tuhat|tuhande|pool|poole)\s+(?:sekund\w*|minut\w*|tund\w*|tunn\w*|(?:too)?paev\w*|nadal\w*|kuu(?:d|s|ks|ga|ni)?|aasta(?:t|ga|ks|ni|kumn\w*|kumm\w*|sad\w*)?)\b/u;
+const NO_FIXED_DURATION = /\b(?:(?:ei ole|pole|puudub)\s+(?:uht\s+kindlat|uhtset|kindlat|fikseeritud|universaalset|tapset)\s+(?:aega|kestust|ajavahemikku)|(?:uht\s+kindlat|uhtset|kindlat|fikseeritud|universaalset|tapset)\s+(?:aega|kestust|ajavahemikku)\s+(?:ei ole|pole|puudub))\b/u;
+const DURATION_WORD = /\b(?:\w{0,30}kestus\w*|\w{0,30}aeg(?:a|ade|adel)?)\b/u;
+const UNSPECIFIED_TIME_FACTOR = /^(?:asjast|sellest|millest|nendest|mitmest|paljudest|muust|koigest|tegurist|teguritest|oludest|tingimustest)$/u;
+
+export function asksForDuration(query) {
+  return DURATION_QUERY.test(normalize(query));
+}
+
+export function answersAskedDuration(query, text) {
+  if (!asksForDuration(query)) return true;
+  if (isNoticeReviewDurationQuestion(query)) return answersNoticeQualifiers(query, text);
+  const roots = queryTerms(query).filter((root) => !DURATION_FRAME_WORDS.has(root));
+  const process = roots.find((root) => PROCESS_FORM_ENDING.test(root)) || roots[0];
+  if (!process) return false;
+  const stem = process.replace(/(?:mine|takse|b)$/u, "");
+  return splitTextPassages(text).some((passage) => passage.split(/[,;]\s+|\s+(?:aga|kuid|ja|ning)\s+/iu).some((clause) => {
+    // A year of observation is a date, not the length of the process.
+    const clean = normalize(clause).replace(/\b(?:19|20)\d{2}\s+aasta\b/gu, "");
+    if (!textHasQueryRoot(clean, process)
+      && (stem === process || stem.length < 4 || !textHasQueryRoot(clean, stem))) return false;
+    if (COUNTED_DURATION.test(clean) || NO_FIXED_DURATION.test(clean)) return true;
+    const dependence = /\bsoltub\b/u.exec(clean);
+    if (!dependence || !DURATION_WORD.test(clean.slice(0, dependence.index))) return false;
+    const factors = clean.slice(dependence.index + dependence[0].length).match(/\b[a-z]+\b/gu) || [];
+    return factors.some((factor) => factor.endsWith("st") && !UNSPECIFIED_TIME_FACTOR.test(factor));
+  }));
+}
 
 // A quantity or year question needs a passage that states the number; a
 // qualitative question may be synthesised from several relevant sources.
 export function asksForPreciseQuantity(query = "") {
-  const years = normalize(query)
-    .replace(/\bnatura\s+2000\b/gu, "natura")
-    .match(/\b(?:19|20)\d{2}\b/gu) || [];
-  return years.length > 0 || PRECISE_QUANTITY_PATTERN.test(normalize(query));
+  const text = normalize(query);
+  const years = text.replace(/\bnatura\s+2000\b/gu, " ").match(/\b(?:19|20)\d{2}\b/gu) || [];
+  return years.length > 0 || DURATION_QUERY.test(text) || PRECISE_QUANTITY_PATTERN.test(text);
 }
 
 // A broad synthesis must not be written from near duplicate pages of one
@@ -326,6 +362,50 @@ function diverseSynthesisDocuments(documents, maximum) {
   return selected;
 }
 
+// Legal descriptions answer a plain comparison of the named practices, not a
+// separate question about effects, permissions, quantities or timing.
+export function currentLawComparisonDescriptions(query, documents = [], { now = Date.now() } = {}) {
+  const firstQuestion = String(query || "").split(/[?!.]/u)[0];
+  const subjects = comparisonSubjects(firstQuestion);
+  if (subjects.length < 2) return null;
+  const intent = analyzeQueryIntent(firstQuestion);
+  if (!["general", "definition"].includes(intent.intent)
+    || asksForPreciseQuantity(firstQuestion) || asksForImpact(firstQuestion)) return null;
+  const subjectRoots = new Set(subjects.flatMap((subject) => queryTerms(subject)));
+  if (queryTerms(firstQuestion).some((root) => !subjectRoots.has(root)
+    && root !== "mets" && !/^(?:vahe|erine|poolest|vordl)/u.test(root))) return null;
+  const descriptions = subjects.map((subject) => currentLawActivityDescription(subject, documents, { now }));
+  return descriptions.every(Boolean) ? descriptions : null;
+}
+
+function comparisonSynthesisDocuments(subjects, documents, maximum) {
+  const candidates = [];
+  for (const document of documents || []) {
+    if (document?.sourceTier !== "official" || document._lawSection
+      || document._focusedLawTerm || document._focusedLawTopic
+      || /riigiteataja\.ee/iu.test(String(document.url || ""))
+      || !sourceCanSupportPublicCitation(document).eligible) continue;
+    const copy = projectSourceCopy(document, { purpose: "evidence" });
+    if (!copy.permitted) continue;
+    const passages = splitTextPassages(copy.fields.content || "")
+      .filter((passage) => passage.length >= 24
+        && hasCompleteSentenceEnding(passage)
+        && !passageDisclaimsEvidence(passage));
+    const covered = subjects.filter((subject) => passages.some((passage) => textHasQueryRoot(passage, subject)));
+    if (covered.length) candidates.push({ document, covered, key: sourceResourceKey(document.url) || document.id });
+  }
+  const selected = [];
+  const seen = new Set();
+  for (const subject of subjects) {
+    if (selected.some((candidate) => candidate.covered.includes(subject))) continue;
+    const next = candidates.find((candidate) => candidate.covered.includes(subject) && !seen.has(candidate.key));
+    if (!next || selected.length >= maximum) return null;
+    selected.push(next);
+    seen.add(next.key);
+  }
+  return selected.map((candidate) => candidate.document);
+}
+
 // Google-style overview: several official documents that each carry a real
 // passage about the question are enough for a cited synthesis, even when no
 // single passage answers it alone. The model still writes every sentence
@@ -333,6 +413,15 @@ function diverseSynthesisDocuments(documents, maximum) {
 // the cited passages do not support.
 export function multiSourceSynthesisDocuments(query, documents = [], { minimum = 3, maximum = 8 } = {}) {
   if (asksForPreciseQuantity(query)) return null;
+  const comparedSubjects = comparisonSubjects(query);
+  if (comparedSubjects.length) {
+    const ordinary = comparisonSynthesisDocuments(comparedSubjects, documents, maximum);
+    if (ordinary) return ordinary;
+    const legal = currentLawComparisonDescriptions(query, documents);
+    if (!legal || legal.length > maximum) return null;
+    return legal.map(({ sourceId, sourceUrl }) =>
+      documents.find((document) => document.id === sourceId && document.url === sourceUrl));
+  }
   const eligible = (documents || []).filter((document) => document
     && document.sourceTier === "official"
     && document.evidencePolicy !== "route-only"
@@ -355,7 +444,8 @@ export function asksForImpact(query = "") {
 }
 
 export function assessEvidence(query, documents = []) {
-  const terms = queryTerms(query);
+  const asksDuration = DURATION_QUERY.test(normalize(query));
+  const terms = queryTerms(query).filter((term) => !asksDuration || (term !== "kaua" && term !== "pikalt"));
   // Among documents that directly answer, Keskkonnaagentuur and its portal go
   // first. The broad path matches loosely, so it keeps relevance order.
   // Every check below still applies, and a far weaker match cannot jump ahead.
@@ -421,7 +511,7 @@ export function assessEvidence(query, documents = []) {
         : Math.ceil(passageTerms.length * 0.75);
       const directPassage = evidencePassages(document).some((passage) => {
         const passageText = normalize(passage);
-        if (passageDisclaimsEvidence(passage)) return false;
+        if (passageDisclaimsEvidence(passage) || (asksDuration && !answersAskedDuration(query, passage))) return false;
         const passageMatches = passageMatchesTerms(passage, terms);
         const requiredMatches = passageMatches.filter((term) => passageTerms.includes(term));
         // A reviewed source's own data year counts as stating that year: the
@@ -516,19 +606,27 @@ export function assessEvidence(query, documents = []) {
     : candidates.slice(0, 3).find((document) => document?._lawSection
       && documentCanDirectlyAnswerQuery(query, document)
       && evidencePassages(document).some((passage) => !passageDisclaimsEvidence(passage)
-        && namesLawSubject(passage)));
-  const answerable = strong || Boolean(broadDocument) || Boolean(lawDocument);
+        && namesLawSubject(passage) && (!asksDuration || answersAskedDuration(query, passage))));
+  const comparedSubjects = comparisonSubjects(query);
+  // A generic shared root such as "raie" proves neither side of a
+  // comparison. Qualitative comparisons use the multi-source path below;
+  // numeric comparisons retain the strict direct-passage rule.
+  const comparisonDirect = comparedSubjects.length && asksForPreciseQuantity(query) && strong
+    && evidencePassages(documentForMatch(directDocument, candidates) || {}).some((passage) =>
+      comparedSubjects.every((subject) => textHasQueryRoot(passage, subject)));
+  const comparisonNeedsSynthesis = comparedSubjects.length && !comparisonDirect;
+  const answerable = !comparisonNeedsSynthesis && (strong || Boolean(broadDocument) || Boolean(lawDocument));
   return {
-    strong,
+    strong: !comparisonNeedsSynthesis && strong,
     answerable,
-    broad: Boolean(broadDocument || lawDocument),
+    broad: !comparisonNeedsSynthesis && Boolean(broadDocument || lawDocument),
     topScore,
     coverage,
     matchedTerms: [...matched],
     terms,
     yearsCovered,
-    directDocumentId: directDocument?.id || broadDocument?.id || lawDocument?.id || null,
-    broadDocumentId: broadDocument?.id || lawDocument?.id || null,
+    directDocumentId: comparisonNeedsSynthesis ? null : directDocument?.id || broadDocument?.id || lawDocument?.id || null,
+    broadDocumentId: comparisonNeedsSynthesis ? null : broadDocument?.id || lawDocument?.id || null,
   };
 }
 

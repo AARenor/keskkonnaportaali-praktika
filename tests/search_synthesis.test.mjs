@@ -5,6 +5,10 @@ import {
   asksForPreciseQuantity,
   multiSourceSynthesisDocuments,
 } from "../server/search_evidence.mjs";
+import { buildEvidencePack } from "../server/evidence-pack.mjs";
+import { shouldGenerateGroundedAnswer } from "../server/pipeline.mjs";
+import { finalizeVisibleAnswerWitnesses } from "../server/search_answer_evidence.mjs";
+import { composeSearchResponse } from "../server/search_response.mjs";
 import { assessSearchQuery } from "../server/search_query_assessment.mjs";
 import { buildLlmRequest } from "../server/llm_prompt.mjs";
 import {
@@ -20,7 +24,8 @@ function source(id, overrides = {}) {
     title: `Allikas ${key}`,
     url: `https://keskkonnaportaal.ee/${key}`,
     sourceTier: "official",
-    evidencePolicy: "public",
+    evidencePolicy: "claim-specific",
+    _answerEvidenceEligible: true,
     content: "Metsaraie mõjutab metsade seisundit ja elupaiku. Raieliik ja selle ulatus määravad, kui suur on mõju loodusele ning kui kaua ökosüsteem taastub. Lisaks muudab raie puistu struktuuri, mullaomadusi ja liigikoosseisu, mistõttu tuleb mõju hinnata iga kaitseala ja elupaiga tüübi kaupa eraldi.",
     ...overrides,
   };
@@ -51,6 +56,13 @@ test("quantity and year questions stay on the strict evidence path", () => {
   assert.equal(asksForPreciseQuantity("metsaraie mõju loodusele"), false);
   assert.equal(asksForImpact("metsaraie mõju loodusele"), true);
   assert.equal(asksForImpact("mis on metsaraie"), false);
+});
+
+test("duration questions cannot enter broad synthesis on topic words alone", () => {
+  const query = "Kui kaua taastub mets pärast lageraiet?";
+  const papers = [source(1), source(2), source(3)];
+  assert.equal(asksForPreciseQuantity(query), true);
+  assert.equal(multiSourceSynthesisDocuments(query, papers), null);
 });
 
 test("synthesis needs three content-bearing official documents", () => {
@@ -93,4 +105,63 @@ test("synthesis asks the model for a multi-source overview", () => {
   const payload = JSON.parse(request.body.input[1].content[0].text);
   assert.match(payload.intent_directive, /terviklik ülevaade/);
   assert.match(payload.intent_directive, /nimetab küsimuse subjekti/);
+});
+
+test("a planned multi-source draft reaches the synthesis prompt", () => {
+  const query = "metsaraie mõju loodusele";
+  const sources = multiSourceSynthesisDocuments(query, [source(1), source(2), source(3)]);
+  assert.ok(sources);
+  const draft = composeSearchResponse(query, sources, {
+    answerable: true,
+    evidenceKind: "broad-grounded-answer",
+    quality: {
+      strong: false,
+      broad: true,
+      synthesis: true,
+      answerIntent: "multi-source-synthesis",
+      supportingDocumentIds: sources.map((document) => document.id),
+    },
+  });
+  const request = buildLlmRequest({
+    selectedModel: "test/model",
+    query: draft.query,
+    evidence: draft.sources,
+    synthesisIntent: draft.evidence.answerIntent,
+  });
+  const payload = JSON.parse(request.body.input[1].content[0].text);
+  assert.equal(draft.evidence.answerIntent, "multi-source-synthesis");
+  assert.match(payload.intent_directive, /terviklik ülevaade/u);
+  assert.doesNotMatch(payload.intent_directive, /samast allikast/u);
+});
+
+test("a complete multi-source pack can reach the model without a deterministic lead", () => {
+  const query = "metsaraie mõju loodusele";
+  const sources = multiSourceSynthesisDocuments(query, [source(1), source(2), source(3)]);
+  assert.ok(sources);
+  const draft = composeSearchResponse(query, sources, {
+    answerable: true,
+    evidenceKind: "broad-grounded-answer",
+    quality: { synthesis: true, answerIntent: "multi-source-synthesis" },
+  });
+  assert.deepEqual(draft.answer.introCitations, []);
+  const evidencePack = buildEvidencePack({ sources: draft.sources, query });
+  assert.equal(evidencePack.complete, true);
+  const finalized = finalizeVisibleAnswerWitnesses(draft, query, evidencePack);
+  assert.equal(finalized.answer.eyebrow, "Vastust ei leitud");
+  assert.equal(shouldGenerateGroundedAnswer(finalized), true);
+
+  const incompletePack = buildEvidencePack({
+    sources: draft.sources,
+    query,
+    plan: { missingEvidenceRequirements: ["method"] },
+  });
+  assert.equal(incompletePack.complete, false);
+  assert.equal(shouldGenerateGroundedAnswer(finalizeVisibleAnswerWitnesses(draft, query, incompletePack)), false);
+
+  const requiredMethodDraft = composeSearchResponse(query, sources, {
+    answerable: true,
+    evidenceKind: "broad-grounded-answer",
+    quality: { answerIntent: "forest-area-method" },
+  });
+  assert.equal(shouldGenerateGroundedAnswer(finalizeVisibleAnswerWitnesses(requiredMethodDraft, query, evidencePack)), false);
 });

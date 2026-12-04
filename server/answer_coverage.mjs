@@ -1,6 +1,8 @@
-import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion } from "./query_intent.mjs";
+import { definesLawTerm } from "./law-texts.mjs";
+import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewedAnswerForm } from "./question_wording.mjs";
 import { GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants } from "./search_query_terms.mjs";
+import { noticeFilingCandidate } from "./notice_query.mjs";
 const ADMIN_CONTEXT_ROOTS = new Set([
   "tallinn", "tartu", "parnu", "parnumaa", "narva", "viljandi", "rakvere", "voru",
   "kuressaare", "haapsalu", "johvi", "harjumaa", "saaremaa", "kohtla", "ida", "virumaa",
@@ -18,6 +20,9 @@ const NOTICE_ANSWER_FRAME_TERMS = new Set([
   "tegem",
   "metsateatis", "summa", "tingimus",
 ]);
+// These words describe who is asking for filing instructions, not a further
+// legal condition on the procedure.
+const NOTICE_PROCEDURE_ASKER_TERMS = new Set(["ma", "mina", "olen", "metsaomanik", "teen"]);
 // A firewood subtype is covered by a cited rule about wood only when the answer names wood.
 const NOTICE_ANSWER_EQUIVALENTS = new Map([["kuttepuu", ["puit"]]]);
 const YEAR_COMPLEMENT_PATTERN = /^aasta(?:l|st|ks|ni|sse|le|ga|ta|te|tel)?$/u;
@@ -75,6 +80,7 @@ const REVIEW_DURATION_FRAME_TERMS = new Set([
   "menetlusel", "menetlusele", "menetlusest", "menetlemine", "menetlemise", "menetlemist",
   "menetletakse", "menetleda", "menetlema", "labivaatamine", "labivaatamise",
   "labivaatamist", "labivaatamisel", "labivaatamiseks",
+  "selle",
 ]);
 
 function isReviewDurationFrameTerm(term) {
@@ -90,18 +96,45 @@ function hasReviewDurationEvidence(text) {
   });
 }
 
+export function asksNoticeFilingProcedure(query) {
+  const intent = analyzeQueryIntent(query);
+  if (intent.topic !== "forest_notice" || intent.intent !== "procedure"
+    || !intent.terms.includes("esitamine")) return false;
+  if (!isNoticeReviewDurationQuestion(query)) return true;
+  const text = normalize(query);
+  // An already filed notice can be mentioned in a timing-only question.
+  // Require an active filing action and a request for instructions before
+  // treating it as a second question.
+  return /\besita(?:da|ma|n|d|b|me|te|vad|ge|mine|mise|mist|misel|miseks)\b/u.test(text)
+    && /\b(?:kuidas|kuhu|sammud?|juhis|juhend)\b/u.test(text);
+}
+
+function hasNoticeFilingInstructions(text) {
+  const words = normalize(text);
+  return /\bmetsaregistr[a-z]*\b/u.test(words)
+    && /\bmetsateatis[a-z]*\b/u.test(words)
+    && /\b(?:ava|avage|avada|logi|sisene|vali|valige|valida|taida|taitke)\b/u.test(words);
+}
+
+function isNoticeProcedureAskerTerm(term, intent) {
+  return intent.topic === "forest_notice" && intent.intent === "procedure"
+    && intent.terms.includes("esitamine") && NOTICE_PROCEDURE_ASKER_TERMS.has(term);
+}
+
 export function answersNoticeQualifiers(query, text) {
   const intent = analyzeQueryIntent(query);
   if (intent.topic !== "forest_notice") return true;
   const reviewDuration = isNoticeReviewDurationQuestion(query);
   if (reviewDuration && isNoticeFeeQuestion(query) && !/\b(?:riigiloiv|tasu|euro)[a-z]*\b/u.test(normalize(text))) return false;
   if (reviewDuration && !hasReviewDurationEvidence(text)) return false;
+  if (reviewDuration && asksNoticeFilingProcedure(query) && !hasNoticeFilingInstructions(text)) return false;
   const hasYear = /\b\d{4}\b/u.test(normalize(query));
   const required = intent.terms.map(normalize).filter((term) => !GENERIC_QUERY_CONTEXT_TERMS.has(term)
     && !NOTICE_TOPIC_CONTEXT_TERMS.has(term)
     && !QUESTION_FRAME_TERMS.has(term)
     && !ASKER_FRAME_TERMS.has(term)
     && !ANSWER_STOP_WORDS.has(term)
+    && !isNoticeProcedureAskerTerm(term, intent)
     && !isNoticeAnswerFrameTerm(term)
     && !(reviewDuration && isReviewDurationFrameTerm(term))
     && !(hasYear && YEAR_COMPLEMENT_PATTERN.test(term))
@@ -127,6 +160,7 @@ export function isForestNoticeFilingPassage(text) {
 export function noticeAnswerWithoutNoticeIntent(query, text) {
   const asked = normalize(query);
   if (/\b(?:metsateatis|raieteatis)\w*/u.test(asked)) return false;
+  if (noticeFilingCandidate(query)) return false;
   if (/\b(?:luba|lubaa|lubaks)\b/u.test(asked)) return false;
   if (analyzeQueryIntent(query).topic === "forest_notice") return false;
   return isForestNoticeFilingPassage(text);
@@ -225,6 +259,7 @@ export function extractAnswersQuery(query, extract) {
       && !(intent.topic === "forest_notice" && NOTICE_TOPIC_CONTEXT_TERMS.has(term))
       && !(reviewDuration && (term === "metsateatis" || isReviewDurationFrameTerm(term)))
       && !(reviewDuration && isNoticeAnswerFrameTerm(term))
+      && !isNoticeProcedureAskerTerm(term, intent)
       && !(intent.topic === "forest_notice" && isNoticeFeeQuestion(query) && term === "esitamine"));
   const required = terms.filter((term) => !QUESTION_FRAME_TERMS.has(term) && !ASKER_FRAME_TERMS.has(term));
   if (terms.length && !required.length && !reviewDuration) return false;
@@ -240,7 +275,7 @@ export function rawLawLeadAnswersQuery(query, text) {
   return extractAnswersQuery(query, text);
 }
 
-const AMOUNT_QUESTION = /^palju\b|\b(?:kui\s+(?:suur|lai|korge|pikk|palju|vana|kaua)\w*|mitu|mitme)\b/u;
+const AMOUNT_QUESTION = /^palju\b|\b(?:kui\s+(?:suur|lai|korge|pikk|palju|vana)\w*|mitu|mitme)\b/u;
 const STATED_AMOUNT = /\d|\b(?:uks|uhe|kaks|kahe|kolm|kolme|neli|nelja|viis|viie|kuus|kuue|seitse|seitsme|kaheksa|uheksa|kumme|kumne|sada|saja|tuhat|tuhande|pool|poole)\b/u;
 
 // "Kui palju, mitu" is answered by an amount; a source sentence without one
@@ -286,9 +321,11 @@ function askedDefinitionTerm(query) {
     ? normalizedQuery.match(/^mis on (.+)$/u)?.[1]
     : "";
   const subject = meaningFrame || definitionFrame;
-  if (!subject) return "";
-  return intent.terms.map(normalize)
-    .filter((term) => textHasQueryRoot(subject, term, true))
+  if (intent.intent === "definition" && intent.topic === "clearcut" && supportsIntentConcept(intent)) return "lageraie";
+  if (!subject && intent.intent !== "definition") return "";
+  const terms = intent.terms.map(normalize);
+  if (!subject) return terms.length === 1 ? terms[0] : "";
+  return terms.filter((term) => textHasQueryRoot(subject, term, true))
     .sort((left, right) => right.length - left.length)[0] || "";
 }
 
@@ -305,6 +342,9 @@ export function answersAskedConcept(query, text) {
     || !answersAskedHectares(query, text)
     || !namesAskedAreaKind(query, text)
     || !namesDefinitionTerm(query, text)) return false;
+  const intent = analyzeQueryIntent(query);
+  if (intent.intent === "definition" && intent.topic === "clearcut"
+    && supportsIntentConcept(intent) && !definesLawTerm(query, text)) return false;
   const normalizedQuery = normalize(query);
   const normalizedText = normalize(text);
   if (/^hiljutised uudised\b|\bvaata koiki\b/u.test(normalizedText) || /\b[a-z]{2,}__[a-z_]+/u.test(String(text))) return false;

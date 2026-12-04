@@ -1,3 +1,4 @@
+import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 
 const MAX_TERMS = 16;
@@ -25,7 +26,9 @@ const QUESTION_WORDS = new Set([
   "milliseks", "mille", "millest", "millega", "kuidas", "kuhu", "kus", "kes", "kas",
   "kui", "palju", "suur", "suure", "on", "oli", "oleks", "olema", "ja", "ning", "või",
   "see", "seda", "loetakse", "arvatakse", "peetakse", "tähendab", "tähendus", "mõiste",
-  "mõistet", "mõisteks", "definitsioon", "määratlus", "palun", "selgita", "kirjelda",
+  "mõistet", "mõisteks", "definitsioon", "määratlus", "palun", "selgita", "selgitage",
+  "seleta", "seletage", "kirjelda", "defineeri", "defineerige", "mulle", "meile",
+  "räägi", "rääkige", "raagi", "raagige", "ütle", "öelge", "utle", "oelge",
   "eesti", "eestis", "jaoks", "kohta", "puhul", "vaja", "nii", "praegu", "hetkel", "täna", "homme",
 ]);
 
@@ -72,8 +75,31 @@ function normalizeQuery(query) {
     .trim();
 }
 
+// These phrases describe how to present an answer, not what it must cover.
+// Both intent and retrieval pass in their own lowercase, space-normalized text.
+const ANSWER_STYLE_HINT = /(?<!\S)(?:(?:lihtsas|arusaadavas|tavalises)(?: eesti)? keeles|tavakeeles|(?:lihtsate|oma) s[õo]nadega|[üu]hes lauses|l[üu]hidalt|lihtsalt|arusaadavalt|kokkuv[õo]tlikult)(?: |$)/gu;
+
+export function stripAnswerStyleHints(normalizedQuery) {
+  return normalizedQuery.replace(ANSWER_STYLE_HINT, "").trim();
+}
+
 function canonicalTerm(word) {
   return TERM_FORMS.get(word) || word;
+}
+
+// The question can name a broad category before the verb. The translative
+// after it is the requested label. A tail with qualifiers or more subjects
+// is still a definition question, but cannot use the single-concept shortcut.
+const NAMED_DEFINITION_FRAME = /^(?:palun )?(?:mida|mis|millist|milliseid|milline|millised)(?: (?:tegevust|n[äa]htust|raiet|raieviisi|meetodit|v[õo]tet|viisi|m[õo]istet|ala|maad|maat[üu]kki|metsa))? nimetatakse (\p{L}{3,}ks)(?: |$)/u;
+
+function singleNamedDefinitionSubject(normalizedQuery, frame) {
+  if (!frame || frame[0].length !== normalizedQuery.length || PERMISSION_WORDS.has(frame[1])) return null;
+  const form = frame[1];
+  return TERM_FORMS.get(form) || form.slice(0, -2);
+}
+
+export function namedDefinitionSubject(normalizedQuery) {
+  return singleNamedDefinitionSubject(normalizedQuery, NAMED_DEFINITION_FRAME.exec(normalizedQuery));
 }
 
 function topicFor(words) {
@@ -84,7 +110,7 @@ function topicFor(words) {
 }
 
 function hasDefinitionFrame(query, words) {
-  return /\b(?:mis\s+on|mis\s+t[aä]hendab|mida\s+t[aä]hendab|mille\s+t[aä]hendus|mis\s+on\s+seaduse\s+m[oõ]istes)\b/u.test(query)
+  return /\b(?:mis\s+(?:see\s+)?on|(?:mis|mida)\s+(?:see\s+)?t[aä]hendab|mille\s+t[aä]hendus)\b/u.test(query)
     || words.some((word) => DEFINITION_WORDS.has(word));
 }
 
@@ -151,6 +177,22 @@ function termsFor(words) {
   return terms;
 }
 
+function definitionClauseSubject(clause) {
+  const text = stripAnswerStyleHints(normalizeQuery(clause));
+  const namedSubject = namedDefinitionSubject(text);
+  if (namedSubject) return namedSubject;
+  const words = text.split(" ");
+  return hasDefinitionFrame(text, words) ? termsFor(words)[0] : null;
+}
+
+function hasDistinctDefinitionClauses(query) {
+  const clauses = splitIndependentQuestions(query);
+  if (!clauses) return false;
+  const first = definitionClauseSubject(clauses[0]);
+  const second = definitionClauseSubject(clauses[1]);
+  return Boolean(first && second && first !== second);
+}
+
 const SUPPORTED_SUBJECT_TERMS = {
   clearcut: new Set(["lageraie", "raie", "mets"]),
   forest: new Set(["mets", "metsamaa"]),
@@ -162,25 +204,45 @@ const CONCEPT_CONTEXT_TERMS = new Set([
 ]);
 
 export function supportsIntentConcept(analysis) {
+  if (analysis?.hasDistinctDefinitionClauses) return false;
   const subjects = SUPPORTED_SUBJECT_TERMS[analysis?.topic];
   if (!subjects) return true;
   const terms = Array.isArray(analysis.terms) ? analysis.terms : [];
-  return terms.some((term) => subjects.has(term))
-    && terms.every((term) => subjects.has(term) || CONCEPT_CONTEXT_TERMS.has(term));
+  if (!terms.some((term) => subjects.has(term))
+    || !terms.every((term) => subjects.has(term) || CONCEPT_CONTEXT_TERMS.has(term))) return false;
+  if (analysis.topic !== "clearcut" || !analysis.normalizedQuery
+    || !terms.some((term) => term === "mets" || term === "raie")) return true;
+
+  // "metsas" can describe where a clearcut happens, but "lageraie ja mets"
+  // names two concepts. Do not select the single-definition route for both.
+  const words = stripAnswerStyleHints(analysis.normalizedQuery).split(" ");
+  return !words.some((word, index) => {
+    if (word !== "ja" && word !== "ning" && word !== "või") return false;
+    const left = canonicalTerm(words[index - 1]);
+    const right = canonicalTerm(words[index + 1]);
+    return left !== right && subjects.has(left) && subjects.has(right);
+  });
 }
 
 export function analyzeQueryIntent(query) {
   const normalizedQuery = normalizeQuery(query);
-  const words = normalizedQuery.match(/[\p{L}\p{N}']+/gu) || [];
-  const topic = topicFor(words.map(canonicalTerm));
+  const routingQuery = stripAnswerStyleHints(normalizedQuery);
+  const words = routingQuery.match(/[\p{L}\p{N}']+/gu) || [];
+  const namedDefinition = NAMED_DEFINITION_FRAME.exec(routingQuery);
+  const namedSubject = singleNamedDefinitionSubject(routingQuery, namedDefinition);
+  const terms = namedSubject ? [namedSubject] : termsFor(words);
+  const topic = topicFor(namedSubject ? terms : words.map(canonicalTerm));
   const hasNoticeRequirement = topic === "forest_notice" && hasNoticeRequirementFrame(normalizedQuery);
   const hasProcedure = topic === "forest_notice" && hasProcedureFrame(words);
-  const hasQuantity = hasQuantitativeFrame(normalizedQuery, words);
-  const hasCriteria = hasCriteriaFrame(normalizedQuery, words);
-  const hasPermission = hasPermissionFrame(normalizedQuery, words);
+  const hasQuantity = hasQuantitativeFrame(routingQuery, words);
+  const hasCriteria = hasCriteriaFrame(routingQuery, words);
+  const hasPermission = hasPermissionFrame(routingQuery, words);
   const hasAuthority = hasLegalAuthorityFrame(normalizedQuery);
-  const authoritySubjectTerms = hasAuthority ? legalAuthoritySubjectTerms(normalizedQuery) : [];
-  const hasDefinition = hasDefinitionFrame(normalizedQuery, words);
+  const authoritySubjectTerms = hasAuthority ? legalAuthoritySubjectTerms(routingQuery) : [];
+  const hasDefinition = Boolean(namedDefinition) || hasDefinitionFrame(routingQuery, words)
+    || ((topic === "clearcut" || topic === "forest")
+      && /^(?:palun )?(?:selgita(?:ge)?|seleta(?:ge)?|defineeri(?:ge)?) /u.test(routingQuery)
+      && supportsIntentConcept({ topic, terms }));
 
   let intent = "general";
   if (hasNoticeRequirement) intent = "conditions";
@@ -195,7 +257,8 @@ export function analyzeQueryIntent(query) {
     intent,
     topic,
     normalizedQuery,
-    terms: termsFor(words),
+    terms,
     authoritySubjectTerms,
+    hasDistinctDefinitionClauses: intent === "definition" && terms.length > 1 && hasDistinctDefinitionClauses(query),
   };
 }
