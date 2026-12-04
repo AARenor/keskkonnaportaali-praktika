@@ -19,14 +19,54 @@ import {
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
 import {
+  assessEvidence,
   currentLawComparisonDescriptions,
   hasCompleteSentenceEnding,
   passageDisclaimsEvidence,
   splitTextPassages,
 } from "./search_evidence.mjs";
 
+// These are question wording equivalents, not replacement source text. They
+// apply to any subject and only when the selected passage states the relation.
+function extractComparisonQuery(query, passage) {
+  let comparable = String(query || "");
+  const text = normalize(passage);
+  // An information source is not evidence of the subject's origin.
+  if (/\ballika\w*/u.test(text)
+    && !/\b(?:lisa)?(?:info|teab|teave|andme|veebi|leht|portaal|juhend|artikkel|aruanne|register)\w*/u.test(text)) {
+    comparable = comparable.replace(/\b(?:päritolu|paritolu)\b/giu, "allikas");
+  }
+  if (/\bteavita\w*/u.test(text)) {
+    comparable = comparable.replace(/\bteata(?:da|mine|mist)\b/giu, "teavitada");
+  }
+  // Only an actual construction of the named object can imply "new".
+  // Rebuilding or describing an existing object cannot supply that qualifier.
+  const newObject = /\buue\s+([\p{L}]+)/u.exec(normalize(comparable))?.[1];
+  if (newObject
+    && queryTerms(comparable).includes("ehitamine")
+    && textHasQueryRoot(passage, newObject)
+    && /\b(?:raja|ehita|ehitus|pustita)\w*/u.test(text)
+    && !/\b(?:olemasolev|vana|varem|renoveer|rekonstrueer)\w*/u.test(text)) {
+    comparable = comparable.replace(/\buue\s+/giu, "");
+  }
+  return comparable;
+}
+
+export function reviewedExtractAddressesQuery(query, passage, source) {
+  if (!passage || !source || passageDisclaimsEvidence(passage)) return false;
+  const candidate = {
+    ...source,
+    summary: passage,
+    content: passage,
+    excerpt: "",
+    answer: "",
+  };
+  // Test the selected passage itself, not other words in the reviewed page.
+  return assessEvidence(extractComparisonQuery(query, passage), [candidate]).strong === true;
+}
+
 function passageQueryCoverage(query, passage) {
-  const roots = queryTerms(query);
+  const roots = queryTerms(extractComparisonQuery(query, passage));
   if (!roots.length) return 0;
   return roots.filter((root) => textHasQueryRoot(passage, root)).length / roots.length;
 }
@@ -77,7 +117,7 @@ function passageDirectness(query, passage) {
     // An imperative sentence is only an answer when it is about the question's
     // own action. Otherwise a disposal sentence on a sorting page could answer
     // "how do I sort bio-waste" merely because it contains "viia".
-    const terms = queryTerms(query);
+    const terms = queryTerms(extractComparisonQuery(query, passage));
     const actions = terms.filter((term) => term.length >= 5 && /(?:da|ma|mine|takse|tud|nud)$/u.test(term) && !term.endsWith("maa"));
     const advice = adviceText && (actions.length === 0 || actions.some((term) => textHasActionRoot(passage, term)));
     const meta = /\b(?:kasitleb|sisaldab|annab\s+ulevaate|on\s+puhendatud|tutvustab|leiad|naed)\b/u.test(text);

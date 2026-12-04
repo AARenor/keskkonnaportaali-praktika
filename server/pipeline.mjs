@@ -117,6 +117,7 @@ import {
   modelStartingDraft,
   rebindAnswerCitationsToVisibleWitnesses,
   repeatsOffTargetLead,
+  reviewedExtractAddressesQuery,
   sourceCitation,
   withNoticeScopeCaveat,
   withoutOffTargetFallback,
@@ -1155,8 +1156,10 @@ export async function createPortalDraft(query, {
   const directExtract = !forestBalance && direct
     ? directEvidenceExtract(retrievalQuery, direct, plannedEvidence)
     : "";
-  const directMissesQuery = Boolean(directExtract) && !extractAnswersQuery(retrievalQuery, directExtract);
-  // A passage that fails the original question cannot become a raw answer,
+  const directMissesQuery = Boolean(directExtract)
+    && !extractAnswersQuery(retrievalQuery, directExtract)
+    && !reviewedExtractAddressesQuery(retrievalQuery, directExtract, direct);
+  // A passage that fails both question checks cannot become a raw answer,
   // even when its catalogue entry is reviewed. The model may still use it.
   const sourceClaimPairs = !forestBalance
     ? composeSourceClaimPairs(query, plannedEvidence, draft.sources)

@@ -241,7 +241,7 @@ test("an unsupported lead and unsupported part cannot produce an answer", () => 
   assert.deepEqual(verdict.acceptedClaims, []);
 });
 
-test("an incidental registry summary is not a remedy for a two-part owner question", async () => {
+test("a registry link is a cited partial, not an invented parcel lookup or missing-data remedy", async () => {
   const sources = ["official-geoserver", "metsainfo-hetkeseis", "metsaregister"].map((id) => (
     officialServiceCatalogueDocuments().find((source) => source.id === id)
   ));
@@ -253,8 +253,17 @@ test("an incidental registry summary is not a remedy for a two-part owner questi
     recordSearch: async () => ({ status: "disabled" }),
     generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }),
   });
-  assert.equal(response.answer.eyebrow, "Vastust ei leitud");
-  assert.deepEqual(response.answer.introCitations, []);
+  assert.equal(response.answer.eyebrow, "Osaline vastus");
+  assert.equal(response.answer.intro, registryNavigation);
+  assert.deepEqual(response.answer.introCitations, [1]);
+  assert.deepEqual(response.answer.parts, []);
+  assert.equal(response.answer.note, "");
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "metsaregister");
+  assert.equal(response.sources[0].url, registry.url);
+  assert.equal(response.sources[0].evidenceExcerpt, registryNavigation);
+  assert.match(response.clarification, /kuidas registris konkreetset maaüksust otsida/u);
+  assert.match(response.clarification, /kellelt puuduva inventuuri tegemist tellida/u);
 });
 
 test("a route-only item cannot become model evidence", async () => {

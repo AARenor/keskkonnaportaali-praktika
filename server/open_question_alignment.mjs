@@ -1,16 +1,21 @@
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
-import { analyzeQueryIntent, supportsIntentConcept } from "./query_intent.mjs";
+import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { FOREST_VOCABULARY_PATTERN, normalize, STOP_WORDS } from "./search_query_terms.mjs";
 import { SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 
 const QUESTION_START = /^(?:kas|kuidas|kui|kust|kus|miks|mis|mida|mille|millal|millise\w*|mitu)\b/u;
-const CLASSIFICATION = /^(?:loeb|loeta|loetakse|loetud|peetakse|peeta|arvatakse|arvestatakse|tunnistatakse)$/u;
 const CLASSIFICATION_NOUN = /^(?:lugemisel|lugemiseks)$/u;
 const COUNTED = /\b(?:voetakse(?: [a-z]+){0,4} arvesse|arvesse voetakse)\b/u;
 const CLAUSE_END = /^(?:kui|voi|ja|ning|et)$/u;
 const CONDITION = /\b(?:kui|juhul|tingimus\w*|vahemalt|arvesse)\b/u;
+const DEFINITION_LINK = /^(?:loeb|loetakse|nimetatakse|peetakse|arvatakse|arvestatakse|tunnistatakse)$/u;
+const NEGATIVE_LINK = /^(?:loeta|nimetata|peeta|arvata|arvestata|tunnistata)$/u;
+const DEFINITION_QUESTION = /^(?:mis|mida|millised)$/u;
+const ELABORATION_WORD = /^(?:tapselt|tapsemalt|tapsemini|konkreetsemalt|lahemalt|oigupoolest|siis|palun)$/u;
+const CRITERION_FRAME_WORD = /^(?:tingimus\w*|kriteerium\w*|tunnus\w*|jargi)$/u;
+const DEFINITION_BOUNDARY = /^(?:ei|pole|mitte|kui|juhul|et|kas|mis|mida|mille\w*)$/u;
 const DIMENSION = /^kui (lai|pikk|korg|sugav|vana|kaua|suur|palju)/u;
 const DETAIL_NUMBER = /\b\d+ +\p{L}/u;
 const PROCESS_ENDING = /(?:misele|miseks|misel|misest|mise|mist|mine|nuks|nud|takse|ma|da)$/u;
@@ -42,13 +47,62 @@ function classificationResult(words, verb, direction) {
   return null;
 }
 
-function resultToken(words) {
+function isClassification(word) {
+  return DEFINITION_LINK.test(word) || NEGATIVE_LINK.test(word) || word === "loetud";
+}
+
+function isNegativeClassification(words, index) {
+  const previous = words[index - 1];
+  return NEGATIVE_LINK.test(words[index]) || previous === "ei" || previous === "pole" || previous === "mitte"
+    || (previous === "ole" && words[index - 2] === "ei");
+}
+
+function queryClassification(words) {
   for (let index = 0; index < words.length; index += 1) {
-    if (!CLASSIFICATION.test(words[index])) continue;
+    if (!isClassification(words[index])) continue;
     const result = classificationResult(words, index, 1) || classificationResult(words, index, -1);
-    if (result) return result;
+    if (!result) continue;
+    // Either word order is fine. Any remaining subject, amount or
+    // condition makes this more than an unqualified definition.
+    const definition = DEFINITION_QUESTION.test(words[0]) && DEFINITION_LINK.test(words[index])
+      && words.every((word, position) => position === 0 || position === index || word === result);
+    return { result, definition, negative: isNegativeClassification(words, index) };
   }
   return null;
+}
+
+function hasClassificationQuantity(passage, countForms) {
+  // A law subsection number is not an amount.
+  const detail = normalize(passage.replace(/^\s*\(\d+\)\s*/u, ""));
+  if (!countForms.length) return DETAIL_NUMBER.test(detail);
+  for (const [, unit] of detail.matchAll(/\b\d+ ([a-z]+)/gu)) {
+    if (forms(unit).some((term) => countForms.includes(term))) return true;
+  }
+  return false;
+}
+
+function statesClassificationDefinition(tokens, resultForms) {
+  const start = /^\d+$/u.test(tokens[0]) ? 1 : 0;
+  // An embedded question or negation is not an affirmative definition.
+  let end = start;
+  while (end < tokens.length && !DEFINITION_BOUNDARY.test(tokens[end])) end += 1;
+  const isLabel = (index) => index >= start && index < end
+    && forms(tokens[index]).some((form) => resultForms.includes(form));
+  const namesMembers = (from, to) => {
+    for (let index = from; index < to; index += 1) {
+      const word = tokens[index];
+      if (word.length >= 4 && !STOP_WORDS.has(word) && !BROAD_WORDS.has(word)
+        && word !== "vaid" && word !== "ainult" && !/^\d/u.test(word) && !isLabel(index)) return true;
+    }
+    return false;
+  };
+  for (let index = start; index < end; index += 1) {
+    if (!DEFINITION_LINK.test(tokens[index])) continue;
+    if (isLabel(index - 1) && namesMembers(index + 1, end)) return true;
+    if (isLabel(index + 1) && (namesMembers(index + 2, end)
+      || (index + 2 === end && namesMembers(start, index)))) return true;
+  }
+  return false;
 }
 
 export function prepareOpenQuestionAlignment(query) {
@@ -60,8 +114,9 @@ export function prepareOpenQuestionAlignment(query) {
   // In an ordinary question after a short account of what happened, the facts
   // in that account may describe a different practice from the thing asked.
   const question = normalize(clauses.slice(firstQuestion).join(" "));
-  const words = question.split(" ");
-  const result = resultToken(words);
+  const words = stripAnswerStyleHints(question).split(" ").filter((word) => !ELABORATION_WORD.test(word));
+  const classification = queryClassification(words);
+  const result = classification?.result;
   if (firstQuestion === 0 && !result) return null;
   // Reviewed concept cards and named comparisons can need several passages.
   // Do not discard those witnesses by making any one of them answer the whole question.
@@ -70,6 +125,10 @@ export function prepareOpenQuestionAlignment(query) {
     && (intent.topic === "clearcut" || intent.topic === "forest")
     && supportsIntentConcept(intent)) || comparisonSubjects(raw).length) return null;
   const resultForms = result ? forms(result) : [];
+  const qualifiers = classification && !classification.definition && DEFINITION_QUESTION.test(words[0])
+    ? words.slice(1).filter((word) => word !== result && !isClassification(word) && !STOP_WORDS.has(word)
+      && !CLAUSE_END.test(word) && !CRITERION_FRAME_WORD.test(word)).map(forms)
+    : [];
   const dimension = DIMENSION.exec(question)?.[1];
   const seen = new Set();
   const terms = [];
@@ -82,7 +141,10 @@ export function prepareOpenQuestionAlignment(query) {
     terms.push(variants);
     if (terms.length === 16) break;
   }
-  const quantity = Boolean(dimension || question.startsWith("mitu "));
+  const countedAt = words[0] === "mitu" ? 1 : words[0] === "kui" && words[1] === "mitu" ? 2 : 0;
+  const quantity = Boolean(dimension || countedAt);
+  const counted = countedAt && words[countedAt];
+  const countForms = result && counted && !isClassification(counted) ? forms(counted) : [];
   const minimum = quantity ? 1 : 2;
   if (!result && terms.length < minimum) return null;
 
@@ -91,13 +153,19 @@ export function prepareOpenQuestionAlignment(query) {
     if (text.length < 24 || passage.endsWith("?")) return 0;
     const tokens = text.split(" ");
     if (result) {
-      if (!CONDITION.test(text)) return 0;
+      if (classification.definition) return statesClassificationDefinition(tokens, resultForms) ? 4 : 0;
+      if (!CONDITION.test(text) || (quantity && !hasClassificationQuantity(passage, countForms))) return 0;
+      if (qualifiers.length) {
+        const body = new Set(tokens.flatMap(forms));
+        if (!qualifiers.every((variants) => variants.some((word) => body.has(word)))) return 0;
+      }
       let related = 0;
       for (let index = 0; index < tokens.length; index += 1) {
-        const finite = CLASSIFICATION.test(tokens[index]);
+        const finite = isClassification(tokens[index]);
         // A mention of the threshold can be incidental. A nominal use only
         // qualifies when this very passage says what counts toward the result.
-        if (!finite && !(CLASSIFICATION_NOUN.test(tokens[index]) && COUNTED.test(text))) continue;
+        if (finite ? isNegativeClassification(tokens, index) !== classification.negative
+          : classification.negative || !CLASSIFICATION_NOUN.test(tokens[index]) || !COUNTED.test(text)) continue;
         const candidate = classificationResult(tokens, index, 1) || classificationResult(tokens, index, -1);
         if (!candidate || !forms(candidate).some((form) => resultForms.includes(form))) continue;
         if (finite) return 4;

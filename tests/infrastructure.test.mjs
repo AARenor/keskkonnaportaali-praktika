@@ -464,7 +464,7 @@ test("container readiness is withdrawn before the old listener drains", async ()
   assert.match(index, /onDrainStart: \(\) => \{\s*containerReadiness = "draining";/u);
 });
 
-test("API admission precedes JSON parsing and HTTP receive budgets are explicit", async () => {
+test("API admission precedes JSON parsing and HTTP receive budgets are explicit", async (t) => {
   const [index, cadastre] = await Promise.all([
     readFile(new URL("../server/index.mjs", import.meta.url), "utf8"),
     readFile(new URL("../server/cadastre.mjs", import.meta.url), "utf8"),
@@ -473,7 +473,6 @@ test("API admission precedes JSON parsing and HTTP receive budgets are explicit"
   assert.match(index, /scope: "search"/u);
   assert.match(index, /scope: "suggestions"/u);
   assert.match(index, /scope: "terrapoint"/u);
-  assert.match(index, /createServer\(\{ maxHeaderSize: 16 \* 1024 \}, app\)/u);
   assert.match(index, /server\.headersTimeout = 5_000/u);
   assert.match(index, /server\.requestTimeout = 10_000/u);
   assert.match(index, /server\.maxConnections = publicResponseConfiguration\.maximumConnections/u);
@@ -496,6 +495,47 @@ test("API admission precedes JSON parsing and HTTP receive budgets are explicit"
   assert.match(cadastre, /maximumBytes: MAX_RESPONSE_BYTES/u);
   assert.match(cadastre, /maximumRedirects: 0/u);
   assert.doesNotMatch(cadastre, /\bfetch\s*\(/u);
+
+  // Give the child a larger Node default, so dropping the app's own limit
+  // cannot make the loopback check silently pass.
+  const probe = spawnSync(process.execPath, ["--max-http-header-size=32768", "--input-type=module", "--eval", `
+    import { Server } from "node:http";
+    const fetchLoopback = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error("Offline header limit fixture"); };
+    const originalListen = Server.prototype.listen;
+    const { promise: listening, resolve } = Promise.withResolvers();
+    Server.prototype.listen = function (port, _host, callback) {
+      Server.prototype.listen = originalListen;
+      this.once("listening", () => resolve(this));
+      return originalListen.call(this, port, "127.0.0.1", callback);
+    };
+    await import("./server/index.mjs");
+    const server = await listening;
+    try {
+      const statuses = [];
+      for (const size of [15 * 1024, 17 * 1024]) {
+        const reply = await fetchLoopback("http://127.0.0.1:" + server.address().port + "/api/health", {
+          headers: { "x-test-padding": "a".repeat(size) },
+          signal: AbortSignal.timeout(3_000),
+        });
+        statuses.push(reply.status);
+        await reply.body?.cancel();
+      }
+      console.log("HTTP_HEADER_BOUNDARY", server.maxHeaderSize, ...statuses);
+    } finally {
+      await new Promise((close) => server.close(close));
+    }
+  `], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    env: { NODE_ENV: "production", PORT: "0", PUBLIC_ORIGIN: "http://127.0.0.1", PROXY_MODE: "direct", DATABASE_URL: "", LLM_ENABLED: "false" },
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 0, probe.stderr);
+  const result = probe.stdout.split("\n").find((line) => line.startsWith("HTTP_HEADER_BOUNDARY "));
+  assert.equal(result, "HTTP_HEADER_BOUNDARY 16384 200 431");
+  t.diagnostic("16,384 byte limit: 15 KiB field gets 200 and 17 KiB gets 431");
 });
 
 test("public corpus statistics route propagates deadlines and fairly admits requests", async () => {
@@ -4228,6 +4268,21 @@ test("single measurements cannot be rebound to another place, organization, spec
     answer: { title: subjectlessQuery, intro: subjectlessEvidence, introCitations: [1], parts: [], note: "" },
     sources: [{ citation: 1, title: "Ametlik seire", content: subjectlessEvidence }],
   };
+  const groundedDraft = explicitEvidenceDraft(subjectlessDraft);
+  const pack = buildEvidencePack({ sources: groundedDraft.sources, query: subjectlessQuery });
+  const usefulClaim = "Metsa allikas kirjeldab fosforit.";
+  const mixed = { intro: `${usefulClaim} 20% fosforit.`, intro_citations: [1], parts: [] };
+  const recovered = validateGroundedAnswer(mixed, {
+    ...groundedDraft,
+    answer: { ...groundedDraft.answer, intro: "", introCitations: [] },
+  }, subjectlessQuery, pack);
+  assert.equal(recovered.answer?.intro, usefulClaim);
+  assert.deepEqual(recovered.answer?.introCitations, [1]);
+  assert.equal(recovered.acceptedClaims.length, 1);
+  const repeated = validateGroundedAnswer(mixed, groundedDraft, subjectlessQuery, pack);
+  assert.equal(repeated.answer, null);
+  assert.deepEqual(repeated.acceptedClaims, []);
+  assert.equal(repeated.rejectionReason, "local-rejected");
   {
     const rejected = validateGroundedAnswer({
       intro: "Metsa allikas kirjeldab tulemust. 20% fosforit.",
@@ -4347,26 +4402,33 @@ test("a current forest-area draft keeps its verified measurement while Luna adds
     sources: [{ ...measurement, citation: 1 }, { ...method, citation: 2 }],
   };
 
-  const { answer } = validateGroundedAnswer({
+  const methodPart = {
+    text: "SMI on proovitükkidel põhinev üle-eestiline statistiline valikuuring.",
+    citations: [2],
+  };
+  const pack = buildEvidencePack({ sources: draft.sources, query });
+  const { answer, acceptedClaims } = validateGroundedAnswer({
     intro: directIntro,
     intro_citations: [1],
-    parts: [{
-      text: "SMI on proovitükkidel põhinev üle-eestiline statistiline valikuuring.",
-      citations: [2],
-    }],
-  }, draft, query, buildEvidencePack({ sources: draft.sources, query }));
+    parts: [methodPart],
+  }, draft, query, pack);
 
   assert.notEqual(answer.eyebrow, "AI koondvastus");
   assert.match(answer.parts.map((part) => part.text).join(" "), /proovitükk/iu);
   assert.equal(answer.intro, directIntro);
   assert.deepEqual(answer.introCitations, [1]);
+  assert.equal(acceptedClaims.length, 1);
+  assert.deepEqual(acceptedClaims[0].sourceBindings, [pack.bindings[2]]);
   for (const intro of [
     "SMI 2024 järgi oli Eesti metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% Eesti pindalast.",
     "SMI 2025 järgi oli Eesti metsamaa pindala 9 999,9 tuhat hektarit ehk 52,1% Eesti pindalast.",
   ]) {
-    const rejected = validateGroundedAnswer({ intro, intro_citations: [1], parts: [] }, draft, query, buildEvidencePack({ sources: draft.sources, query }));
-    assert.equal(rejected.answer, null);
-    assert.deepEqual(rejected.acceptedClaims, []);
+    for (const parts of [[], [methodPart]]) {
+      const rejected = validateGroundedAnswer({ intro, intro_citations: [1], parts }, draft, query, pack);
+      assert.equal(rejected.answer, null);
+      assert.deepEqual(rejected.acceptedClaims, []);
+      assert.equal(rejected.rejectionReason, "local-rejected");
+    }
   }
   const unsupported = validateGroundedAnswer({
     intro: directIntro, intro_citations: [1],
@@ -5019,6 +5081,72 @@ test("reviewed expansion pages yield visible cited answers", async () => {
     assert.deepEqual(draft.answer.introCitations, [1], query);
     assert.match(draft.sources[0].evidenceExcerpt, expectedExcerpt, query);
   }
+});
+
+test("reviewed passages answer the requested action without reviving stale or unrelated guidance", async (t) => {
+  let now = Date.parse("2026-12-05T00:00:00.000Z");
+  t.mock.method(Date, "now", () => now);
+  const catalogue = officialServiceCatalogueDocuments();
+  const reporting = catalogue.find((source) => source.id === "odor-guidance");
+  const notice = catalogue.find((source) => source.id === "forest-notice-guidance");
+  assert.ok(reporting);
+  assert.ok(notice);
+  assert.equal(sourceEvidenceEligibility(reporting, { now }).eligible, true);
+
+  const draftFor = (query, source) => createPortalDraft(query, {
+    deadlineAt: Date.now(),
+    signal: new AbortController().signal,
+    searchResults: { total: 1, items: [source] },
+  });
+  const reportingDraft = await draftFor("häiriv lõhn kuhu teatada", reporting);
+  assert.match(reportingDraft.answer.intro, /teavita/iu);
+  assert.match(reportingDraft.answer.intro, /1247/u);
+  const visible = publicResponse(reportingDraft, { now, copyNow: now });
+  assert.deepEqual(visible.answer.introCitations, [1]);
+  assert.equal(visible.sources[0].url, reporting.url);
+  assert.match(visible.sources[0].evidenceExcerpt, /1247/u);
+
+  const wrongProcedure = await draftFor(
+    "Pärast lageraiet on lank ise võssa läinud. Kuidas aru saada, kas see loeb metsa uuenemiseks või pean istutama?",
+    notice,
+  );
+  assert.deepEqual(wrongProcedure.answer.introCitations, []);
+  assert.doesNotMatch(wrongProcedure.answer.intro, /metsateatise.*registreerimisest/iu);
+
+  const existingObjectGuidance = explicitEvidenceSource({
+    id: "construction-scope-example",
+    title: "Puurkaevu ehituse juhend",
+    url: "https://keskkonnaamet.ee/puurkaevu-juhend",
+    summary: "Juhend kirjeldab uue puurkaevu rajamiseks ja olemasoleva puurkaevu ehitamiseks vajalikke ehituslubasid.",
+    content: "Olemasoleva puurkaevu ümberehitamiseks tuleb kohalikult omavalitsuselt taotleda ehitusluba.",
+    tags: ["puurkaev", "ehitusluba"],
+    topics: ["puurkaev", "ehitusluba"],
+    sourceTier: "official",
+    retrieval: "reviewed-official-source",
+  });
+  const wrongObject = await draftFor("Kas uue puurkaevu rajamiseks on vaja ehitusluba?", existingObjectGuidance);
+  assert.deepEqual(wrongObject.answer.introCitations, []);
+  assert.doesNotMatch(wrongObject.answer.intro, /Olemasoleva puurkaevu ümberehitamiseks/u);
+
+  const informationSource = explicitEvidenceSource({
+    id: "information-source-example",
+    title: "Radooni juhend",
+    url: "https://keskkonnaamet.ee/radooni-juhend",
+    summary: "Juhend kirjeldab radooni päritolu Eestis.",
+    content: "Radooni kohta leiab lisateavet: peamine allikas on Keskkonnaameti veebileht.",
+    tags: ["radoon", "päritolu"],
+    topics: ["radoon", "päritolu"],
+    sourceTier: "official",
+    retrieval: "reviewed-official-source",
+  });
+  const wrongOrigin = await draftFor("radooni päritolu Eestis", informationSource);
+  assert.deepEqual(wrongOrigin.answer.introCitations, []);
+  assert.doesNotMatch(wrongOrigin.answer.intro, /peamine allikas on Keskkonnaameti veebileht/u);
+
+  now = Date.parse("2028-01-01T00:00:00.000Z");
+  assert.equal(sourceEvidenceEligibility(reporting, { now }).reason, "stale-or-future-version");
+  const expired = await draftFor("häiriv lõhn kuhu teatada", reporting);
+  assert.deepEqual(expired.answer.introCitations, []);
 });
 
 test("the reviewed soil-monitoring extract answers without turning sampled sites into all Estonian soils", async () => {

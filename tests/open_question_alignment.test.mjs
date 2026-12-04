@@ -104,6 +104,68 @@ test("a renewal criterion beats a cutting rule that mentions renewal as its purp
   assert.equal(evidencePackMatchesSources(evidence, sources, { now: NOW }), true);
 });
 
+test("a direct classification question keeps an affirmative definition without a condition", () => {
+  const query = "Mets on raiutud. Mida loetakse raidmeteks?";
+  const evidence = pack(query, [renewal, slash]);
+  assert.deepEqual(evidence.entries.map(({ citation }) => citation), [slash.citation]);
+  assert.equal(evidence.entries[0].content, SLASH_DEFINITION);
+});
+
+test("ordinary elaboration still asks for the same definition in either word order", () => {
+  for (const question of [
+    "Mida täpsemalt loetakse raidmeteks?",
+    "Mida täpsemalt raidmeteks loetakse?",
+    "Mida raidmeteks siis täpsemini loetakse?",
+    "Mida raidmeteks lihtsate sõnadega nimetatakse?",
+  ]) {
+    const evidence = pack(`Mets on raiutud. ${question}`, [renewal, slash]);
+    assert.deepEqual(evidence.entries.map(({ content }) => content), [SLASH_DEFINITION], question);
+  }
+});
+
+test("a plain definition or an unrelated condition cannot substitute for a count or a different condition", () => {
+  const unrelatedCondition = {
+    ...slash,
+    citation: 6,
+    content: "(2) Oksad loetakse raidmeteks, kui need on jäänud langile vähemalt 2 aastaks.",
+  };
+  for (const question of [
+    "Mitu oksa loetakse raidmeteks?",
+    "Kui mitu oksa loetakse raidmeteks?",
+    "Mida täpsemalt loetakse raidmeteks talvel?",
+    "Mida täpsemalt loetakse raidmeteks, kui ala on üleujutatud?",
+  ]) {
+    const evidence = pack(`Mets on raiutud. ${question}`, [slash, unrelatedCondition]);
+    assert.equal(evidence.complete, false, question);
+    assert.deepEqual(evidence.entries, [], question);
+  }
+});
+
+test("a positive conditional classification does not answer an explicit negative question", () => {
+  const affirmativeRule = {
+    ...slash,
+    content: "Oksad loetakse raidmeteks, kui need on pärast raiet langile jäänud.",
+  };
+  const evidence = pack("Mets on raiutud. Mida täpsemalt ei loeta raidmeteks?", [affirmativeRule]);
+  assert.equal(evidence.complete, false);
+});
+
+test("a different definition or a reference to a definition does not answer the term asked", () => {
+  const query = "Mets on raiutud. Mida loetakse raidmeteks?";
+  const reference = {
+    ...slash,
+    title: "Raidmete määratlus",
+    content: "Käesolev juhend viitab eeskirjale, mis ütleb, mida loetakse raidmeteks.",
+  };
+  const negative = {
+    ...roads,
+    content: "Raidmeteks ei loeta kasvama jäetud puid, isegi kui need asuvad raielangil.",
+  };
+  const evidence = pack(query, [reference, damage, negative]);
+  assert.equal(evidence.complete, false);
+  assert.deepEqual(evidence.entries, []);
+});
+
 test("the words in a title and a classification of a different thing do not supply a renewal rule", () => {
   const boilerplate = {
     ...slash,

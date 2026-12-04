@@ -33,6 +33,7 @@ import {
   rebindGroundedCitations,
   rejectionWithText,
   reviewTraceEnabled,
+  spelledCountsAsDigits,
   tokensShareStem,
   validCitations,
 } from "./llm_claim_grounding.mjs";
@@ -438,6 +439,40 @@ function independentQuestionCoverage(text, query) {
     : `Selles vastuses jäid lahtiseks küsimuse osad ${missing.join(", ")}.`;
 }
 
+function recoverIntroSentences(text, citations, draft, query, evidencePack) {
+  // An amount or date needs its intact binding. A different, nonnumeric
+  // statement may survive a bad lead only if it answers on its own.
+  if (!citations.length || asksForPreciseQuantity(query)) return [];
+  const sentences = splitTextPassages(text)
+    .filter((sentence) => sentence !== text && hasCompleteSentenceEnding(sentence)
+      && !glossaryAvoidHits(sentence, evidencePack.entries).length)
+    .slice(0, 5);
+  if (!sentences.length) return [];
+  const drafted = new Set([draft.answer.intro, ...(draft.answer.parts || []).map((part) => part.text)]
+    .flatMap(splitTextPassages).map(normalize));
+  const questionTokens = claimTokens(query);
+  return sentences.flatMap((sentence) => {
+    if (drafted.has(normalize(sentence)) || numberOccurrences(spelledCountsAsDigits(sentence)).length) return [];
+    try {
+      independentQuestionCoverage(sentence, query) ?? assertAnswerAddressesQuery(sentence, query);
+    } catch {
+      return [];
+    }
+    // Topic words alone can make a vague restatement look grounded. Require
+    // an actual detail beyond the question in one intact cited source passage.
+    const details = claimTokens(sentence).filter((token) => !questionTokens.some((root) => tokensShareStem(root, token)));
+    if (!details.length) return [];
+    const witnesses = citations.filter((citation) => {
+      const source = evidencePack.entries.find((entry) => entry.citation === citation);
+      return splitTextPassages(source?.content).some((passage) => {
+        const tokens = claimTokens(passage);
+        return details.every((detail) => tokens.some((token) => tokensShareStem(token, detail)));
+      });
+    });
+    return witnesses.length ? [{ title: "Põhivastus", text: sentence, citations: witnesses }] : [];
+  });
+}
+
 
 function answerPartAddressesQuery(part, query) {
   const roots = queryTerms(query).slice(0, 6);
@@ -635,22 +670,18 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   })) {
     introPreflightError ||= rejectionWithText("LLM introduction bypasses the directly matched current source", proposedIntro);
   }
-  if (protectedIntro && proposedIntro !== String(draft.answer.intro || "").trim()) {
-    // Keep the trusted measurement as the lead. An unsupported model lead is
-    // discarded; independently grounded model parts may still contribute.
-    try {
-      assertClaimGrounding(
-        proposedIntro,
-        introCitations,
-        draft,
-        "proposed introduction",
-        query,
-        validationContext,
-      );
-    } catch (error) {
-      if (error?.code === "LLM_GROUNDING_WORK_LIMIT") throw error;
-      introPreflightError ||= error;
-    }
+  if (protectedIntro && proposedIntroChanged) {
+    // A changed protected lead must ground in its own citations before the
+    // model can contribute. On rejection the caller keeps the verified draft.
+    if (introPreflightError) throw introPreflightError;
+    assertClaimGrounding(
+      proposedIntro,
+      introCitations,
+      draft,
+      "proposed introduction",
+      query,
+      validationContext,
+    );
   }
   const parts = [...(joinedFirstPart ? [joinedFirstPart] : []), ...suppliedParts]
     .slice(0, 5)
@@ -719,16 +750,8 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     }
     return null;
   };
-  // A bad lead does not invalidate another complete, independently supported
-  // sentence. Do not recover fragments cut at a semicolon, or infer missing
-  // citations from another field. The normal grounding and relevance checks
-  // still run on each recovered sentence.
-  const recoveredIntro = (!groundedIntro || introPreflightError) && introCitations.length
-    ? splitTextPassages(proposedIntro)
-      .filter((text) => text !== proposedIntro && hasCompleteSentenceEnding(text)
-        && !glossaryAvoidHits(text, evidencePack?.entries).length)
-      .map((text) => ({ title: "Põhivastus", text, citations: introCitations }))
-    : [];
+  const recoveredIntro = groundedIntro ? []
+    : recoverIntroSentences(proposedIntro, introCitations, draft, query, evidencePack);
   const candidates = [
     ...recoveredIntro,
     ...parts.filter((part) => !part.joinedFallback || !groundedIntro)

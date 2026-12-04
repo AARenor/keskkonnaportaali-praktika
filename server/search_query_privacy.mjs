@@ -8,6 +8,7 @@ import {
 } from "./search_query_canonicalization.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import {
+  noticeFilingCandidate,
   ownerNoticeQuestionCandidate,
   volunteeredNoticeFilingCandidate,
   volunteeredNoticePersonalPreamble,
@@ -401,6 +402,12 @@ export function minimizePublicProviderQuery(value, {
     || hasLossyUnicodeForestryAreaResidual(originalQuery)) return "";
   const ownerNotice = ownerNoticeQuestionCandidate(value);
   if (ownerNotice && ownerNotice === ownerNoticeQuestionCandidate(originalQuery)) return ownerNotice;
+  // Keep the fully reviewed filing intent before dropping the owner sentence.
+  // Both forms must classify identically; privacy and safety have already run.
+  if (hasVolunteeredOwnerAdvicePreamble(originalQuery)) {
+    const filing = noticeFilingCandidate(value);
+    if (filing && filing === noticeFilingCandidate(originalQuery)) return filing;
+  }
   const volunteered = volunteeredNoticeFilingCandidate(value);
   if (volunteered && volunteered === volunteeredNoticeFilingCandidate(originalQuery)) return volunteered;
   if (volunteeredNoticePersonalPreamble(value) || volunteeredNoticePersonalPreamble(originalQuery)) {
