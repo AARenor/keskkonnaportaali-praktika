@@ -15,6 +15,7 @@ import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { createSearchJobStore } from "../server/search_jobs.mjs";
 import { projectSearchListingCopy, publicSearchListing } from "../server/retrieval_listing.mjs";
 import { publicResponse } from "../server/search_public_response.mjs";
+import { reviewedNavigationCitationSource } from "../server/search_catalogue.mjs";
 import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
 import { answerHeading } from "../src/answer_title.js";
 import { SOURCE_POLICY_PRODUCT, observeSourcePolicy } from "../server/source_policy.mjs";
@@ -794,6 +795,43 @@ test("a replayed weather answer expires with the observation rather than its lat
   }
 });
 
+test("an explicit observation validity end also closes replay before its freshness limit", async () => {
+  const observedAt = Date.parse("2026-11-11T12:00:00Z");
+  const clock = { now: observedAt };
+  const query = "Mis on praegune temperatuur Tallinnas?";
+  const xml = `<observations timestamp="${observedAt / 1_000}"><station>`
+    + "<name>Tallinn-Harku</name><longitude>24.6029</longitude><latitude>59.3981</latitude>"
+    + "<airtemperature>14.2</airtemperature><relativehumidity>85</relativehumidity>"
+    + "<airpressure>1008.4</airpressure><windspeed>2.5</windspeed>"
+    + "<windspeedmax>4.1</windspeedmax><precipitations>0</precipitations>"
+    + "</station></observations>";
+  const [weather] = currentWeatherObservationFromXml(query, xml, { now: clock.now });
+  assert.ok(weather);
+  const source = { ...weather, _evidenceValidUntil: new Date(observedAt + 2_000).toISOString() };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: query, retrievalQuery: query },
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => publicResponse(
+      composeCurrentWeatherObservationResponse(query, [source], { now: clock.now }),
+      { now: clock.now, copyNow: clock.now },
+    ),
+  });
+  const { id, key } = jobId("job-observation-validity-end");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: query }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    assert.match(JSON.stringify(fresh), /14,2 °C/u);
+    clock.now += 2_000;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    assert.equal(replay.events.find(({ event }) => event.type === "answer").event.result.answer.eyebrow,
+      "Allikas ei ole enam avaldatav");
+    assert.doesNotMatch(JSON.stringify(replay), /14,2 °C/u);
+  } finally {
+    await store.close();
+  }
+});
+
 test("a replayed forecast expires with its version even without a publisher deadline", async () => {
   const clock = { now: Date.parse("2026-08-21T10:00:00Z") };
   const query = "Milline on ilm Eestis homme?";
@@ -947,6 +985,181 @@ test("a nosnippet source keeps its link without expiring another source's curren
   }
 });
 
+test("a full listing of stale route-only pages cannot withdraw a separately current cited answer", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const makePage = (index, ageMs) => storedJobSource({
+    now: clock.now - ageMs,
+    id: String(20000 + index),
+    url: `https://www.keskkonnaportaal.ee/et/teemad/mets/leht_${index}`,
+    summary: "Ametlik allikas kirjeldab metsa teemat ja selle tausta.",
+  });
+  const stale = Array.from({ length: 6 }, (_value, index) => ({
+    ...makePage(index, 8 * 24 * 60 * 60 * 1_000),
+    evidencePolicy: "route-only",
+    _answerEvidenceEligible: false,
+  }));
+  const current = Array.from({ length: 5 }, (_value, index) => makePage(index + 6, 0));
+  for (const source of stale) {
+    assert.equal(projectSearchListingCopy(source, clock.now).permitted, true);
+    assert.equal(sourceCanSupportPublicCitation(source, { now: clock.now }).eligible, false);
+  }
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 12, items: [cited, ...stale, ...current] }),
+    answerSearch: async () => currentJobAnswer(cited, clock.now),
+  });
+  const { id, key } = jobId("job-full-stale-navigation");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const results = response.events.find((entry) => entry.event.type === "results").event.searchResults;
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(results.items.length, 12);
+    assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
+    assert.deepEqual(answer.answer.introCitations, [1]);
+    assert.equal(answer.sources[0].url, cited.url);
+    assert.equal(answer.searchResults.items.length, 12);
+    assert.ok(answer.searchResults.items.slice(1, 7).every((item) => item.summary),
+      "publisher-permitted route-only page summaries remain visible");
+    assert.ok(results.items[1].summary, "the initial results retain the permitted publisher snippet");
+    assert.equal(answer.searchResults.items[0].summary, cited.summary);
+    assert.ok(answer.searchResults.items[7].summary, "an independently current listing summary remains visible");
+    assert.doesNotMatch(JSON.stringify(response), /_sourcePolicy|source_policy|_contentHash/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a hidden cited source cannot be rescued by an unrelated stale listing", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const stale = {
+    ...storedJobSource({ now: clock.now - 8 * 24 * 60 * 60 * 1_000 }),
+    evidencePolicy: "route-only",
+    _answerEvidenceEligible: false,
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 1, items: [stale] }),
+    answerSearch: async () => currentJobAnswer(cited, clock.now),
+  });
+  const { id, key } = jobId("job-hidden-cited-source");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+    assert.deepEqual(answer.answer.introCitations, []);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a mismatched cited snapshot is withdrawn even without a listing copy or expired deadline", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const changed = { ...cited, summary: "", content: "Sama allika teine sisu." };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 1, items: [changed] }),
+    answerSearch: async () => currentJobAnswer(cited, clock.now),
+  });
+  const { id, key } = jobId("job-mismatched-cited-snapshot");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+    assert.deepEqual(answer.answer.introCitations, []);
+    assert.doesNotMatch(JSON.stringify(answer.answer), /Metsa uuendamist kirjeldab/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a ranked evidence candidate remains usable when its citation is independently admitted", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const visible = {
+    ...storedJobSource({ now: clock.now - 8 * 24 * 60 * 60 * 1_000 }),
+    evidencePolicy: "route-only",
+    _answerEvidenceEligible: false,
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 1, items: [visible], evidenceCandidates: [visible, cited] }),
+    answerSearch: async () => currentJobAnswer(cited, clock.now),
+  });
+  const { id, key } = jobId("job-ranked-candidate-evidence");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
+    assert.deepEqual(answer.answer.introCitations, [1]);
+    assert.equal(answer.sources[0].url, cited.url);
+  } finally {
+    await store.close();
+  }
+});
+
+test("only the real reviewed navigation binding can promote a route at the same URL", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = currentJobSource();
+  const route = { ...source, evidencePolicy: "route-only", _answerEvidenceEligible: false };
+  const reviewed = reviewedNavigationCitationSource(source, 1, route);
+  const forged = { ...reviewed, _visibleServiceWitness: { ...reviewed._visibleServiceWitness } };
+  const conflict = { ...source, summary: "Sama allika teine sisu.", content: "Sama allika teine sisu." };
+  for (const [label, candidate, extra, admitted] of [
+    ["bound", reviewed, [], true],
+    ["unbound", forged, [], false],
+    ["conflicting", reviewed, [conflict], false],
+  ]) {
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      listing: async () => ({ total: 1 + extra.length, items: [route, ...extra] }),
+      answerSearch: async () => currentJobAnswer(candidate, clock.now),
+    });
+    const { id, key } = jobId(`job-reviewed-navigation-${label}`);
+    try {
+      store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+      const response = await settleJob(store, id, key);
+      const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+      if (admitted) {
+        assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
+        assert.deepEqual(answer.answer.introCitations, [1]);
+      } else {
+        assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+        assert.deepEqual(answer.answer.introCitations, []);
+      }
+    } finally {
+      await store.close();
+    }
+  }
+});
+
+test("a legacy answer without the new in-process proof retains its existing delivery path", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = currentJobSource();
+  const legacy = structuredClone(currentJobAnswer(source, clock.now));
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => legacy,
+  });
+  const { id, key } = jobId("job-legacy-answer-proof");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
+    assert.deepEqual(answer.answer.introCitations, [1]);
+  } finally {
+    await store.close();
+  }
+});
+
 test("stale unrelated evidence cannot expire a current answer or override snippet permission", async () => {
   const clock = { now: EXPIRY_T0 };
   const source = currentJobSource();
@@ -1026,9 +1239,11 @@ test("a real publisher deadline still removes an unrelated listing snippet on re
   try {
     store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
     const fresh = await settleJob(store, id, key);
+    const freshResults = fresh.events.find((entry) => entry.event.type === "results").event.searchResults;
     const answer = fresh.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(freshResults.items[0].summary, EXPIRY_TEXT);
     assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
-    assert.equal(answer.searchResults.items[0].summary, EXPIRY_TEXT);
+    assert.ok(!answer.searchResults.items[0].summary);
 
     clock.now += 10_000;
     const replay = store.poll({ id, key, after: 0 }).body;
@@ -1036,23 +1251,31 @@ test("a real publisher deadline still removes an unrelated listing snippet on re
     const expiredAnswer = replay.events.find((entry) => entry.event.type === "answer").event.result;
     assert.equal(results.items[0].summary, "");
     assert.equal(results.items[0].url, EXPIRY_PAGE_URL);
-    assert.equal(expiredAnswer.answer.eyebrow, "Allikas ei ole enam avaldatav",
-      "the existing whole-event fallback remains conservative at a real publisher deadline");
+    assert.equal(expiredAnswer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.",
+      "an independent current citation must not expire with an unrelated publisher's snippet");
+    assert.deepEqual(expiredAnswer.answer.introCitations, [1]);
     assert.doesNotMatch(JSON.stringify(replay), /2,3 miljonit/u);
   } finally {
     await store.close();
   }
 });
 
-test("a cited source's evidence freshness still expires the answer independently of its snippet", async () => {
+test("a cited source's evidence freshness expires the answer but not its permitted page snippet", async () => {
   const clock = { now: EXPIRY_T0 };
   const source = storedJobSource({ now: clock.now - 7 * 24 * 60 * 60 * 1_000 + 80_000 });
   assert.equal(sourceCanSupportPublicCitation(source, { now: clock.now }).eligible, true);
   assert.equal(projectSearchListingCopy(source, clock.now).permitted, true);
+  const filters = { source: "official", category: "Õigusakti lisa", year: 2024, sort: "newest" };
+  const facets = {
+    sources: [{ value: "official", count: 1 }],
+    categories: [{ value: "Õigusakti lisa", count: 1 }],
+    years: [{ value: 2024, count: 1 }],
+  };
   const { store, run } = storeHarness({
     now: () => clock.now,
     scope: { question: MATURITY_QUERY, retrievalQuery: MATURITY_QUERY },
-    listing: async () => ({ total: 1, items: [source] }),
+    listing: async () => ({ total: 1, items: [source], appliedFilters: filters, facets,
+      queryRevision: "revision:1", windowId: "window_1" }),
     answerSearch: async () => maturityAnswer(source, clock.now),
   });
   const { id, key } = jobId("job-cited-evidence-expiry");
@@ -1068,10 +1291,13 @@ test("a cited source's evidence freshness still expires the answer independently
     const replay = store.poll({ id, key, after: 0 }).body;
     const results = replay.events.find((entry) => entry.event.type === "results").event.searchResults;
     const expiredAnswer = replay.events.find((entry) => entry.event.type === "answer").event.result;
-    assert.equal(results.items[0].summary, MATURITY_TEXT,
-      "the still permitted snippet has its own publisher window");
+    assert.equal(results.items[0].summary, MATURITY_TEXT, "the publisher still permits the page snippet");
     assert.equal(expiredAnswer.answer.eyebrow, "Allikas ei ole enam avaldatav");
     assert.deepEqual(expiredAnswer.answer.introCitations, []);
+    assert.deepEqual(expiredAnswer.searchResults.appliedFilters, filters);
+    assert.deepEqual(expiredAnswer.searchResults.facets, facets);
+    assert.equal(expiredAnswer.searchResults.queryRevision, "revision:1");
+    assert.equal(expiredAnswer.searchResults.windowId, "window_1");
     assert.doesNotMatch(JSON.stringify(expiredAnswer), /küpsusvanuseni/u);
   } finally {
     await store.close();
@@ -1123,6 +1349,30 @@ test("unexpected copied fields in a projected listing are withheld on replay", a
     const response = await settleJob(store, id, key);
     assert.doesNotMatch(JSON.stringify(response), /PIIRATUD_SISU_MARKER/u,
       "unexpected copied fields cannot bypass the links-only replacement");
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+  } finally {
+    await store.close();
+  }
+});
+
+test("an unexpected copied listing envelope cannot escape a links-only fallback", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = currentJobSource();
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => currentJobAnswer(source, clock.now),
+    publishListing: (value) => ({
+      ...publicSearchListing(value, { now: clock.now }),
+      content: "PIIRATUD_LOENDI_MARKER",
+    }),
+  });
+  const { id, key } = jobId("job-unexpected-listing-envelope");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    assert.doesNotMatch(JSON.stringify(response), /PIIRATUD_LOENDI_MARKER/u);
     const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
     assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
   } finally {

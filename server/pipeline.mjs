@@ -118,6 +118,7 @@ import {
 } from "./search_answer_evidence.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
+  ANSWER_SOURCE_PROOF,
   attemptCheckCode,
   publicationCopyExpiry,
   publicResponse,
@@ -1948,7 +1949,7 @@ export async function searchEnvironmentLive(query, options = {}) {
   const echoDisplayQuery = (response) => displayQuery
     && displayQuery.length <= queryInput.maximumLength
     && response?.query === cleanQuery
-    ? carryCopyBound({ ...response, query: displayQuery }, response[ANSWER_SOURCE_EXPIRY])
+    ? { ...response, query: displayQuery }
     : response;
   const assessmentInput = canonicalizePublicSearchQuery(options.assessmentQuery ?? cleanQuery);
   const retrievalInput = canonicalizePublicSearchQuery(options.retrievalQuery ?? cleanQuery);
@@ -1996,16 +1997,18 @@ export async function searchEnvironmentLive(query, options = {}) {
   let admittedGroundedDraft = null;
   let modelAttemptStarted = false;
   let modelUsageTelemetry = null;
-  // A clone drops every symbol, and this one decides when the copied text may
-  // still be shown, so it is re-attached after the clone and never serialized.
-  const carryCopyBound = (copy, bound) => {
-    if (typeof bound !== "number" || !Number.isFinite(bound)) return copy;
-    Object.defineProperty(copy, ANSWER_SOURCE_EXPIRY, {
-      value: bound,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+  // Cloning drops symbols. Carry the expiry and the opaque source admission
+  // together; neither is serialized into the public job event.
+  const carryCopyBound = (copy, original) => {
+    for (const key of [ANSWER_SOURCE_EXPIRY, ANSWER_SOURCE_PROOF]) {
+      if (!Object.hasOwn(original, key)) continue;
+      Object.defineProperty(copy, key, {
+        value: original[key],
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
     return copy;
   };
   const captureGroundedDraft = (draft) => {
@@ -2014,10 +2017,9 @@ export async function searchEnvironmentLive(query, options = {}) {
     // provider sees that draft, and give stream consumers their own copy too.
     // A timeout or provider failure can then never expose partially mutated
     // answer text without its original citations.
-    const copyBound = draft?.[ANSWER_SOURCE_EXPIRY];
-    acceptedGroundedDraft = carryCopyBound(structuredClone(draft), copyBound);
+    acceptedGroundedDraft = carryCopyBound(structuredClone(draft), draft);
     if (typeof options.onDraft === "function") {
-      options.onDraft(echoDisplayQuery(carryCopyBound(structuredClone(acceptedGroundedDraft), copyBound)));
+      options.onDraft(echoDisplayQuery(carryCopyBound(structuredClone(acceptedGroundedDraft), acceptedGroundedDraft)));
     }
   };
   const capturePrivateDraft = (draft) => {

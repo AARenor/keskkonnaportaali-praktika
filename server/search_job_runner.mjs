@@ -10,12 +10,16 @@
 // This module never reaches the network and never touches an Express request.
 
 import { officialCitationUrlEligibility } from "./citation-policy.mjs";
-import { projectSearchListingCopy, stablePublicResultId } from "./retrieval_listing.mjs";
-import { sourceComparisonWitnessKey, sourceEvidenceBinding } from "./source-identity.mjs";
+import { evidenceDocumentsFromListing, projectSearchListingCopy, stablePublicResultId } from "./retrieval_listing.mjs";
+import { sourceComparisonWitnessKey, sourceEvidenceBinding, sourceIsLinkedToVisibleService } from "./source-identity.mjs";
+import { sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
+import { normalizeSearchFilters } from "./corpus_query.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
+  ANSWER_SOURCE_PROOF,
+  admittedAnswerSourceProof,
   publicationCopyExpiry,
   withholdPublicationCopy,
 } from "./search_public_response.mjs";
@@ -42,7 +46,7 @@ function privateReplayPayload(payload, { blocked, rewritten }) {
 
 function withoutExpirySymbol(value) {
   if (!value || typeof value !== "object") return value;
-  const { [ANSWER_SOURCE_EXPIRY]: _bound, ...rest } = value;
+  const { [ANSWER_SOURCE_EXPIRY]: _bound, [ANSWER_SOURCE_PROOF]: _proof, ...rest } = value;
   return rest;
 }
 
@@ -62,10 +66,24 @@ function earliestBound(...candidates) {
 function linksOnlyListing(listing) {
   if (!listing || typeof listing !== "object") return listing;
   const items = Array.isArray(listing.items) ? listing.items : [];
-  const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
+  const safe = withholdPublicationCopy({ searchResults: listing }).searchResults;
+  const facets = listing.facets && typeof listing.facets === "object" && !Array.isArray(listing.facets)
+    ? Object.fromEntries([["sources", 6], ["categories", 18], ["years", 12]].map(([key, limit]) => [
+      key,
+      (Array.isArray(listing.facets[key]) ? listing.facets[key] : []).slice(0, limit)
+        .filter((entry) => entry && typeof entry === "object"
+          && (typeof entry.value === "string" && entry.value.length <= 120
+            || typeof entry.value === "number" && Number.isFinite(entry.value))
+          && typeof entry.count === "number" && Number.isFinite(entry.count) && entry.count >= 0)
+        .map(({ value, count }) => ({ value, count })),
+    ]))
+    : undefined;
   return {
-    ...listing,
-    items: links.map((item, index) => ({
+    ...safe,
+    ...(listing.appliedFilters && typeof listing.appliedFilters === "object" && !Array.isArray(listing.appliedFilters)
+      ? { appliedFilters: normalizeSearchFilters(listing.appliedFilters) } : {}),
+    ...(facets ? { facets } : {}),
+    items: safe.items.map((item, index) => ({
       ...item,
       ...(items[index]?.summary !== undefined ? { summary: "" } : {}),
     })),
@@ -79,12 +97,31 @@ function sameEvidenceSnapshot(left, right) {
   return first.version === second.version && first.snapshotHash === second.snapshotHash;
 }
 
+// A verified publisher's explanatory page snippet has its own copy window.
+// The age of its answer evidence is separate, including after a row becomes
+// route-only. Typed observations and sources with explicit validity metadata
+// retain their stricter freshness deadline.
+function listingSnippetExpiry(source, copy) {
+  const publisherPage = copy.scope === "policy" && copy.binding
+    && (copy.policy?.contentKind === "fetched-html" || copy.policy?.contentKind === "fetched-pdf")
+    && (source.retrieval === "approved-page-hydration" || source.retrieval === "official-federated-search")
+    && (source.evidencePolicy === "versioned" || source.evidencePolicy === "route-only")
+    && source.freshness?.class === "cached-official-page"
+    && source.freshness?.basis === "retrieved-at"
+    && source._evidenceObservedAt == null && source._evidenceValidFrom == null
+    && source._evidenceValidUntil == null && source.dataAsOf == null;
+  if (!publisherPage) return publicationCopyExpiry({ sources: [source] });
+  const deadline = Date.parse(String(copy.policy.directives.unavailableAfter || ""));
+  return Number.isFinite(deadline) ? deadline : null;
+}
+
 // Prove each copied excerpt against its own raw row, not another occurrence of
 // the same URL or public ID. Compare duplicates by canonical passage witness so
 // display IDs and URL aliases cannot hide conflicting copies of that passage.
 function listingCopyExpiry(listing, rawItems, now) {
   if (!listing) return null;
-  if (!Array.isArray(listing.items) || listing.items.length !== rawItems.length) return 0;
+  if (!listingEnvelopeIsSafe(listing) || !Array.isArray(listing.items)
+    || listing.items.length !== rawItems.length) return 0;
   const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
   if (links.length !== rawItems.length) return 0;
   let expiresAt = null;
@@ -117,26 +154,195 @@ function listingCopyExpiry(listing, rawItems, now) {
       && (previous.summary !== summary || previous.binding !== copy?.binding
         || !sameEvidenceSnapshot(previous.source, source))) return 0;
     if (!previous) seen.set(witness, { source, summary, binding: copy?.binding });
-    if (summary) {
-      // Only a verified, fetched explanatory page has an independent snippet
-      // permission: its seven-day evidence age does not revoke the publisher's
-      // allowed navigation text. Live observations and other typed or unknown
-      // sources keep their own freshness deadline, including numeric snippets.
-      const publisherPage = copy.scope === "policy"
-        && (copy.policy?.contentKind === "fetched-html" || copy.policy?.contentKind === "fetched-pdf")
-        && (source.retrieval === "approved-page-hydration" || source.retrieval === "official-federated-search")
-        && source.evidencePolicy === "versioned"
-        && source.freshness?.class === "cached-official-page"
-        && source.freshness?.basis === "retrieved-at"
-        && !source._evidenceObservedAt && !source._evidenceValidFrom && !source._evidenceValidUntil
-        && !source.dataAsOf;
-      const deadline = publisherPage
-        ? Date.parse(String(copy.policy.directives.unavailableAfter || ""))
-        : publicationCopyExpiry({ sources: [source] });
-      expiresAt = earliestBound(expiresAt, deadline);
-    }
+    if (summary) expiresAt = earliestBound(expiresAt, listingSnippetExpiry(source, copy));
   }
   return expiresAt;
+}
+
+const LISTING_KEYS = new Set([
+  "total", "totalRelation", "truncated", "queryRevision", "windowId", "page", "pageSize",
+  "pageCount", "hasMore", "windowExpired", "appliedFilters", "facets", "items",
+]);
+const FILTER_KEYS = new Set(["source", "category", "year", "sort"]);
+const FACET_KEYS = new Set(["sources", "categories", "years"]);
+const LISTING_ITEM_KEYS = new Set([
+  "id", "title", "url", "summary", "locator", "organization", "type", "published",
+  "updated", "dataYear", "dataAsOf", "topics", "sourceTier",
+]);
+
+function listingEnvelopeIsSafe(listing) {
+  if (!listing || typeof listing !== "object" || Array.isArray(listing)
+    || Object.keys(listing).some((key) => !LISTING_KEYS.has(key))) return false;
+  if (listing.appliedFilters !== undefined) {
+    const filters = listing.appliedFilters;
+    if (!filters || typeof filters !== "object" || Array.isArray(filters)
+      || Object.keys(filters).some((key) => !FILTER_KEYS.has(key))) return false;
+  }
+  if (listing.facets !== undefined) {
+    const facets = listing.facets;
+    if (!facets || typeof facets !== "object" || Array.isArray(facets)
+      || Object.keys(facets).some((key) => !FACET_KEYS.has(key))) return false;
+    for (const entries of Object.values(facets)) {
+      if (!Array.isArray(entries) || entries.some((entry) => !entry || typeof entry !== "object"
+        || Array.isArray(entry) || Object.keys(entry).some((key) => key !== "value" && key !== "count")
+        || !(typeof entry.value === "string" && entry.value.length <= 120
+          || typeof entry.value === "number" && Number.isFinite(entry.value))
+        || typeof entry.count !== "number" || !Number.isFinite(entry.count) || entry.count < 0)) return false;
+    }
+  }
+  return true;
+}
+
+function listingShapeIsIsolatable(listing, rawItems) {
+  if (!listingEnvelopeIsSafe(listing) || !Array.isArray(listing.items)
+    || listing.items.length !== rawItems.length) return false;
+  const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
+  if (links.length !== rawItems.length) return false;
+  return rawItems.every((source, index) => {
+    const item = listing.items[index];
+    if (!source || typeof source !== "object" || !item || typeof item !== "object" || Array.isArray(item)
+      || Object.keys(item).some((key) => !LISTING_ITEM_KEYS.has(key)
+        || (key !== "summary" && key !== "topics" && !Object.hasOwn(links[index], key)))
+      || (item.summary !== undefined && typeof item.summary !== "string")) return false;
+    for (const key of Object.keys(item)) {
+      if (key === "id" || key === "summary" || key === "topics") continue;
+      if (item[key] !== source[key]) return false;
+    }
+    if (item.topics !== undefined && (!Array.isArray(item.topics) || !Array.isArray(source.topics)
+      || item.topics.length !== source.topics.length
+      || item.topics.some((topic, position) => typeof topic !== "string" || topic !== source.topics[position]))) return false;
+    const witness = sourceComparisonWitnessKey(source);
+    return Boolean(witness && stablePublicResultId(source) && item.id === stablePublicResultId(source)
+      && item.url === source.url && item.locator === source.locator
+      && sourceComparisonWitnessKey(item) === witness);
+  });
+}
+
+function responseCitationSet(card) {
+  const answer = card?.answer;
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)
+    || !Array.isArray(answer.parts)) return null;
+  const values = [];
+  const add = (citations) => {
+    if (citations === undefined) return true;
+    if (!Array.isArray(citations) || citations.some((value) => !Number.isInteger(value) || value <= 0)) return false;
+    values.push(...citations);
+    return true;
+  };
+  if (!add(answer.introCitations)) return null;
+  for (const part of answer.parts) if (!part || !add(part.citations)) return null;
+  if (card.chart !== undefined && card.chart !== null) {
+    if (!Number.isInteger(card.chart.citation) || card.chart.citation <= 0) return null;
+    values.push(card.chart.citation);
+  }
+  return new Set(values);
+}
+
+function sourceMatchesAnswerProof(source, proof, now) {
+  if (!sourceCanSupportPublicCitation(source, { now }).eligible) return false;
+  const permission = sourceCopyPermission(source, { purpose: "evidence", now });
+  if (!permission.permitted || (permission.binding ?? null) !== proof.policyBinding) return false;
+  const matches = (candidate) => {
+    const actual = sourceEvidenceBinding(candidate);
+    return actual.witnessKey === proof.witnessKey && actual.version === proof.version
+      && actual.snapshotHash === proof.snapshotHash;
+  };
+  if (matches(source)) return true;
+  const [projected] = evidenceDocumentsFromListing({ items: [source] }, { now });
+  return Boolean(projected && matches(projected));
+}
+
+// A public source link is only a membership hint. The opaque proof was issued
+// while the private answer source still had its evidence and publisher policy.
+// Match that proof against the actual ranked source, not a similarly named URL.
+function answerProofMatchesListing(card, rawListing, now) {
+  const proof = admittedAnswerSourceProof(card);
+  const cited = responseCitationSet(card);
+  if (!Object.hasOwn(card, ANSWER_SOURCE_EXPIRY) || !proof || !cited?.size
+    || proof.length !== cited.size || !Array.isArray(card.sources)) return false;
+  const visible = Array.isArray(rawListing?.items) ? rawListing.items : [];
+  const candidates = [...new Set([
+    ...visible,
+    ...(Array.isArray(rawListing?.evidenceCandidates) ? rawListing.evidenceCandidates : []),
+  ])];
+  for (const entry of proof) {
+    if (!cited.has(entry.citation)) return false;
+    const published = card.sources.filter((source) => source?.citation === entry.citation);
+    if (published.length !== 1 || published[0].id !== entry.id || published[0].url !== entry.url
+      || published[0].locator !== entry.locator) return false;
+    const samePassage = candidates.filter((source) => sourceComparisonWitnessKey(source) === entry.witnessKey);
+    const linked = entry.serviceSource && sourceMatchesAnswerProof(entry.serviceSource, entry, now)
+      && sourceIsLinkedToVisibleService(entry.serviceSource, visible);
+    if (samePassage.some((source) => {
+      const boundRoute = linked && source.evidencePolicy === "route-only"
+        && source._answerEvidenceEligible === false
+        && sourceIsLinkedToVisibleService(entry.serviceSource, [source]);
+      return !boundRoute && !sourceMatchesAnswerProof(source, entry, now);
+    })) return false;
+    const direct = samePassage.some((source) => stablePublicResultId(source) === entry.id
+      && source.url === entry.url && source.locator === entry.locator
+      && sourceMatchesAnswerProof(source, entry, now));
+    if (!direct && !linked) return false;
+  }
+  return true;
+}
+
+// Remove only listing copies that cannot safely live for the answer's full
+// replay window. Other independently verified snippets and filter metadata stay.
+function listingForIndependentAnswer(listing, rawItems, answerBound, now) {
+  if (!listingShapeIsIsolatable(listing, rawItems)) return null;
+  const groups = new Map();
+  const remove = new Set();
+  for (let index = 0; index < rawItems.length; index += 1) {
+    const source = rawItems[index];
+    const item = listing.items[index];
+    const witness = sourceComparisonWitnessKey(source);
+    const copy = projectSearchListingCopy(source, now);
+    const summary = item.summary || "";
+    const previous = groups.get(witness);
+    if (previous && (previous.summary || summary)
+      && (previous.summary !== summary || previous.binding !== copy.binding
+        || !sameEvidenceSnapshot(previous.source, source))) {
+      remove.add(previous.index);
+      remove.add(index);
+      previous.conflicted = true;
+    }
+    if (previous?.conflicted) remove.add(index);
+    if (!previous) groups.set(witness, { index, source, summary, binding: copy.binding, conflicted: false });
+    if (!summary) continue;
+    if (!copy.permitted || copy.fields.summary !== summary
+      || (!copy.binding && !officialCitationUrlEligibility(source.url).eligible)) {
+      remove.add(index);
+      continue;
+    }
+    const bound = listingSnippetExpiry(source, copy);
+    if (Number.isFinite(bound) && (bound <= now || answerBound === null || bound < answerBound)) remove.add(index);
+  }
+  if (!remove.size) return listing;
+  return {
+    ...listing,
+    items: listing.items.map((item, index) => remove.has(index) ? { ...item, summary: "" } : item),
+  };
+}
+
+function independentlyProjectAnswerListing(payload, rawListing, now) {
+  const card = payload?.result;
+  const rawItems = Array.isArray(rawListing?.items) ? rawListing.items : [];
+  if (!card || !admittedAnswerSourceProof(card)) return payload;
+  // An admitted proof that contradicts the actual ranked source is not an
+  // optimisation miss: no later listing deadline may release that answer.
+  if (!answerProofMatchesListing(card, rawListing, now)) return eventFallback(payload);
+  const answerBound = publicationCopyExpiry(card);
+  const nested = card.searchResults;
+  const top = payload.searchResults;
+  const projectedNested = nested ? listingForIndependentAnswer(nested, rawItems, answerBound, now) : null;
+  const projectedTop = top ? listingForIndependentAnswer(top, rawItems, answerBound, now) : null;
+  if ((nested && !projectedNested) || (top && !projectedTop)) return payload;
+  return {
+    ...payload,
+    ...(nested ? { result: { ...card, searchResults: projectedNested } } : {}),
+    ...(top ? { searchResults: projectedTop } : {}),
+  };
 }
 
 // The answer carries its own expiry. A listing adds only the windows behind the
@@ -164,7 +370,11 @@ function eventFallback(payload) {
     // The card, including any listing it carries, is reprojected by the module
     // that owns the copy policy: it builds from an allowlist, so a body, a
     // witness or a digest cannot survive in it.
-    ...(card ? { result: withholdPublicationCopy(card) } : {}),
+    ...(card ? { result: {
+      ...withholdPublicationCopy(card),
+      ...(card.searchResults && typeof card.searchResults === "object"
+        ? { searchResults: linksOnlyListing(card.searchResults) } : {}),
+    } } : {}),
     // The top level listing was already published through the public projection,
     // so it holds nothing a reader may not see; only its excerpts are withheld,
     // and its envelope stays so pagination keeps working.
@@ -263,8 +473,10 @@ export function createSearchJobRun({
       // replacement. The bound is read before the symbol is stripped and then
       // travels only as the store's own argument.
       const emitEvent = (type, payload) => {
-        const safePayload = privateReplayPayload(payload, replayPrivacy);
-        const options = expiryOptionsFor({ payload: safePayload, rawListing, now: now() });
+        const clock = now();
+        const privatePayload = privateReplayPayload(payload, replayPrivacy);
+        const safePayload = independentlyProjectAnswerListing(privatePayload, rawListing, clock);
+        const options = expiryOptionsFor({ payload: safePayload, rawListing, now: clock });
         const clean = safePayload?.result
           ? { ...safePayload, result: withoutExpirySymbol(safePayload.result) }
           : safePayload;

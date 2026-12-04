@@ -2,6 +2,7 @@ import { boundedChart, validPublicChart } from "./answer-chart.mjs";
 import { officialCitationUrlEligibility, publicSourceAllowed } from "./citation-policy.mjs";
 import { assertAnswerAddressesQuery } from "./llm_answer_validation.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
+import { sourceEvidenceBinding } from "./source-identity.mjs";
 import { stablePublicResultId } from "./retrieval_listing.mjs";
 import { NO_ANSWER_EYEBROW } from "./search_response.mjs";
 import { forestEvidenceIntent, normalize } from "./search_query_terms.mjs";
@@ -99,6 +100,8 @@ export function condenseRedundantSentences(value = "", { mergeDefinitions = fals
 // `{ ...result }` spread keeps it for an emitter, while JSON.stringify and
 // every serialized body drop it, so an instant can never leak into a payload.
 export const ANSWER_SOURCE_EXPIRY = Symbol.for("keskkonnaportaal.answer-source-expiry");
+export const ANSWER_SOURCE_PROOF = Symbol("keskkonnaportaal.answer-source-proof");
+const admittedAnswerProofs = new WeakSet();
 const WITHHELD_COPY_EYEBROW = "Allikas ei ole enam avaldatav";
 const WITHHELD_COPY_TITLE = "Sisu ei ole enam avaldatav";
 const WITHHELD_COPY_INTRO = "Selle allika sisu ei ole enam avaldatav, seega ei esita ma selle põhjal vastust. Allikate lingid on alles.";
@@ -121,6 +124,50 @@ function citationSetOf(response = {}) {
   return cited;
 }
 
+// This proof is held only until the job runner checks the actual visible
+// sources. A public URL is not permission: each entry binds the private evidence
+// snapshot and its independently verified publisher decision.
+function attachAnswerSourceProof(response, sources, now) {
+  const cited = citationSetOf(response);
+  if (!cited.size) return response;
+  const entries = [];
+  for (const citation of cited) {
+    const displayed = (response.sources || []).filter((source) => source?.citation === citation);
+    if (displayed.length !== 1) return response;
+    const item = displayed[0];
+    const matching = sources.filter((source) => stablePublicResultId(source) === item.id
+      && source.url === item.url && source.locator === item.locator);
+    if (matching.length !== 1) return response;
+    const source = matching[0];
+    const permission = sourceCopyPermission(source, { purpose: "evidence", now });
+    const binding = sourceEvidenceBinding(source);
+    if (!permission.permitted || !sourceCanSupportPublicCitation(source, { now }).eligible
+      || !binding.witnessKey || !binding.version || !binding.snapshotHash) return response;
+    entries.push(Object.freeze({
+      citation,
+      id: item.id,
+      url: item.url,
+      locator: item.locator,
+      ...binding,
+      policyBinding: permission.binding ?? null,
+      serviceSource: source._visibleServiceWitness ? source : null,
+    }));
+  }
+  const proof = Object.freeze(entries);
+  admittedAnswerProofs.add(proof);
+  Object.defineProperty(response, ANSWER_SOURCE_PROOF, {
+    value: proof,
+    enumerable: true,
+    configurable: true,
+  });
+  return response;
+}
+
+export function admittedAnswerSourceProof(response) {
+  const proof = response?.[ANSWER_SOURCE_PROOF];
+  return proof && admittedAnswerProofs.has(proof) ? proof : null;
+}
+
 // The finite copied-text window of one source: the publisher's own
 // `unavailable-after`, and the freshness bound the row itself declares. This is
 // a hint for the emitters that need a bound, so it reads the stored decision
@@ -131,6 +178,8 @@ function sourceCopyExpiryAt(source = {}) {
   const stored = source?._sourcePolicy ?? source?.metadata?.source_policy ?? null;
   const unavailableAfter = Date.parse(String(stored?.directives?.unavailableAfter || ""));
   if (Number.isFinite(unavailableAfter)) windows.push(unavailableAfter);
+  const validUntil = Date.parse(String(source?._evidenceValidUntil || ""));
+  if (Number.isFinite(validUntil)) windows.push(validUntil);
   const maxAgeMs = Number(source?.freshness?.maxAgeMs);
   const basis = Date.parse(source?.evidencePolicy === "timestamped"
     ? source?._evidenceObservedAt || ""
@@ -485,7 +534,7 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
     ? visibleSources.filter((source, index) => remainingCitations.has(source.citation)
       || publishedSources[index].summary || publishedSources[index].evidenceExcerpt)
     : visibleSources;
-  return attachPublicationCopyExpiry({
+  const projected = attachPublicationCopyExpiry({
     ...response,
     clarification: withheldAnswer ? WITHHELD_COPY_CLARIFICATION
       : partialCompound ? PARTIAL_COPY_CLARIFICATION : response.clarification,
@@ -507,4 +556,5 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
       }) : answer,
     sources: publishedSources,
   }, expirySources, remainingCitations);
+  return attachAnswerSourceProof(projected, visibleSources, copyClock);
 }

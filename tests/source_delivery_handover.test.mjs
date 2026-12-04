@@ -19,6 +19,7 @@ import { composeCurrentWeatherObservationResponse, currentWeatherObservationFrom
 import { searchEnvironmentLive, searchTimeoutFallback } from "../server/pipeline.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
+  admittedAnswerSourceProof,
   publicResponse,
   publicationCopyExpiry,
   withholdPublicationCopy,
@@ -1233,7 +1234,25 @@ test("the draft event carries its copy bound across the clone", async () => {
   assert.equal(Number.isFinite(bound), true);
   assert.equal(bound <= expiresAt, true, "the bound cannot outlive the publisher window");
   assert.equal(bound >= expiresAt - 5_000, true, "the bound must come from that window");
+  assert.ok(admittedAnswerSourceProof(forwarded[0]), "both draft clones must retain the private citation proof");
   const json = JSON.stringify(forwarded[0]);
   assert.equal(json.includes(String(bound)), false, "the instant stays out of the payload");
   assert.equal(json.includes("answer-source-expiry"), false);
+  assert.doesNotMatch(json, /snapshotHash|policyBinding|answer-source-proof/u);
+});
+
+test("a copy-free final answer echoes the query without losing its internal markers", async () => {
+  const startedAt = Date.now();
+  const response = await searchEnvironmentLive("mets", {
+    startedAt,
+    deadlineAt: startedAt + 5_000,
+    useCache: false,
+    searchResults: { items: [], total: 0 },
+    recordSearch: async () => ({ status: "disabled" }),
+    generateAnswer: async () => NULL_ANSWER,
+  });
+  assert.equal(response.query, "mets");
+  assert.ok(response.answer);
+  assert.equal(response[ANSWER_SOURCE_EXPIRY], null);
+  assert.equal(admittedAnswerSourceProof(response), null);
 });
