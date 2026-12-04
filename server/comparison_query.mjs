@@ -11,20 +11,21 @@ const FELLING_TYPES = new Map(
   ["lage", "uuendus", "harvendus"].flatMap((prefix) =>
     REVIEWED_QUERY_WORD_FORMS.raie.map((form) => [`${prefix}${form}`, `${prefix}raie`])),
 );
-const FELLING_COMPARISON_CUE = /^(?:vahe(?:d|t|ga)?|erine\w*|erist\w*|vord\w*|vs|(?:see)?sama\w*|sunonuum\w*|kuulu\w*|holm\w*|suhest\w*|loetakse|peetakse)$/u;
+const FELLING_COMPARISON_CUE = /^(?:vahe(?:d|t|ga)?|erine\w*|erist\w*|vord\w*|vs|(?:see)?sama\w*|sunonuum\w*|kuulu\w*|holm\w*|suhest\w*|liigitu\w*|laheb|loetakse|peetakse)$/u;
 const FELLING_TYPE_WORDS = new Set([
   ...REVIEWED_QUERY_WORD_FORMS.raie,
-  "kas", "mis", "mida", "milles", "mille", "millega", "kuidas", "milline", "millised",
+  "kas", "mis", "mida", "milles", "mille", "millest", "millele", "millel", "millega", "milleta", "millesse", "milleni",
+  "kuidas", "milline", "millised",
   "on", "ole", "pole", "ei", "ja", "ning", "voi", "aga", "kuid", "kui", "ka", "vaid",
   "uks", "uhe", "uht", "kaks", "kolm", "need", "neid", "nende", "neil", "neist", "nendest", "nendega",
-  "see", "seda", "selle", "sellega", "sellest", "teine", "teisest", "teineteisest",
-  "asi", "asjad", "all", "alla", "hulka", "hulgast", "poolest", "omavahel", "molemad",
+  "see", "seda", "selle", "sellega", "sellest", "teine", "teisest", "teineteisest", "viimane",
+  "asi", "asjad", "all", "alla", "hulka", "hulgast", "osa", "poolest", "omavahel", "molemad",
   "ikka", "uldse", "tegelikult", "taiesti", "sisuliselt", "tapselt", "pigem", "palun", "mulle", "kohta",
   "utle", "raagi", "utleb", "kirjeldab", "selgita", "seleta", "tahendab", "tahendavad",
   "nimetatakse", "nimetada", "metsanduses", "metsaseadus", "metsaseaduse", "seaduses",
   "seaduse", "jargi", "kohaselt",
 ]);
-const FELLING_CONCEPT_WORD = /^(?:liig\w*|liik\w*|alaliig\w*|alaliik\w*|termin\w*|moist\w*|raie(?:liig|liik|viis)\w*|laiem\w*|kitsam\w*)$/u;
+const FELLING_CONCEPT_WORD = /^(?:liig\w*|liik\w*|alaliig\w*|alaliik\w*|vorm\w*|termin\w*|moist\w*|raie(?:liig|liik|viis)\w*|laiem\w*|kitsam\w*)$/u;
 const FELLING_PURPOSE = /\beesmar[kg]\w*\b/u;
 const FELLING_MEMBERSHIP_LINK = /^(?:on|pole|ei ole)(?: (?:uks|ikka|tegelikult|sisuliselt|samuti))?$/u;
 

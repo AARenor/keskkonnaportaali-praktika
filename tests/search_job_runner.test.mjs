@@ -4,12 +4,19 @@ import test from "node:test";
 
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
-import { composeCurrentWeatherObservationResponse, currentWeatherObservationFromXml } from "../server/indicators.mjs";
+import {
+  composeCurrentWeatherObservationResponse,
+  composeNationalWeatherForecastResponse,
+  currentWeatherObservationFromXml,
+  nationalWeatherForecastFromXml,
+} from "../server/indicators.mjs";
 import { answerDeadline, progressiveListingBudgetMs, searchDeadline } from "../server/request-budget.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { createSearchJobStore } from "../server/search_jobs.mjs";
-import { publicSearchListing } from "../server/retrieval_listing.mjs";
+import { projectSearchListingCopy, publicSearchListing } from "../server/retrieval_listing.mjs";
 import { publicResponse } from "../server/search_public_response.mjs";
+import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
+import { answerHeading } from "../src/answer_title.js";
 import { SOURCE_POLICY_PRODUCT, observeSourcePolicy } from "../server/source_policy.mjs";
 
 // Behaviour of the detached job run with every collaborator injected: no
@@ -787,6 +794,48 @@ test("a replayed weather answer expires with the observation rather than its lat
   }
 });
 
+test("a replayed forecast expires with its version even without a publisher deadline", async () => {
+  const clock = { now: Date.parse("2026-08-21T10:00:00Z") };
+  const query = "Milline on ilm Eestis homme?";
+  const blocks = Array.from({ length: 4 }, (_value, index) => {
+    const date = new Date(Date.parse("2026-08-21T00:00:00Z") + index * 24 * 60 * 60_000)
+      .toISOString().slice(0, 10);
+    return `<forecast date="${date}">`
+      + `<night><phenomenon>Moderate rain</phenomenon><tempmin>${5 + index}</tempmin><tempmax>${10 + index}</tempmax>`
+      + "<text>Öösel sajab mitmel pool vihma ja puhub mõõdukas tuul.</text></night>"
+      + `<day><phenomenon>Variable clouds</phenomenon><tempmin>${12 + index}</tempmin><tempmax>${18 + index}</tempmax>`
+      + "<text>Päeval on vahelduva pilvisusega ilm ja kohati sajab hoovihma.</text></day></forecast>";
+  }).join("");
+  const [source] = nationalWeatherForecastFromXml(query, `<forecasts>${blocks}</forecasts>`, {
+    now: clock.now,
+    fetchedAt: clock.now - 14 * 60_000 - 59_000,
+  });
+  assert.ok(source);
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: query, retrievalQuery: query },
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => publicResponse(
+      composeNationalWeatherForecastResponse(query, [source], { now: clock.now }),
+      { now: clock.now, copyNow: clock.now },
+    ),
+  });
+  const { id, key } = jobId("job-forecast-version-expiry");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: query }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    assert.match(JSON.stringify(fresh), /13…19 °C/u);
+
+    clock.now += 1_000;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    assert.equal(replay.events.find(({ event }) => event.type === "answer").event.result.answer.eyebrow,
+      "Allikas ei ole enam avaldatav");
+    assert.doesNotMatch(JSON.stringify(replay), /13…19 °C/u);
+  } finally {
+    await store.close();
+  }
+});
+
 test("permitted navigation-only corpus snippets cannot revoke a valid official citation", async () => {
   const clock = { now: Date.now() };
   const current = storedJobSource({ now: clock.now });
@@ -898,27 +947,132 @@ test("a nosnippet source keeps its link without expiring another source's curren
   }
 });
 
-test("a stale excerpt that was actually published still expires the whole event", async () => {
+test("stale unrelated evidence cannot expire a current answer or override snippet permission", async () => {
   const clock = { now: EXPIRY_T0 };
   const source = currentJobSource();
-  const listing = listingWithCurrentSource("2026-11-11T13:00:00Z", source);
-  Object.assign(listing.items[0], {
-    _evidenceStatusAt: EXPIRY_OBSERVED_AT,
-    freshness: { basis: "reviewed-at", maxAgeMs: 60 * 60 * 1_000, requiresSourceTimestamp: true },
+  const stale = storedJobSource({ now: clock.now - 8 * 24 * 60 * 60 * 1_000 });
+  const restricted = storedJobSource({
+    now: clock.now - 8 * 24 * 60 * 60 * 1_000,
+    id: "18468",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/piiratud",
+    headerInstances: ["nosnippet"],
   });
+  const missingPolicy = {
+    ...stale,
+    id: "corpus-18469",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/tundmatu",
+  };
+  delete missingPolicy._sourcePolicy;
+  delete missingPolicy._sourcePolicyBinding;
+  const wrongPolicy = {
+    ...stale,
+    id: "corpus-18470",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/muu",
+  };
+  assert.equal(sourceCanSupportPublicCitation(stale, { now: clock.now }).eligible, false,
+    "the old row must not be usable as answer evidence");
+  assert.equal(projectSearchListingCopy(stale, clock.now).permitted, true,
+    "the publisher still permits this row's listing snippet");
+  assert.equal(projectSearchListingCopy(restricted, clock.now).permitted, false,
+    "a different source's nosnippet policy must still be enforced");
+  assert.equal(projectSearchListingCopy(missingPolicy, clock.now).permitted, false,
+    "a fetched row without a publisher witness cannot publish a snippet");
+  assert.equal(projectSearchListingCopy(wrongPolicy, clock.now).permitted, false,
+    "a witness for another resource cannot publish a snippet");
   const { store, run } = storeHarness({
     now: () => clock.now,
-    listing: async () => listing,
+    listing: async () => ({ total: 5, items: [stale, restricted, missingPolicy, wrongPolicy, source] }),
     answerSearch: async () => currentJobAnswer(source, clock.now),
   });
-  const { id, key } = jobId("job-published-stale-listing");
+  const { id, key } = jobId("job-stale-unrelated-snippet");
   try {
     store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
     const response = await settleJob(store, id, key);
+    const results = response.events.find((entry) => entry.event.type === "results").event.searchResults;
     const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
-    assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
-    assert.doesNotMatch(JSON.stringify(response), /2,3 miljonit/u,
-      "a genuinely published stale excerpt must not be replayed");
+    assert.equal(results.items[0].summary, MATURITY_TEXT);
+    assert.equal(results.items[1].summary, "");
+    assert.equal(results.items[2].summary, "");
+    assert.equal(results.items[3].summary, "");
+    assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
+    assert.deepEqual(answer.answer.introCitations, [1]);
+    assert.equal(answer.sources[0].url, source.url);
+    assert.equal(answer.searchResults.items[0].summary, MATURITY_TEXT);
+    assert.equal(answer.searchResults.items[1].summary, "");
+    assert.equal(answer.searchResults.items[2].summary, "");
+    assert.equal(answer.searchResults.items[3].summary, "");
+    assert.doesNotMatch(JSON.stringify(response), /_sourcePolicy|source_policy|_contentHash/u);
+
+    clock.now = Date.parse("2026-11-11T13:00:00Z");
+    const replay = store.poll({ id, key, after: 0 }).body;
+    const expiredAnswer = replay.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(expiredAnswer.answer.eyebrow, "Allikas ei ole enam avaldatav",
+      "the answer's own source window must still be enforced");
+    assert.doesNotMatch(JSON.stringify(expiredAnswer), /Metsa uuendamist kirjeldab/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a real publisher deadline still removes an unrelated listing snippet on replay", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = currentJobSource();
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => listingWithCurrentSource("2026-11-11T12:00:10Z", source),
+    answerSearch: async () => currentJobAnswer(source, clock.now),
+  });
+  const { id, key } = jobId("job-publisher-snippet-expiry");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    const answer = fresh.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
+    assert.equal(answer.searchResults.items[0].summary, EXPIRY_TEXT);
+
+    clock.now += 10_000;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    const results = replay.events.find((entry) => entry.event.type === "results").event.searchResults;
+    const expiredAnswer = replay.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(results.items[0].summary, "");
+    assert.equal(results.items[0].url, EXPIRY_PAGE_URL);
+    assert.equal(expiredAnswer.answer.eyebrow, "Allikas ei ole enam avaldatav",
+      "the existing whole-event fallback remains conservative at a real publisher deadline");
+    assert.doesNotMatch(JSON.stringify(replay), /2,3 miljonit/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("a cited source's evidence freshness still expires the answer independently of its snippet", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = storedJobSource({ now: clock.now - 7 * 24 * 60 * 60 * 1_000 + 80_000 });
+  assert.equal(sourceCanSupportPublicCitation(source, { now: clock.now }).eligible, true);
+  assert.equal(projectSearchListingCopy(source, clock.now).permitted, true);
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: MATURITY_QUERY, retrievalQuery: MATURITY_QUERY },
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => maturityAnswer(source, clock.now),
+  });
+  const { id, key } = jobId("job-cited-evidence-expiry");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+    const fresh = await settleJob(store, id, key);
+    const answer = fresh.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.intro, MATURITY_TEXT);
+    assert.deepEqual(answer.answer.introCitations, [1]);
+
+    clock.now += 20_001;
+    assert.equal(sourceCanSupportPublicCitation(source, { now: clock.now }).eligible, false);
+    const replay = store.poll({ id, key, after: 0 }).body;
+    const results = replay.events.find((entry) => entry.event.type === "results").event.searchResults;
+    const expiredAnswer = replay.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(results.items[0].summary, MATURITY_TEXT,
+      "the still permitted snippet has its own publisher window");
+    assert.equal(expiredAnswer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+    assert.deepEqual(expiredAnswer.answer.introCitations, []);
+    assert.doesNotMatch(JSON.stringify(expiredAnswer), /küpsusvanuseni/u);
   } finally {
     await store.close();
   }
@@ -1251,6 +1405,91 @@ test("a blocked request stores no copied text and needs no expiry bound", async 
       /expiresAt|expiry|fallback|unavailable|_sourcePolicy|_contentHash/u,
       "no expiry metadata may reach the reader",
     );
+  } finally {
+    await store.close();
+  }
+});
+
+test("blocked private questions are absent from stored and replayed events", async () => {
+  const question = "Kes esitas Liira Tolveni metsateatise?";
+  const clock = { now: EXPIRY_T0 };
+  const { store, run, emitted } = storeHarness({
+    now: () => clock.now,
+    scope: { question, blockedAssessment: { kind: "out-of-scope", reason: "personal-data-lookup" } },
+    blockedPayload: () => ({
+      query: question,
+      answer: { title: "Eraisiku andmeid otsing ei kuva", intro: "Päringut ei saa täita." },
+      searchResults: { total: 0, items: [] },
+    }),
+  });
+  const { id, key } = jobId("job-private-block");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: question }, clientKey: "client-1", run });
+    const body = await settleJob(store, id, key);
+    assert.equal(emitted.length, 0);
+    assert.doesNotMatch(JSON.stringify(body.events), /Liira|Tolveni/u);
+    assert.equal(body.events.at(-1).event.result.answer.title, "Eraisiku andmeid otsing ei kuva");
+  } finally {
+    await store.close();
+  }
+});
+
+test("rewritten first person filings do not retain the original in draft or final events", async () => {
+  const question = "Ostsin äsja metsakinnistu ja tahan talvel osa metsast maha võtta. Kuhu ja kuidas ma sellest riigile teatan?";
+  const clock = { now: EXPIRY_T0 };
+  const answer = {
+    query: question,
+    answer: { title: question, intro: "Metsateatis esitatakse metsaregistris." },
+    sources: [{ id: "official", title: "Metsaregister", url: "https://register.metsad.ee/" }],
+  };
+  answer[ANSWER_SOURCE_EXPIRY] = clock.now + 1_000;
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question },
+    answerSearch: async ({ onDraft }) => {
+      onDraft(answer);
+      return answer;
+    },
+  });
+  const { id, key } = jobId("job-private-filing");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: question }, clientKey: "client-1", run });
+    const body = await settleJob(store, id, key);
+    const cards = body.events.filter(({ event }) => event.type === "draft" || event.type === "answer");
+    assert.equal(cards.length, 2);
+    for (const { event } of cards) {
+      assert.doesNotMatch(JSON.stringify(event), /Ostsin|metsakinnistu/iu);
+      assert.equal(event.result.answer.intro, "Metsateatis esitatakse metsaregistris.");
+      assert.equal(event.result.sources[0].title, "Metsaregister");
+      assert.equal(answerHeading(event.result, question), question);
+    }
+    clock.now += 1_001;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    assert.doesNotMatch(JSON.stringify(replay.events), /Ostsin|metsakinnistu/iu);
+    assert.doesNotMatch(JSON.stringify(replay.events), /Metsateatis esitatakse metsaregistris/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("ordinary public questions keep their query and answer title in replay", async () => {
+  const question = "Kui palju on Eestis metsamaad?";
+  const { store, run } = storeHarness({
+    now: () => EXPIRY_T0,
+    scope: { question },
+    answerSearch: async () => ({
+      query: question,
+      answer: { title: "Eesti metsamaa", intro: "Avalik vastus." },
+      sources: [],
+    }),
+  });
+  const { id, key } = jobId("job-public-query");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: question }, clientKey: "client-1", run });
+    const body = await settleJob(store, id, key);
+    const card = body.events.find(({ event }) => event.type === "answer").event.result;
+    assert.equal(card.query, question);
+    assert.equal(card.answer.title, "Eesti metsamaa");
   } finally {
     await store.close();
   }

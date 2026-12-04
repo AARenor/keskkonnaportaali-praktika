@@ -66,8 +66,8 @@ function sameAskedQuestion(askedKey, canonicalKey) {
 
 export function answerHeading(result, askedQuery) {
   const title = typeof result?.answer?.title === "string" ? result.answer.title : "";
-  if (!title) return title;
   const asked = String(askedQuery || "").replace(/\s+/gu, " ").trim().slice(0, 180);
+  if (!title) return asked;
   const canonical = String(result?.query || "").replace(/\s+/gu, " ").trim();
   if (!asked || !canonical) return title;
   const askedKey = comparable(asked);

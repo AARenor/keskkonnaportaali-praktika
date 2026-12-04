@@ -229,29 +229,35 @@ test("a lost create acknowledgement polls the same credentials and never starts 
   assert.equal(h.cancels().length, 0);
 });
 
-test("a create answered 502 with an HTML body polls the same credentials instead of failing", async () => {
-  let pollIndex = 0;
-  const h = harness((call) => {
-    if (call.url === SEARCH_JOB_CREATE_PATH) return response(502, "<html><body>502 Bad gateway</body></html>");
-    pollIndex += 1;
-    if (pollIndex === 1) return jobReply(call, { state: "running", events: [{ seq: 1, event: resultsEvent() }] });
-    return jobReply(call, { state: "complete", events: [{ seq: 2, event: answerEvent() }] });
+for (const status of [408, 502]) {
+  test(`a create answered ${status} with an HTML body polls the same credentials instead of failing`, async () => {
+    let pollIndex = 0;
+    const h = harness((call) => {
+      if (call.url === SEARCH_JOB_CREATE_PATH) return response(status, "<html><body>Proxy error</body></html>");
+      pollIndex += 1;
+      if (pollIndex === 1) return jobReply(call, { state: "running", events: [{ seq: 1, event: resultsEvent() }] });
+      return jobReply(call, { state: "complete", events: [{ seq: 2, event: answerEvent() }] });
+    });
+
+    const delivered = [];
+    const statuses = [];
+    const answer = await withDeadline(h.run({
+      onEvent: (event) => delivered.push(event),
+      onResponse: (reply) => statuses.push(reply.status),
+    }));
+
+    assert.equal(answer.type, "answer");
+    assert.deepEqual(delivered.map((event) => event.type), ["results", "answer"]);
+    assert.deepEqual(statuses, [status, 200, 200]);
+    assert.equal(h.creates().length, 1);
+    assert.equal(h.cryptoImpl.uuidCalls, 1);
+    assert.deepEqual(h.polls().map((call) => call.body), [
+      { job_id: UUID, job_key: JOB_KEY, after: 0 },
+      { job_id: UUID, job_key: JOB_KEY, after: 1 },
+    ]);
+    assert.equal(h.cancels().length, 0);
   });
-
-  const delivered = [];
-  const answer = await withDeadline(h.run({ onEvent: (event) => delivered.push(event) }));
-
-  assert.equal(answer.type, "answer");
-  assert.deepEqual(delivered.map((event) => event.type), ["results", "answer"]);
-  assert.equal(h.creates().length, 1);
-  assert.equal(h.cryptoImpl.uuidCalls, 1);
-  assert.equal(h.polls().length, 2);
-  for (const call of h.polls()) {
-    assert.equal(call.body.job_id, UUID);
-    assert.equal(call.body.job_key, JOB_KEY);
-  }
-  assert.equal(h.cancels().length, 0);
-});
+}
 
 test("a create timeout and a missing job report an unconfirmed start", async () => {
   const h = harness((call) => {

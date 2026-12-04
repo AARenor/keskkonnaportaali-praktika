@@ -278,7 +278,7 @@ const SEARCH_DOCUMENTS = [
     summary:
       "GeoServeri kaudu avaldatakse registrite ruumikihte WMS/WFS-teenustena.",
     content:
-      "Geoserveri kaardikihte saab vaadata ja alla laadida Keskkonnaportaali Andmed ja kaart kaardirakenduses (https://register.keskkonnaportaal.ee/register; Shapefile, GeoJSON, TAB formaatides).\nEELISe andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/eelis/ows?).\nMetsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/metsaregister/ows?).",
+      "Geoserveri kaardikihte saab vaadata ja alla laadida Keskkonnaportaali Andmed ja kaart kaardirakenduses (https://register.keskkonnaportaal.ee/register; Shapefile, GeoJSON, TAB formaatides).\nEELISe andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/eelis/ows?).\nMetsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (https://gsavalik.envir.ee/geoserver/metsaregister/ows?).\nEELISe andmete kasutamiseks WMS/WFS kujul tuleb kasutada GIS tarkvaras aadressi: https://gsavalik.envir.ee/geoserver/eelis/ows? mis lisab olenevalt serveri tüübi valikust WMS või WFS serveri ühenduse. Sellisel kujul saab kõik WMS või WFS kihid loeteluna, kust kasutaja saab konkreetseid kihte ise valida.",
     _catalogueReviewedAt: "2026-12-04T00:00:00.000Z",
     answer:
       "Ruumilise küsimuse puhul tuleb teada õiget tööruumi ja kihi nime ning kasutada võimalikult täpset ruumi- või atribuudifiltrit; avalikest kihtidest võivad tundlikud liigiandmed puududa.",

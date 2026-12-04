@@ -20,10 +20,6 @@
 const EVENT_TYPES = new Set(["results", "draft", "answer"]);
 // A poll may be retried: the work behind it keeps running untouched.
 const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
-// A create answered like this may still have been accepted upstream, so the same
-// id and key are polled instead of assuming nothing started. 429 (capacity) and
-// 503 (store closed) are definite refusals and are handled separately.
-const CREATE_UNCERTAIN_STATUSES = new Set([408, 500, 502, 504]);
 const CANCELLED_STATES = new Set(["cancelled", "canceled", "aborted"]);
 const EXPIRED_STATES = new Set(["expired", "timeout", "timed_out"]);
 const FAILED_STATES = new Set(["failed", "error"]);
@@ -484,10 +480,9 @@ export async function readSearchJob(options = {}) {
         throw new SearchJobError("Otsingutöö päring erineb juba käivitatud otsingust.", { code: "job_conflict", status: 409 });
       }
       if (!created.ok) {
-        // A 4xx never reached the store's admission, so it proves no job exists.
-        // A 5xx can come from an edge that swallowed an accepted create, so it
-        // only counts as a refusal when the application's own code says so.
-        const definitive = created.status < 500 || appRefusal(created.data);
+        // A proxy timeout or server error can hide an accepted create. Only
+        // poll the original job; an explicit application refusal still wins.
+        const definitive = appRefusal(created.data) || (created.status < 500 && created.status !== 408);
         if (!definitive) {
           // The store may already have accepted this create, so the same
           // credentials are polled and a second job is never created.

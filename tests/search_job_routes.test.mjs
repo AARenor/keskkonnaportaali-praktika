@@ -543,6 +543,12 @@ test("public jobs separate volunteered owner context from private-person lookups
     assert.ok(created.status < 400, `job creation failed: ${created.status}`);
     const { events } = await drainJob(port, origin, { id, key, budgetMs: 35_000 });
     const answerEvent = events.find((event) => event.type === "answer");
+    const retained = JSON.stringify(events);
+    if (item.public) {
+      assert.doesNotMatch(retained, /ostsin|mulle kuulub|soetasin/iu, "volunteered context must not enter replay events");
+    } else {
+      assert.doesNotMatch(retained, /liira|tolven/iu, "private names must not enter replay events");
+    }
     assert.ok(answerEvent, `no answer event for ${item.query}`);
     const result = answerEvent.result;
     assert.ok(result?.answer);

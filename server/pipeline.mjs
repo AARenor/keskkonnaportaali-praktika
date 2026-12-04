@@ -12,6 +12,7 @@ import {
 import { generateGroundedAnswer } from "./llm.mjs";
 import { assertAnswerAddressesQuery } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources } from "./evidence-pack.mjs";
+import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
 import { composeEelisEmajogiPublicWatercourseResponse, composeEelisNaturaSiteResponse } from "./eelis.mjs";
@@ -76,6 +77,7 @@ import {
   forestryIntentServiceDocumentIds,
 } from "./search_selectors.mjs";
 import {
+  forestEvidenceIntent,
   isAllEnvironmentSearchEnabled,
   normalize,
   queryTerms,
@@ -1064,6 +1066,23 @@ export async function createPortalDraft(query, {
     : draft.evidence?.answerable === true
       ? finalizeVisibleAnswerWitnesses(draft, retrievalQuery, evidencePack)
       : attachEvidenceExcerpts(draft, retrievalQuery, evidencePack);
+  const registryWitness = evidencePack.roleWitnesses["forest-register-access"];
+  const registryEntry = registryWitness && evidencePack.entries.find((entry) => (
+    evidencePack.bindings[entry.citation]?.witnessKey === registryWitness.witnessKey
+  ));
+  if (!compoundPlan && evidencePack.complete && registryEntry
+    && finalized.answer?.introCitations?.[0] === registryEntry.citation
+    && hasForestRegisterWfsProcedureEvidence(registryEntry.content)) {
+    const answer = composeForestRegisterWfsProcedure(finalized.answer);
+    if (answer) {
+      const procedure = finalizeVisibleAnswerWitnesses({ ...finalized, answer }, retrievalQuery, evidencePack);
+      if (answerCardAnswersQuery(procedure, retrievalQuery)
+        && answersForestRegisterWfsProcedure(procedure.answer)
+        && answerClaimsHaveVisibleWitnesses(procedure)) {
+        return { ...procedure, evidence: { ...procedure.evidence, forestRegisterWfsProcedure: true } };
+      }
+    }
+  }
   const asksReviewDuration = isNoticeReviewDurationQuestion(retrievalQuery);
   const asksFilingAndDuration = asksReviewDuration && asksNoticeFilingProcedure(retrievalQuery);
   if (asksFilingAndDuration && finalized.evidence?.intentTemplate === true) {
@@ -1480,6 +1499,19 @@ async function searchWithinBudget(cleanQuery, {
         visibleCheck = checkVisible(modelDraft);
       }
     }
+    if (!visibleCheck && deterministicDraft.evidence.forestRegisterWfsProcedure) {
+      // Keep grounded model text and add only instructions it did not provide.
+      // The completed card must cross the same visible evidence gate.
+      const answer = composeForestRegisterWfsProcedure(modelDraft.answer, deterministicDraft.answer.introCitations);
+      if (!answer) {
+        visibleCheck = "forest-wfs-endpoint-missing";
+      } else if (answer !== modelDraft.answer) {
+        modelDraft = rebindAnswerCitationsToVisibleWitnesses(attachEvidenceExcerpts({
+          ...modelDraft, answer,
+        }, retrievalQuery, evidencePack));
+        visibleCheck = checkVisible(modelDraft);
+      }
+    }
     visibleRejected = Boolean(visibleCheck);
     draft = visibleRejected ? withoutRawLawSection(deterministicDraft) : modelDraft;
   } else {
@@ -1495,11 +1527,18 @@ async function searchWithinBudget(cleanQuery, {
   // answer (a reviewed figure) stays; structured figure and law cards stay.
   if (SOURCE_EXTRACT_EYEBROWS.has(draft.answer?.eyebrow)
     && INTENT_REJECTION.test((!llmResult.answer || visibleRejected) ? attemptCheckCode(visibleCheck, llmResult.attempt) || "" : "")) {
-    let cardAnswers = true;
-    try {
-      assertAnswerAddressesQuery([draft.answer.intro, ...(draft.answer.parts || []).map((part) => part.text)].join(" "), retrievalQuery);
-    } catch {
-      cardAnswers = false;
+    let cardAnswers;
+    if (isForestRegisterAccessIntent(forestEvidenceIntent(retrievalQuery)?.kind)) {
+      cardAnswers = evidencePack?.complete === true
+        && answerClaimsHaveVisibleWitnesses(draft)
+        && answerCardAnswersQuery(draft, retrievalQuery);
+    } else {
+      cardAnswers = true;
+      try {
+        assertAnswerAddressesQuery([draft.answer.intro, ...(draft.answer.parts || []).map((part) => part.text)].join(" "), retrievalQuery);
+      } catch {
+        cardAnswers = false;
+      }
     }
     if (!cardAnswers) {
       draft = { ...draft, answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" }, clarification: null };
@@ -1901,6 +1940,16 @@ export async function searchEnvironmentLive(query, options = {}) {
     return publicResponse(composeScopeResponse(queryInput.ok ? queryInput.query : "", directAssessment), { now: startedAt });
   }
   const cleanQuery = queryInput.query;
+  // Matching and privacy always use the security canonical form. Only the
+  // caller's own public response may echo ordinary, bounded human spelling.
+  const displayQuery = typeof query === "string" && !/[\p{C}]/u.test(query)
+    ? query.normalize("NFC").replace(/\s+/gu, " ").trim()
+    : "";
+  const echoDisplayQuery = (response) => displayQuery
+    && displayQuery.length <= queryInput.maximumLength
+    && response?.query === cleanQuery
+    ? carryCopyBound({ ...response, query: displayQuery }, response[ANSWER_SOURCE_EXPIRY])
+    : response;
   const assessmentInput = canonicalizePublicSearchQuery(options.assessmentQuery ?? cleanQuery);
   const retrievalInput = canonicalizePublicSearchQuery(options.retrievalQuery ?? cleanQuery);
   if (!assessmentInput.ok || !retrievalInput.ok) {
@@ -1968,7 +2017,7 @@ export async function searchEnvironmentLive(query, options = {}) {
     const copyBound = draft?.[ANSWER_SOURCE_EXPIRY];
     acceptedGroundedDraft = carryCopyBound(structuredClone(draft), copyBound);
     if (typeof options.onDraft === "function") {
-      options.onDraft(carryCopyBound(structuredClone(acceptedGroundedDraft), copyBound));
+      options.onDraft(echoDisplayQuery(carryCopyBound(structuredClone(acceptedGroundedDraft), copyBound)));
     }
   };
   const capturePrivateDraft = (draft) => {
@@ -1999,7 +2048,7 @@ export async function searchEnvironmentLive(query, options = {}) {
   const configuredDeadlineMs = configuredAnswerBudgetMs();
   const absoluteDeadline = Number(options.deadlineAt) || startedAt + configuredDeadlineMs;
   if (absoluteDeadline <= Date.now()) {
-    return searchTimeoutFallback(cleanQuery, canonicalFallbackOptions);
+    return echoDisplayQuery(searchTimeoutFallback(cleanQuery, canonicalFallbackOptions));
   }
   const deadlineMs = Math.max(1, Math.min(configuredDeadlineMs, absoluteDeadline - Date.now()));
   const controller = new AbortController();
@@ -2039,11 +2088,11 @@ export async function searchEnvironmentLive(query, options = {}) {
     }
     return bestAvailableFallback("source-error");
   });
-  return settleWithinDeadline(
+  return echoDisplayQuery(await settleWithinDeadline(
     operation,
     deadlineMs,
     () => bestAvailableFallback("deadline"),
     controller,
     { onBackgroundCleanup: options.onBackgroundCleanup },
-  );
+  ));
 }

@@ -18,7 +18,9 @@ const EELIS_WFS = "https://gsavalik.envir.ee/geoserver/eelis/ows?";
 // publisher's current GeoServer page, including its generic map download.
 const MAP_PASSAGE = "Geoserveri kaardikihte saab vaadata ja alla laadida Keskkonnaportaali Andmed ja kaart kaardirakenduses (Shapefile, GeoJSON, TAB formaatides)";
 const FOREST_PASSAGE = `Metsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (${FOREST_WFS})`;
-const EELIS_EXAMPLE = `EELISe andmete kasutamiseks WMS/WFS kujul tuleb kasutada GIS tarkvaras aadressi: ${EELIS_WFS} mis lisab olenevalt serveri tüübi valikust WMS või WFS serveri ühenduse.`;
+const EELIS_EXAMPLE_LEAD = "EELISe andmete kasutamiseks WMS/WFS kujul tuleb kasutada GIS tarkvaras aadressi:";
+const EELIS_EXAMPLE = `${EELIS_EXAMPLE_LEAD} ${EELIS_WFS} mis lisab olenevalt serveri tüübi valikust WMS või WFS serveri ühenduse.`;
+const LAYER_SELECTION = "Sellisel kujul saab kõik WMS või WFS kihid loeteluna, kust kasutaja saab konkreetseid kihte ise valida.";
 
 function corpusGeoServer({ map = true, forest = true, forestEndpoint = FOREST_WFS, robots = "allowed", html = "<main><p>Allikas</p></main>" } = {}) {
   const observedAt = new Date(Date.now() - 1_000).toISOString();
@@ -28,6 +30,7 @@ function corpusGeoServer({ map = true, forest = true, forestEndpoint = FOREST_WF
     `EELISe andmeid saab kasutada WMS/WFS ruumiandmeteenustena (${EELIS_WFS})`,
     ...(forest ? [`Metsaregistri andmeid saab kasutada WMS/WFS ruumiandmeteenustena (${forestEndpoint})`] : []),
     EELIS_EXAMPLE,
+    LAYER_SELECTION,
   ].join(" ");
   const hash = createHash("sha256").update(content).digest("hex");
   const policy = observeSourcePolicy({
@@ -158,15 +161,114 @@ test("the model sees the relevant section and an EELIS-only reply cannot replace
     },
   });
   assert.ok(receivedPack, "the model-enabled path must actually run");
-  const packed = receivedPack.entries.map((entry) => entry.content).join(" ");
-  assert.match(packed, /Metsaregistri andmeid saab kasutada WMS\/WFS/u);
-  assert.doesNotMatch(packed, /EELISe andmete kasutamiseks/u);
+  const packed = receivedPack.entries.find((entry) => entry.url === GEOSERVER_PAGE)?.content;
+  assert.deepEqual(packed?.split("\n"), [FOREST_PASSAGE, EELIS_EXAMPLE_LEAD, "WFS serveri ühenduse", LAYER_SELECTION]);
+  assert.equal(response.sources.find((source) => source.url === GEOSERVER_PAGE)?.evidenceExcerpt, packed);
+  assert.doesNotMatch(packed, /\/geoserver\/eelis\/ows/iu);
   const text = answerText(response);
   assert.match(text, /metsaregis/iu);
   assert.match(text, /wfs/iu);
   assert.doesNotMatch(text, /\/geoserver\/eelis\/ows/iu);
   const citations = new Set([...(response.answer.introCitations || []), ...(response.answer.parts || []).flatMap((part) => part.citations)]);
   assert.ok(response.sources.some((source) => source.url === GEOSERVER_PAGE && citations.has(source.citation)));
+});
+
+for (const modelAnswer of [null, FOREST_PASSAGE]) {
+  test(`a first time user can connect to the forest WFS with ${modelAnswer ? "a short model answer" : "no model"}`, async () => {
+    const query = "Kuidas saaksin metsaregistri WFS kihid GIS programmis kasutusele võtta?";
+    const items = ranking(query);
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { total: items.length, items },
+      useCache: false,
+      deadlineAt: Date.now() + 15_000,
+      recordSearch: async () => {},
+      generateAnswer: async () => ({
+        answer: modelAnswer ? { eyebrow: "Allikapõhine vastus", title: query, intro: modelAnswer, introCitations: [1], parts: [], note: "" } : null,
+        acceptedClaims: [],
+        attempt: { status: modelAnswer ? "accepted" : "degraded" },
+      }),
+    });
+    const text = answerText(response);
+    assert.match(text, /(?:gis|qgis)/iu);
+    assert.match(text, /wfs/iu);
+    assert.ok(text.includes(FOREST_WFS));
+    assert.match(text, /ühend/iu);
+    assert.match(text, /(?:sisest|kleebi|kopeer)/iu);
+    assert.match(text, /\bvali\w*[^.!?\n]*\bkih[ti]\w*/iu);
+    assert.ok(response.answer.parts.some((part) => /\bWFS\b/iu.test(part.title)));
+    assert.doesNotMatch(text, /\/geoserver\/eelis\/ows/iu);
+    const cited = new Set([...(response.answer.introCitations || []), ...(response.answer.parts || []).flatMap((part) => part.citations)]);
+    assert.ok(response.sources.some((source) => source.url === GEOSERVER_PAGE && cited.has(source.citation)));
+  });
+}
+
+for (const [query, expectsSteps] of [
+  ["Mis URL tuleb sisestada, kui lisan Metsaregistri WFS teenuse?", false],
+  ["Mis URL tuleb sisestada ja kuidas lisan Metsaregistri WFS teenuse?", true],
+]) {
+  test(`address question ${expectsSteps ? "with explicit steps" : "with a setup clause"} has the requested scope`, async () => {
+    const items = ranking(query);
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { total: items.length, items },
+      useCache: false,
+      deadlineAt: Date.now() + 15_000,
+      recordSearch: async () => {},
+      generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "degraded" } }),
+    });
+    assert.ok(answerText(response).includes(FOREST_WFS));
+    const source = response.sources.find((item) => item.url === GEOSERVER_PAGE);
+    assert.ok(source);
+    if (expectsSteps) {
+      assert.match(answerText(response), /\bvali\w*[^.!?\n]*\bkih[ti]\w*/iu);
+      assert.ok(source.evidenceExcerpt.includes(LAYER_SELECTION));
+    } else {
+      assert.deepEqual(response.answer.parts, []);
+      assert.equal(source.evidenceExcerpt, FOREST_PASSAGE);
+    }
+  });
+}
+
+for (const hasLayerStep of [false, true]) {
+  test(`grounded model wording is kept ${hasLayerStep ? "without duplicating a complete guide" : "with its missing layer step added"}`, async () => {
+    const query = "Kuidas kasutada metsaregistri WFS teenust kaarditarkvaras?";
+    const items = ranking(query);
+    const connection = "Sisesta serveriaadress ühenduse seadetesse (GIS tarkvaras).";
+    const layers = "Märgi loetelus sobivad kihid.";
+    const intro = `${FOREST_PASSAGE}. ${connection}${hasLayerStep ? ` ${layers}` : ""}`;
+    let validation;
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { total: items.length, items },
+      useCache: false,
+      deadlineAt: Date.now() + 15_000,
+      recordSearch: async () => {},
+      generateAnswer: async (_query, draft, options) => {
+        validation = validateGroundedAnswer({ intro, intro_citations: [1], parts: [] }, draft, query, options.evidencePack);
+        return { ...validation, attempt: { status: validation.answer ? "accepted" : "degraded" } };
+      },
+    });
+    assert.ok(validation?.answer, validation?.rejectionDetail || "expected grounded model output");
+    assert.equal(response.answer.intro, intro);
+    if (hasLayerStep) {
+      assert.deepEqual(response.answer.parts, []);
+    } else {
+      const addition = response.answer.parts.map((part) => part.text).join(" ");
+      assert.match(addition, /\bvali\w*[^.!?\n]*\bkih[ti]\w*/iu);
+      assert.doesNotMatch(addition, /sisesta/iu);
+    }
+  });
+}
+
+test("a WMS request does not receive WFS instructions", async () => {
+  const query = "Kuidas kasutada metsaregistri WMS teenust GISis?";
+  const items = ranking(query);
+  const response = await searchEnvironmentLive(query, {
+    searchResults: { total: items.length, items },
+    useCache: false,
+    deadlineAt: Date.now() + 15_000,
+    recordSearch: async () => {},
+    generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "degraded" } }),
+  });
+  assert.doesNotMatch(answerText(response), /WFS\s+ühend/iu);
 });
 
 test("a mixed request keeps both the download route and the forest WFS", async () => {

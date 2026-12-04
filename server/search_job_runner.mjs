@@ -12,11 +12,26 @@
 import { officialCitationUrlEligibility } from "./citation-policy.mjs";
 import { projectSearchListingCopy, stablePublicResultId } from "./retrieval_listing.mjs";
 import { sourceComparisonWitnessKey, sourceEvidenceBinding } from "./source-identity.mjs";
+import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
+import { minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
   publicationCopyExpiry,
   withholdPublicationCopy,
 } from "./search_public_response.mjs";
+
+// Detached events are shared replay data, not the requesting browser's own
+// display state. A privacy rewrite must not be undone by the display echo.
+function privateReplayPayload(payload, { blocked, rewritten }) {
+  if ((!blocked && !rewritten) || !payload?.result) return payload;
+  const result = { ...payload.result };
+  delete result.query;
+  if (rewritten && result.answer && typeof result.answer === "object") {
+    result.answer = { ...result.answer };
+    delete result.answer.title;
+  }
+  return { ...payload, result };
+}
 
 // A public event that carried permitted copied text can be replayed after the
 // publisher's copy window closed. The one bound per event is the earliest
@@ -72,7 +87,7 @@ function listingCopyExpiry(listing, rawItems, now) {
   if (!Array.isArray(listing.items) || listing.items.length !== rawItems.length) return 0;
   const links = withholdPublicationCopy({ searchResults: listing }).searchResults.items;
   if (links.length !== rawItems.length) return 0;
-  const visible = [];
+  let expiresAt = null;
   const seen = new Map();
   for (let index = 0; index < rawItems.length; index += 1) {
     const source = rawItems[index];
@@ -102,9 +117,26 @@ function listingCopyExpiry(listing, rawItems, now) {
       && (previous.summary !== summary || previous.binding !== copy?.binding
         || !sameEvidenceSnapshot(previous.source, source))) return 0;
     if (!previous) seen.set(witness, { source, summary, binding: copy?.binding });
-    if (summary) visible.push(source);
+    if (summary) {
+      // Only a verified, fetched explanatory page has an independent snippet
+      // permission: its seven-day evidence age does not revoke the publisher's
+      // allowed navigation text. Live observations and other typed or unknown
+      // sources keep their own freshness deadline, including numeric snippets.
+      const publisherPage = copy.scope === "policy"
+        && (copy.policy?.contentKind === "fetched-html" || copy.policy?.contentKind === "fetched-pdf")
+        && (source.retrieval === "approved-page-hydration" || source.retrieval === "official-federated-search")
+        && source.evidencePolicy === "versioned"
+        && source.freshness?.class === "cached-official-page"
+        && source.freshness?.basis === "retrieved-at"
+        && !source._evidenceObservedAt && !source._evidenceValidFrom && !source._evidenceValidUntil
+        && !source.dataAsOf;
+      const deadline = publisherPage
+        ? Date.parse(String(copy.policy.directives.unavailableAfter || ""))
+        : publicationCopyExpiry({ sources: [source] });
+      expiresAt = earliestBound(expiresAt, deadline);
+    }
   }
-  return publicationCopyExpiry({ sources: visible });
+  return expiresAt;
 }
 
 // The answer carries its own expiry. A listing adds only the windows behind the
@@ -174,14 +206,21 @@ export function createSearchJobRun({
   transportReserveMs = 0,
 } = {}) {
   const { filters } = scope;
+  const original = canonicalizePublicSearchQuery(scope.question);
+  const minimized = original.ok ? minimizePublicProviderQuery(scope.question) : "";
+  const minimizedInput = canonicalizePublicSearchQuery(minimized);
+  const replayPrivacy = {
+    blocked: Boolean(scope.blockedAssessment),
+    rewritten: Boolean(original.ok && minimizedInput.ok && original.query !== minimizedInput.query),
+  };
   return async function run({ signal, emit }) {
     const startedAt = now();
     const deadlineAt = listingDeadline(startedAt);
     if (scope.blockedAssessment) {
-      // Exactly the safe pair the streaming routes send, and nothing ran.
+      // The refusal is retained for replay, unlike the synchronous stream.
       const payload = blockedPayload(scope);
       emit("results", { searchResults: payload.searchResults });
-      emit("answer", { result: payload });
+      emit("answer", privateReplayPayload({ result: payload }, replayPrivacy));
       return;
     }
 
@@ -224,10 +263,11 @@ export function createSearchJobRun({
       // replacement. The bound is read before the symbol is stripped and then
       // travels only as the store's own argument.
       const emitEvent = (type, payload) => {
-        const options = expiryOptionsFor({ payload, rawListing, now: now() });
-        const clean = payload?.result
-          ? { ...payload, result: withoutExpirySymbol(payload.result) }
-          : payload;
+        const safePayload = privateReplayPayload(payload, replayPrivacy);
+        const options = expiryOptionsFor({ payload: safePayload, rawListing, now: now() });
+        const clean = safePayload?.result
+          ? { ...safePayload, result: withoutExpirySymbol(safePayload.result) }
+          : safePayload;
         emit(type, clean, options);
       };
       await flow({

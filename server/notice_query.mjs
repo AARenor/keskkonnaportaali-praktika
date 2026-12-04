@@ -18,13 +18,13 @@ const PLANNED_WORD = /^(?:plaani|plaanit|planeeri|kavanda|kavats)[a-z]*$/u;
 // when the request is reduced to the public filing question.
 const FILING_CONTEXT_WORDS = new Set([
   "ma", "mina", "me", "meie", "minu", "mu", "oma", "enda", "endale", "mulle", "meile",
-  "mul", "meil", "olen", "oleme", "on", "kuulub", "metsaomanik", "omanik",
+  "mul", "meil", "olen", "oleme", "on", "kuulub", "oman", "metsaomanik", "omanik",
   "ostsin", "ostsime", "soetasin", "soetasime", "sain", "saime", "parisin", "parisime",
   "emalt", "isalt", "vanemalt", "vanaemalt", "vanaisalt", "perelt", "perekonnalt",
   "mets", "metsa", "metsas", "metsast", "metsale", "metsamaa", "metsamaad", "metsamaal",
-  "metsamaatuki", "metsakinnistu", "metsakinnistul", "metsatuki", "metsatukil", "kinnistu",
+  "metsamaatuki", "metsakinnistu", "metsakinnistul", "metsatukk", "metsatuki", "metsatukil", "kinnistu",
   "uus", "uue", "asja", "hiljuti", "uhe", "uks", "vaikese", "veidi", "osa", "moned", "paar",
-  "puu", "puud", "puid", "puidu", "sealt", "seal", "seda", "selle", "sellelt",
+  "puu", "puud", "puid", "puidu", "sealt", "seal", "seda", "selle", "sellelt", "kust",
   "talvel", "suvel", "sugisel", "kevadel", "jargmisel", "tuleval", "sel", "aastal",
   "plaanin", "plaanime", "planeerin", "kavatsen", "kavatseme", "soovin", "soovime",
   "tahan", "tahaksin", "sooviksin", "motlen", "motleme",
@@ -32,10 +32,17 @@ const FILING_CONTEXT_WORDS = new Set([
   "langetada", "langetama", "maha", "votta", "teha", "ja", "ning",
 ]);
 const FILING_CONTEXT_SELF_WORDS = new Set([
-  "ma", "mina", "me", "meie", "minu", "mu", "oma", "enda", "endale", "mulle", "meile", "mul", "meil",
+  "ma", "mina", "me", "meie", "minu", "mu", "oma", "enda", "endale", "mulle", "meile", "mul", "meil", "oman",
   "ostsin", "ostsime", "soetasin", "soetasime", "sain", "saime", "parisin", "parisime",
 ]);
 const FILING_QUESTION_START = /\b(?:kuidas|kuhu|kus|kust|mida|mis|milline|millised|millise|millist|milliseid|kas)\b/iu;
+
+// A relative clause can contain "kust" before the actual question. Prefer a
+// question beginning a later sentence, while retaining the same-sentence form.
+function filingQuestionStart(value) {
+  const sentence = /[.!;]\s*(kuidas|kuhu|kus|kust|mida|mis|milline|millised|millise|millist|milliseid|kas)\b/iu.exec(value);
+  return sentence ? sentence.index + sentence[0].length - sentence[1].length : value.search(FILING_QUESTION_START);
+}
 
 // These complete, generic phrases can otherwise look like a two-token name.
 // The forest noun and all unconsumed context still reach the privacy checks.
@@ -58,7 +65,7 @@ function hasPlannedForestContext(words) {
 
 function personalPreamble(query) {
   if (typeof query !== "string" || query.length > 180) return null;
-  const questionAt = query.search(FILING_QUESTION_START);
+  const questionAt = filingQuestionStart(query);
   if (questionAt <= 0) return null;
   const context = query.slice(0, questionAt);
   const words = context.toLocaleLowerCase("et").normalize("NFD").replace(/\p{Diacritic}/gu, "").match(/[a-z]+/gu) || [];
@@ -71,14 +78,23 @@ export function volunteeredNoticePersonalPreamble(query) {
   return personalPreamble(query) !== null;
 }
 
+// Closed inflection set: only generic filing objects, never names, parcels or
+// legal conditions. These words still need an explicit filing speech act.
+const FILING_OBJECT_WORDS = new Set([
+  "metsateatis", "metsateatise", "metsateatist", "metsateatised", "metsateatisi",
+  "teatis", "teatise", "teatist", "teatised", "teatisi",
+  "dokument", "dokumendi", "dokumenti", "dokumendid", "dokumente",
+  "paber", "paberi", "paberit", "paberid", "pabereid",
+  "vorm", "vormi", "vormid", "vorme",
+]);
+
 const REPORT_QUESTION_WORDS = new Set([
-  "kuidas", "kuhu", "kus", "kust", "mis", "mida", "milline", "millise", "millist", "milliseid",
+  "kuidas", "kuhu", "kus", "kust", "mis", "mida", "milline", "millise", "millist", "millised", "milliseid",
   "voi", "ja", "ning", "ma", "mina", "me", "meie", "oma",
   "selle", "sellest", "seda", "pean", "peaksin", "peame", "peaksime", "saan", "saame",
   "saab", "tuleb", "voin", "voime", "voiksin", "enne", "riigile", "riiki", "ametile",
-  "ametiasutusele", "asutusele", "keskkonnaametile", "metsateatis", "metsateatise",
-  "metsateatist", "teatis", "teatise", "teatist", "dokumendi", "dokumenti", "dokumente",
-  "vormi", "teada", "anda", "andma", "annan", "esitan", "esitame", "esitada", "esitama",
+  "ametiasutusele", "asutusele", "keskkonnaametile", "vaja", "on", "see",
+  "teada", "anda", "andma", "annan", "esitan", "esitame", "esitada", "esitama", "esitatakse",
   "teha", "palun",
 ]);
 
@@ -91,7 +107,7 @@ export function volunteeredNoticeFilingCandidate(query) {
   }
   const text = query.toLocaleLowerCase("et").normalize("NFD").replace(/\p{Diacritic}/gu, "");
   if (/[^a-z\s.,!?;]/u.test(text) || (text.match(/\?/gu) || []).length > 1) return null;
-  const questionAt = text.search(FILING_QUESTION_START);
+  const questionAt = filingQuestionStart(text);
   if (questionAt <= 0) return null;
   const context = text.slice(0, questionAt);
   if (/[?!]/u.test(context)) return null;
@@ -102,11 +118,11 @@ export function volunteeredNoticeFilingCandidate(query) {
   const privacyQuery = withoutReviewedOwnerContext(query);
   if (contextWords.some((word) => /^(?:naabr|voora|teise|kellegi|tema|sobra|sober|kahjust|ebaseadus|loppetatud|lopetatud)/u.test(word))
     || hasEarlyNamedPersonSensitiveAssociation(privacyQuery) || hasEarlyBoundedNamedPrivateAssetAssociation(privacyQuery)) return null;
-  if (questionWords.some((word) => !REPORT_QUESTION_WORDS.has(word) && !REPORT_WORD.test(word))) return null;
+  if (questionWords.some((word) => !REPORT_QUESTION_WORDS.has(word) && !FILING_OBJECT_WORDS.has(word) && !REPORT_WORD.test(word))) return null;
   const asksReporting = questionWords.some((word) => REPORT_WORD.test(word))
     || (questionWords.includes("teada") && questionWords.some((word) => ["anda", "andma", "annan"].includes(word)))
-    || (questionWords.some((word) => ["esitan", "esitame", "esitada", "esitama"].includes(word))
-      && questionWords.some((word) => ["metsateatis", "metsateatise", "metsateatist", "teatis", "teatise", "teatist", "mida", "mis", "milline", "millise", "millist", "milliseid"].includes(word)));
+    || (questionWords.some((word) => ["esitan", "esitame", "esitada", "esitama", "esitatakse"].includes(word))
+      && questionWords.some((word) => FILING_OBJECT_WORDS.has(word) || ["mida", "mis", "milline", "millise", "millist", "millised", "milliseid"].includes(word)));
   return asksReporting ? "Kuidas esitada metsateatist?" : null;
 }
 
@@ -150,11 +166,11 @@ export function volunteeredNoticeProtectedQuestionCandidate(query) {
 // Every other word stays for the central private-person classifier, and the
 // public report question has already been fully consumed by the grammar above.
 export function volunteeredNoticePrivacyResidual(query) {
-  const questionAt = query.search(FILING_QUESTION_START);
+  const questionAt = filingQuestionStart(query);
   if (questionAt <= 0) return null;
   return withoutReviewedOwnerContext(query.slice(0, questionAt))
     .replace(/(?<!\p{L})maha\s+(?:v[õo]tta|raiuda|raiuma|langetada|langetama)(?!\p{L})/giu, " ")
-    .replace(/(?<!\p{L})(?:ma|mina|me|meie|mul|mulle|olen|oleme|kuulub|ostsin|ostsime|soetasin|soetasime|sain|saime|p[äa]risin|p[äa]risime|plaanin|plaanime|planeerin|kavatsen|kavatseme|soovin|soovime|tahan|tahaksin|sooviksin|m[õo]tlen|m[õo]tleme|raiuda|raiun|raiuma|raiumist|langetada|langetama)(?!\p{L})/giu, " ");
+    .replace(/(?<!\p{L})(?:ma|mina|me|meie|mul|mulle|olen|oleme|kuulub|oman|ostsin|ostsime|soetasin|soetasime|sain|saime|p[äa]risin|p[äa]risime|plaanin|plaanime|planeerin|kavatsen|kavatseme|soovin|soovime|tahan|tahaksin|sooviksin|m[õo]tlen|m[õo]tleme|raiuda|raiun|raiuma|raiumist|langetada|langetama)(?!\p{L})/giu, " ");
 }
 
 

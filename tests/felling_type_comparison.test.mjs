@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, before, test } from "node:test";
-import { comparisonSubjects } from "../server/comparison_query.mjs";
+import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "../server/comparison_query.mjs";
 import { FOREST_LAWS, refreshForestLaws, resetForestLawsForTests } from "../server/law-texts.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
@@ -110,6 +110,11 @@ test("natural three way felling comparisons promote the current statute and expl
     "Kas uuendusraie tähendab sama mis lageraie? Mille poolest erinevad need harvendusraiest?",
     "Võrdle lageraiete, harvendusraiete ja uuendusraiete eesmärke.",
     "Kuidas eristada harvendusraiet, uuendusraiet ja lageraiet lihtsas keeles?",
+    "Kas lageraie läheb uuendusraie alla ning mille poolest erineb see harvendusraiest?",
+    "Kas lageraie liigitub uuendusraie alla ning kuidas erineb see harvendusraiest?",
+    "Kas lageraie on uuendusraie üks vorm ja kuidas see erineb harvendusraiest?",
+    "Mille poolest erineb harvendusraie lageraiest ja kas viimane on uuendusraie osa?",
+    "Kas lageraie kuulub uuendusraiete hulka ja millest harvendusraie selle poolest erineb?",
   ]) {
     assert.equal(comparisonSubjects(query).length, 3, query);
     const items = rankPublicSearchCandidates(query, [news], { intentDocuments: [raied, lageraie] });
@@ -126,11 +131,22 @@ test("natural three way felling comparisons promote the current statute and expl
   }
 });
 
+test("felling comparisons with restrictions or recommendations do not use the plain taxonomy answer", () => {
+  for (const query of [
+    "Kas lageraie läheb uuendusraie alla ja millised piirangud kehtivad harvendusraiele?",
+    "Kas lageraie on uuendusraie osa ja kas soovitad harvendusraiet?",
+    "Millest erineb harvendusraie lageraiest, kui uuendusraie on kaitsealal lubatud?",
+  ]) {
+    assert.deepEqual(plainFellingTypeComparisonSubjects(query), [], query);
+  }
+});
+
 test("a membership question does not need explicit comparison words", async () => {
   for (const query of [
     "Kas lageraie on uuendusraie?",
     "Kas lageraie on üks uuendusraie liik?",
     "Kas uuendusraieks loetakse lageraiet?",
+    "Kas lageraie läheb uuendusraie alla?",
   ]) {
     const items = rankPublicSearchCandidates(query, [news], { intentDocuments: [raied] });
     const response = await search(query, items);

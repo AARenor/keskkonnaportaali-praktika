@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
-import { forestRegisterAccessPassages } from "./forest_access.mjs";
+import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
@@ -337,6 +337,23 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
         if (JSON.stringify(entries).length > MAX_SERIALIZED) {
           record.optional.pop();
           refresh(record);
+        }
+      }
+    }
+  }
+  // An endpoint remains usable if the optional client instructions are absent
+  // or the publisher's copy budget does not admit every procedural span.
+  const registryWitness = witnesses["forest-register-access"];
+  if (registryWitness && asksForestRegisterWfsProcedure(plan?.kind, normalize(query))) {
+    const record = records.find(({ source }) => source.id === registryWitness.documentId);
+    if (record) {
+      const passages = forestRegisterWfsProcedurePassages(record.source);
+      if (passages.length && passages.every((passage) => record.windows.some(({ text }) => text.includes(passage)))) {
+        const previous = record.entry.content;
+        const expanded = [previous, ...passages].join("\n");
+        if (expanded.length <= MAX_CONTENT) {
+          record.entry.content = expanded;
+          if (JSON.stringify(entries).length > MAX_SERIALIZED) record.entry.content = previous;
         }
       }
     }

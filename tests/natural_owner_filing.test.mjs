@@ -14,6 +14,12 @@ const PUBLIC_FILING_QUERY = "Kuidas esitada metsateatist?";
 const OWNER_QUESTIONS = [
   ["inheritance", "Pärisin vanaisalt metsa ja tahan sealt sügisel puid langetada. Mida ma peaksin enne ametiasutusele esitama ja kust seda teha saab?"],
   ["paraphrase", "Sain emalt metsamaa ja plaanin järgmisel suvel oma metsas puid raiuda. Mis dokumendi pean ametile esitama ja kuidas seda teha saab?"],
+  ["relative clause", "Mul on metsatükk, kust soovin kevadel puid raiuda. Millist dokumenti tuleb ametile esitada?"],
+  ["passive filing", "Oman metsa ja kavatsen seal raie teha. Mis paberit on vaja ja kuidas see esitatakse?"],
+  ["reporting", "Minu metsas plaanin puid langetada. Kuhu ma pean sellest teatama?"],
+  ["plural documents", "Oman metsa ja kavatsen seal raie teha. Millised dokumendid tuleb ametile esitada?"],
+  ["plural forms", "Minu metsas plaanin puid langetada. Milliseid vorme pean ametile esitama?"],
+  ["plural notices", "Mul on mets ja soovin puid raiuda. Kuidas esitada metsateatised?"],
 ];
 
 for (const [label, query] of OWNER_QUESTIONS) {
@@ -51,6 +57,29 @@ for (const [label, query] of OWNER_QUESTIONS) {
     assert.ok(steps.every((part) => part.citations.includes(guide.citation) && guide.evidenceExcerpt.includes(part.text)));
   });
 }
+
+test("filing timeout echoes normal accented spelling without changing matching", async () => {
+  const query = "Mul on metsatükk ja soovin puid raiuda. Kuidas sellest ametile teatada?";
+  assert.equal(noticeFilingCandidate(query), PUBLIC_FILING_QUERY);
+  const response = await searchEnvironmentLive(query, { deadlineAt: 1 });
+  assert.equal(response.query, query);
+});
+
+
+test("relative clause filing never erases another person's property or restrictions", () => {
+  for (const query of [
+    "Mul on metsatükk, kust soovin naabri puid raiuda. Millist dokumenti tuleb ametile esitada?",
+    "Mul on metsatükk, kust soovin kaitsealal puid raiuda. Millist dokumenti tuleb ametile esitada?",
+    "Mul on metsatükk, kust soovin puid raiuda. Millist dokumenti tuleb ametile esitada ja kus asub Liira Tolveni kinnistu?",
+    "Mul on metsatükk 12345:678:9012, kust soovin puid raiuda. Millist dokumenti tuleb ametile esitada?",
+    "Mul on metsatükk ja soovin kaitsealal puid raiuda. Millised dokumendid tuleb ametile esitada?",
+    "Mul on metsatükk ja soovin naabri puid raiuda. Millised dokumendid tuleb ametile esitada?",
+    "Mul on metsatükk ja soovin puid raiuda. Millised dokumendid tuleb ametile esitada ja kus asub Liira Tolveni kinnistu?",
+  ]) {
+    assert.equal(noticeFilingCandidate(query), null, query);
+    assert.notEqual(minimizePublicProviderQuery(query), PUBLIC_FILING_QUERY, query);
+  }
+});
 
 test("a protected forest rule question keeps its qualifier without its personal preamble", () => {
   const query = "Pärisin vanaisalt metsa ja tahan sügisel puid langetada. Millised metsaraie piirangud kehtivad kaitsealal?";
