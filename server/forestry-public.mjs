@@ -498,8 +498,8 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     published: "31.05.2024",
     url: "https://www.riigiteataja.ee/aktilisa/1310/5202/4011/KKM_16012009_m2_Lisa3.pdf",
     tags: ["mets", "puistu", "küps mets", "raieküps mets", "raieküpsus", "arenguklass", "küpsusvanus"],
-    summary: "Metsa arengujärguna tähendab raieküpsus, et selle puistu puud on keskmiselt jõudnud neile arvestatud küpsusvanuseni.",
-    content: "Metsa arengujärguna tähendab raieküpsus, et selle puistu puud on keskmiselt jõudnud neile arvestatud küpsusvanuseni. Metsa korraldamise juhendis on küps mets puistu, mille kaalutud keskmine vanus on võrdne kaalutud keskmise küpsusvanusega või sellest suurem. Selles arenguklassis määrab küpsuse vanus, mitte puude läbimõõt. Arenguklass ei anna iseenesest raieluba.",
+    summary: "Raieküpsus on metsa arengujärk, kus puistu keskmine vanus on jõudnud sellele puistule arvestatud küpsusvanuseni või on sellest suurem.",
+    content: "Raieküpsus on metsa arengujärk, kus puistu keskmine vanus on jõudnud sellele puistule arvestatud küpsusvanuseni või on sellest suurem. Selles võrdluses kasutatakse kaalutud vanuseid, mitte puude läbimõõtu. See lisa ei hinda, kas konkreetses metsas tohib raiuda.",
     locator: "Lisa 3, lk 1, rida Y („Küps mets“). Sõnastus alates 01.01.2025, RT I, 31.05.2024, 11 (131052024011). Kontrollitud 04.12.2026.",
     _publishedAt: "2024-05-31",
     _catalogueReviewedAt: "2026-12-04T00:00:00.000Z",
@@ -863,6 +863,9 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
   // payment ("kas raie jaoks on inventeerimisandmeid vaja", "kas riik maksab")
   // is not a permission question.
   if (!hasNotice && !hasProtection && !hasClearcut
+    && !(/\b(?:millal|kaua)\b/u.test(text) && /\bturberai\w*\b/u.test(text)
+      && /\bjargmi\w*\b/u.test(text) && /\braiejarg\w*\b/u.test(text)
+      && !/\b(?:luba\w*|loa\w*|loata|esita\w*|teatis\w*)\b/u.test(text))
     && !/\b(?:inventeeri\w*|andme\w*|kava\w*|majanduskava\w*|loiv\w*|lõiv\w*|tasu\w*|maks\w*|kompens\w*|toetus\w*|kindlust\w*|ekspertiis\w*)\b/u.test(text)
     && !/\b(?:19|20)\d{2}\b|\bsanitaar\w*|\bvana\w*|\bvanu\w*|\braievanu\w*|\bpoliseid\w*|\blinnu\w*|\bpesitsus\w*|\bkevad\w*|\bsuvel?\b|\baasta\w*/u.test(text)
     && /\b(?:mets\w*|kinnistu\w*|metsaomanik\w*)\b/u.test(text)

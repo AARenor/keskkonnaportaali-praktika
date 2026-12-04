@@ -70,11 +70,11 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     serviceDocumentIds: ["forest-growth-stage-maturity"],
     discoveryQueries: ["Metsa korraldamise juhend lisa 3 küps mets kaalutud keskmine küpsusvanus"],
     evidenceGroups: [
-      ["puud on keskmiselt jõudnud"],
-      ["kaalutud keskmine vanus"],
-      ["kaalutud keskmise küpsusvanusega"],
-      ["mitte puude läbimõõt"],
-      ["ei anna iseenesest raieluba"],
+      ["metsa arengujärk"],
+      ["puistu keskmine vanus"],
+      ["küpsusvanuseni või on sellest suurem"],
+      ["kaalutud vanuseid, mitte puude läbimõõtu"],
+      ["lisa ei hinda, kas konkreetses metsas tohib raiuda"],
     ],
   },
   "fao-fra-definition": {

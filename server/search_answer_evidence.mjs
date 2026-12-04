@@ -860,6 +860,37 @@ export function currentLawComparisonEvidencePlan(draft) {
   return { requiredRoles: Object.keys(roleWitnesses), roleWitnesses, requiredOnly: true };
 }
 
+function plainFellingContrast(entries, query) {
+  if (entries.length !== 2) return null;
+  const clearcut = entries.find((entry) => entry.sourceId === "law-metsaseadus-para29");
+  const shelterwood = entries.find((entry) => entry.sourceId === "law-metsaseadus-para30");
+  if (!clearcut || !shelterwood) return null;
+  // Shorten the admitted activity and exceptions, not the law's permission
+  // rules. Do not speak for other turberaie variants using one example.
+  const clearcutLead = /^Lageraie korral raiutakse raielangilt ühe aasta jooksul raie algusest arvates kõik puud, välja arvatud:/iu;
+  const shelterwoodKinds = /^Turberaie jaguneb aegjärkseks, häil- ja veerraieks\./iu.exec(shelterwood.text)?.[0];
+  if (!clearcutLead.test(clearcut.text) || !shelterwoodKinds
+    || !/Aegjärkse raie korral raiutakse [^.]+ kahe või enama raiejärguna\./iu.test(shelterwood.text)
+    || !/\bseemnepuud\p{L}*/iu.test(clearcut.text)
+    || !/\belujõuline järelkasv\b/iu.test(clearcut.text)
+    || !/\bsäilikpuud\b/iu.test(clearcut.text)) return null;
+
+  const cut = "Lageraie korral raiutakse raielangilt ühe aasta jooksul raie algusest kõik puud, välja arvatud seaduses nimetatud erandid.";
+  const stages = "Turberaie üks liik on aegjärkne raie, mille puhul raiutakse puid kahe või enama raiejärguna.";
+  const exceptions = "Muu hulgas jäävad alles seaduses nimetatud seemnepuud, elujõuline järelkasv ja säilikpuud.";
+  if (!claimHasVisibleWitness(cut, clearcut.text, cut, query)
+    || !claimHasVisibleWitness(stages, shelterwood.text, stages, query)
+    || !claimHasVisibleWitness(exceptions, clearcut.text, exceptions, query)) return null;
+  return {
+    intro: `${cut} ${stages}`,
+    introCitations: [clearcut.citation, shelterwood.citation],
+    parts: [
+      { title: "", text: exceptions, citations: [clearcut.citation] },
+      { title: "", text: shelterwoodKinds, citations: [shelterwood.citation] },
+    ],
+  };
+}
+
 function currentLawComparisonAnswer(draft, evidencePack) {
   const descriptions = currentLawComparisonDescriptions(draft.query, draft.sources);
   if (!descriptions || !evidencePackMatchesSources(evidencePack, draft.sources)) return null;
@@ -873,19 +904,22 @@ function currentLawComparisonAnswer(draft, evidencePack) {
     const text = [description.text, description.minimumText].filter(Boolean).find((candidate) =>
       splitTextPassages(candidate).every((passage) => content.includes(compact(passage))));
     if (!text) return null;
-    return { citation, text };
+    return { citation, text, sourceId: source.id };
   });
   if (entries.some((entry) => !entry)) return null;
+  const contrast = plainFellingContrast(entries, draft.query);
   return {
     eyebrow: "Allikapõhine vastus",
     title: draft.answer?.title || draft.query,
-    intro: entries[0].text,
-    introCitations: [entries[0].citation],
-    parts: entries.slice(1).map((entry) => ({
-      title: "",
-      text: entry.text,
-      citations: [entry.citation],
-    })),
+    ...(contrast || {
+      intro: entries[0].text,
+      introCitations: [entries[0].citation],
+      parts: entries.slice(1).map((entry) => ({
+        title: "",
+        text: entry.text,
+        citations: [entry.citation],
+      })),
+    }),
     note: "",
   };
 }

@@ -6,7 +6,9 @@ See register kirjeldab, millised allikad on otsingu päringuteel aktiivsed, mill
 
 Allika tõendatud sisu määrab, kas see selgitab mõistet, luba, menetlussammu või menetlusaega; ühte ei asendata teisega. Metsaregistri kihi allalaadimine, WFS-teenus ja kaardivaade on erinevad ligipääsuteed; teise andmestiku teenust ei esitata metsakihi omana ning võimalusi või piiranguid ei laiendata allikas öeldust kaugemale. Mitme allika kasutamisel jääb iga eristuv väide seotuks seda toetava allikaga.
 
-Raiete eesmärgi tõend ei ole automaatselt esitamise reegli tõend. Inventuuri küpse metsa arenguklass põhineb puistu kaalutud keskmisel vanusel ja küpsusvanusel, kuid ei anna üksinda üldist raieluba. Hektarites pindala ei tõenda puidu tagavara.
+[Metsaseaduse § 28](https://www.riigiteataja.ee/akt/MS#para28) eristab raieliike ja nende eesmärke. [§ 29](https://www.riigiteataja.ee/akt/MS#para29) kirjeldab lageraiet ja [§ 30](https://www.riigiteataja.ee/akt/MS#para30) turberaiet, sealhulgas järgmise raiejärgu tingimusi. Need sätted ei mõõda metsa uuenemise kiirust ega anna metsateatise esitamise juhist.
+
+[Metsa korraldamise juhendi lisa 3](https://www.riigiteataja.ee/aktilisa/1310/5202/4011/KKM_16012009_m2_Lisa3.pdf) võrdleb küpse metsa arenguklassi määramisel puistu kaalutud keskmist vanust ja küpsusvanust. Lisa ei otsusta konkreetse raie lubatavust. Samuti ei tõenda hektarites pindala puidu tagavara.
 
 Korpuse sünkroonimine ei piirdu Keskkonnaportaali sitemap'iga. Iga 24-tunnine jooks loeb ka heakskiidetud ametlike väljaandjate avalikke sitemap'e: keskkonnaagentuur.ee, keskkonnaamet.ee, kliimaministeerium.ee, rmk.ee (`wp-sitemap.xml`), www.ilmateenistus.ee (`sitemap_index.xml`), terviseamet.ee, keskkonnaharidus.ee ja kik.ee. Järgitakse portaali sitemap'i Drupal'i `?page=`-leheküljestamist ja ametlike sitemap'ide indekseid; avalik otsing on eestikeelne, seetõttu jäetakse kõrvalkeelte URL-i harud välja ning iga hosti `robots.txt`-i reegleid kontrollitakse enne päringut. Ühe allika blokeering või katkenud sitemap ei katkesta teiste omade jooksu.
 

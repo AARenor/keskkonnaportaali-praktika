@@ -9,6 +9,9 @@ import { publicUsageTelemetry } from "./search_usage_projection.mjs";
 import { isContinuationFollowUp, isSafeEllipticalFollowUp } from "./retrieval_context.mjs";
 import { isGenericProtectedNoticeFollowUp } from "./protected_notice_followup.mjs";
 import { answerClaimsHaveVisibleWitnesses } from "./search_answer_evidence.mjs";
+import { currentLawRegenerationExcerptMatches } from "./law-texts.mjs";
+import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
+import { admittedAnswerSourceProof } from "./search_public_response.mjs";
 
 
 export function finalizeFollowUpResult({ question, checkQuery = question, result, previousAnswers = [], listing } = {}) {
@@ -38,7 +41,18 @@ export function finalizeFollowUpResult({ question, checkQuery = question, result
   const supportedProtectedContinuation = Boolean(protectedSource)
     && isGenericProtectedNoticeFollowUp(question, checkQuery)
     && answerClaimsHaveVisibleWitnesses(result);
-  const answersQuestion = elliptical || continuationCovered || supportedProtectedContinuation
+  const regenerationScope = shelterwoodRegenerationQuestion(checkQuery);
+  const proof = regenerationScope ? admittedAnswerSourceProof(result) : null;
+  const citedRegenerationSource = proof && (result?.sources || []).find((source) =>
+    proof.some((entry) => entry.citation === source.citation && entry.id === source.id && entry.url === source.url)
+      && currentLawRegenerationExcerptMatches(source, { requireCondition: !regenerationScope.nextStage }));
+  const scopedPartial = (regenerationScope?.nextStage && !regenerationScope.ecology) || (
+    result.answer?.eyebrow === "Osaline vastus"
+    && /ei (?:ütle|näita|selgu)[\s\S]*(?:kiiresti|edukalt)/iu.test(result.answer?.note || "")
+  );
+  const supportedRegeneration = Boolean(citedRegenerationSource && scopedPartial)
+    && answerClaimsHaveVisibleWitnesses(result);
+  const answersQuestion = elliptical || continuationCovered || supportedProtectedContinuation || supportedRegeneration
     || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);
   if (!answersQuestion) return noAnswer();
   if (!repeatsEarlierAnswer(answerText, previousAnswers, {

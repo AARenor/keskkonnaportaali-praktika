@@ -1,7 +1,8 @@
-import { currentForestLawDocuments, currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
+import { currentForestLawDocuments, currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, currentLawRegenerationClaims, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
+import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
 import { publicSourceAllowed } from "./citation-policy.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
 import { isClimateDailyMeanQuery } from "./climate.mjs";
@@ -1072,13 +1073,13 @@ export function scoreSearchCandidate(query, document, sourceRank = 0, now = Date
   const tagText = fields.tags;
   const searchableText = `${titleText} ${summaryText} ${bodyText} ${tagText}`;
   const titleMatches = roots.filter((root) => fieldHasRoot(titleText, root)).length;
-  const coveredRoots = roots.filter((root) => fieldHasRoot(searchableText, root)).length;
   const matchedRoots = roots.filter((root) => fieldHasRoot(searchableText, root));
+  const coveredRoots = matchedRoots.length;
   const coreRoots = roots.filter((root) => !AUXILIARY_QUERY_ROOTS.has(root));
   const matchedCoreRoots = coreRoots.filter((root) => matchedRoots.includes(root));
   const coreCoverage = coreRoots.length ? matchedCoreRoots.length / coreRoots.length : 1;
   const coverage = roots.length ? coveredRoots / roots.length : 0;
-  const titleCoverage = rootCoverage(titleText, roots);
+  const titleCoverage = roots.length ? titleMatches / roots.length : 0;
   const summaryCoverage = rootCoverage(summaryText, roots);
   const passageCoverage = bestPassageCoverage(document, roots);
   const coherentCoverage = Math.max(titleCoverage, summaryCoverage, passageCoverage);
@@ -1501,10 +1502,30 @@ export function rankPublicSearchCandidates(query, documents = [], {
   const clauses = splitIndependentQuestions(query);
   if (clauses) {
     const focused = withCompoundFocusedLawSections(clauses, result, available, rankingOptions);
-    return withCurrentLawPurposeCandidates(clauses, focused, available, rankingOptions);
+    const purpose = withCurrentLawPurposeCandidates(clauses, focused, available, rankingOptions);
+    return withRegenerationLawCandidates(query, purpose, available, rankingOptions);
   }
   const focused = withFocusedLawSection(query, result, available);
-  return withCurrentLawComparisonCandidates(query, focused, available, rankingOptions);
+  const compared = withCurrentLawComparisonCandidates(query, focused, available, rankingOptions);
+  return withRegenerationLawCandidates(query, compared, available, rankingOptions);
+}
+
+function withRegenerationLawCandidates(query, ranked, available, options) {
+  const scope = shelterwoodRegenerationQuestion(query);
+  if (!scope) return ranked;
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const eligible = available.filter((document) => document?._lawSection && resultMatchesFilters(document, options.filters));
+  const claims = currentLawRegenerationClaims(eligible, { now });
+  if (!claims.length || (!scope.nextStage && !claims.some((claim) => claim.kind === "regeneration-condition"))) return ranked;
+  const selected = [...new Set(claims.map(({ sourceId, sourceUrl }) =>
+    eligible.find((document) => document.id === sourceId && document.url === sourceUrl)).filter(Boolean))];
+  if (!selected.length) return ranked;
+  const reordered = [...selected, ...ranked.filter((document) =>
+    !selected.some((source) => source.id === document.id && source.url === document.url))];
+  for (const key of Object.keys(ranked)) {
+    if (!/^\d+$/u.test(key)) reordered[key] = ranked[key];
+  }
+  return reordered;
 }
 
 function withCurrentLawPurposeCandidates(clauses, ranked, available, options) {

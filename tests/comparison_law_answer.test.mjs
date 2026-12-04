@@ -68,11 +68,15 @@ test("current visible legal activity descriptions answer the comparison with bot
       generateAnswer: async () => assert.fail("verified legal text is not an unrestricted model proposal"),
     });
     const text = [result.answer.intro, ...result.answer.parts.map((part) => part.text)].join(" ");
+    assert.match(result.answer.intro, /Lageraie.*ühe aasta.*erand/u);
+    assert.match(result.answer.intro, /(?:[Aa]egjärk\w*.*turberai|[Tt]urberai\w*.*aegjärk).*kahe/u);
+    assert.doesNotMatch(result.answer.intro, /1\)|3\)|hektar/u);
+    assert.deepEqual(new Set(result.answer.introCitations.map((citation) =>
+      result.sources.find((source) => source.citation === citation)?.id)),
+    new Set(sources.map((source) => source.id)));
     assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
-    assert.match(text, /Lageraie korral raiutakse/u);
-    assert.match(text, /välja arvatud[\s\S]*seemnepuudeks[\s\S]*säilikpuud/u);
-    assert.match(text, /Turberaie jaguneb/u);
-    assert.match(text, /Aegjärkse raie korral raiutakse/u);
+    assert.match(text, /seemnepuu[\s\S]*säilikpuud/u);
+    assert.match(text, /häil- ja veerraieks/u);
     assert.doesNotMatch(text, /on lubatud|võib teha puistus/u);
     const citations = [...result.answer.introCitations, ...result.answer.parts.flatMap((part) => part.citations)];
     for (const source of sources) {

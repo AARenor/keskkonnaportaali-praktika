@@ -1,7 +1,8 @@
-import { currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, forestLawVersionStamp } from "./law-texts.mjs";
+import { currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, currentLawRegenerationClaims, forestLawVersionStamp } from "./law-texts.mjs";
 import { asksOnlyForestAmount, withForestContextChart } from "./forest-series.mjs";
 import { composeHarvestShareResponse } from "./harvest-share.mjs";
 import { composeProtectedNoticeFollowUp } from "./protected_notice_followup.mjs";
+import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
 import { withLandUseShareChart } from "./land-use-share.mjs";
 import { readSearchCache, recordSearch } from "./database.mjs";
 import { answerCadastreQuestion } from "./cadastre.mjs";
@@ -619,6 +620,59 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing) 
     evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true },
   }, retrievalQuery, pack);
   return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : draft;
+}
+
+function composeRegenerationLawFallback(query, retrievalQuery, listing, { now = Date.now() } = {}) {
+  const scope = shelterwoodRegenerationQuestion(retrievalQuery);
+  if (!scope) return null;
+  const documents = evidenceDocumentsFromListing({ items: (listing?.items || [])
+    .filter((source) => source?._lawSection && resultMatchesFilters(source, listing.appliedFilters)) }, { now });
+  const descriptions = currentLawRegenerationClaims(documents, { now })
+    .filter((claim) => claim.kind === "regeneration-condition"
+      || (scope.nextStage && claim.kind === "regeneration-interval")
+      || (scope.ecology && claim.kind === "regeneration-purpose"));
+  if (!descriptions.length || (!scope.nextStage && !descriptions.some((claim) => claim.kind === "regeneration-condition"))) return null;
+  const sources = [...new Set(descriptions.map(({ sourceId, sourceUrl }) =>
+    documents.find((source) => source.id === sourceId && source.url === sourceUrl)).filter(Boolean))];
+  const draft = composeSearchResponse(query, sources, {
+    answerable: false, evidenceKind: "law-regeneration", total: Number(listing?.total || 0),
+  });
+  const roleWitnesses = {};
+  const claims = descriptions.flatMap((description) => {
+    const source = draft.sources.find((item) => item.id === description.sourceId && item.url === description.sourceUrl);
+    const witness = lawDescriptionWitness(description, source);
+    if (!source || !witness || !claimHasVisibleWitness(description.text, witness.passages, description.text, retrievalQuery)) return [];
+    roleWitnesses[description.kind] = witness;
+    return [{ ...description, citation: source.citation }];
+  });
+  if (!claims.length || (!scope.nextStage && !claims.some((claim) => claim.kind === "regeneration-condition"))) return null;
+  const pack = buildEvidencePack({
+    sources: draft.sources,
+    query: retrievalQuery,
+    plan: { requiredRoles: Object.keys(roleWitnesses), roleWitnesses, requiredOnly: true },
+  });
+  if (!pack.complete || !evidencePackMatchesSources(pack, draft.sources)) return null;
+  const intervalAvailable = claims.some((claim) => claim.kind === "regeneration-interval");
+  const conditionAvailable = claims.some((claim) => claim.kind === "regeneration-condition");
+  const notes = [];
+  if (scope.nextStage && !intervalAvailable) notes.push("Nõutav ajavahemik ei selgu nähtavast väljavõttest.");
+  if (scope.nextStage && !conditionAvailable) notes.push("See on üks tingimus. Muud vajalikud tingimused ei selgu nähtavast väljavõttest.");
+  if (scope.ecology) notes.push("Need sätted ei ütle, kui kiiresti või edukalt mets uueneb.");
+  const [intro, ...parts] = claims;
+  const answer = {
+    eyebrow: !scope.ecology && intervalAvailable && conditionAvailable ? "Allikapõhine vastus" : "Osaline vastus",
+    title: draft.answer.title,
+    intro: intro.text,
+    introCitations: [intro.citation],
+    parts: parts.map((claim) => ({ title: "", text: claim.text, citations: [claim.citation] })),
+    note: notes.join(" "),
+    format: "compound",
+  };
+  const result = attachEvidenceExcerpts({
+    ...draft, answer, clarification: null,
+    evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true, sourceEvidencePack: pack },
+  }, retrievalQuery, pack);
+  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : null;
 }
 
 
@@ -1416,7 +1470,7 @@ async function searchWithinBudget(cleanQuery, {
     ? cleanQuery : retrievalQuery;
   draft = withoutOffTargetAnswer(draft, relevanceQuery);
   draft.generatedAt = new Date().toISOString();
-  const evidencePack = draft.evidence?.sourceEvidencePack;
+  let evidencePack = draft.evidence?.sourceEvidencePack;
   const canGenerate = shouldGenerateGroundedAnswer(draft) && evidencePack?.complete === true
     && !(draft.evidence?.lawDefinitionIntro && draft.answer?.intro === draft.evidence.lawDefinitionIntro);
   const llmBudget = remainingBudget(deadlineAt, 300);
@@ -1436,7 +1490,7 @@ async function searchWithinBudget(cleanQuery, {
   // visible citation witnesses before it can replace this snapshot.
   // The off-target card is still the model's starting card. A model answer
   // that only repeats it is the same wrong answer, so it is rejected.
-  const deterministicDraft = withoutOffTargetFallback(structuredClone(draft));
+  let deterministicDraft = withoutOffTargetFallback(structuredClone(draft));
   // Keep opaque source admission on our snapshot, never on provider copies.
   // Cloning a descriptor cannot recreate its private constructor binding.
   deterministicDraft.sources = deterministicDraft.sources.map((source, index) => ({
@@ -1517,6 +1571,14 @@ async function searchWithinBudget(cleanQuery, {
     draft = visibleRejected ? withoutRawLawSection(deterministicDraft) : modelDraft;
   } else {
     draft = withoutRawLawSection(deterministicDraft);
+  }
+  if (draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
+    const regeneration = composeRegenerationLawFallback(cleanQuery, retrievalQuery, searchResults, { now: startedAt });
+    if (regeneration && draftMatchesListingAndFilters(regeneration, searchResults, filters)) {
+      draft = regeneration;
+      deterministicDraft = regeneration;
+      evidencePack = regeneration.evidence.sourceEvidencePack;
+    }
   }
   if (noticeAnswerWithoutNoticeIntent(cleanQuery, answerCardText(draft))) {
     draft = { ...draft, answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" }, clarification: null };

@@ -421,10 +421,10 @@ export function currentLawActivityDescription(topic, visibleEvidenceDocuments, {
   return { text, minimumText, sourceId: candidate.id, sourceUrl: candidate.url };
 }
 
-function visibleFellingLawSection(documents, now) {
+function visibleFellingLawSection(documents, now, anchor = "para28") {
   const state = lawState.get("metsaseadus");
   if (!usable(state, now)) return null;
-  const current = lawSectionByAnchor(state.documents, "para28");
+  const current = lawSectionByAnchor(state.documents, anchor);
   if (!current) return null;
   const candidate = documents.find((document) => document.id === current.id
     && document.url === current.url && document._lawSection && document._lawVersionId === state.versionId
@@ -501,6 +501,59 @@ export function currentLawFellingTypeComparisonClaims(subjects, visibleEvidenceD
     add("thinning-purpose", fellingPurposeDescription("harvendusraie", section));
   }
   return claims;
+}
+
+function regenerationConditionSpans(paragraph) {
+  return {
+    opening: /^Turberaie tegemisel(?=:)/iu.exec(paragraph)?.[0],
+    interval: /^Turberaie tegemisel:\s*1\)\s*(peab raiejärkude vahe olema vähemalt viis aastat, mille hulka ei loeta raieaastaid)(?=;|\.|$)/iu.exec(paragraph)?.[1],
+    condition: /(?:^|;\s*)2\)\s*(võib järgmise raiejärgu teha siis, kui raielangil on metsakasvukohatüübile sobiva liigi puid käesoleva paragrahvi lõike 7 alusel kehtestatud mõõtmetega ja koguses)(?=;|\.|$)/iu.exec(paragraph)?.[1],
+  };
+}
+
+// § 30 gives a condition for another cut; it does not establish how fast or
+// successfully the forest will regenerate. Each claim needs the complete
+// relevant spans from the same current and publisher-permitted section.
+export function currentLawRegenerationClaims(visibleEvidenceDocuments = [], { now = Date.now() } = {}) {
+  const rule = visibleFellingLawSection(visibleEvidenceDocuments, now, "para30");
+  if (!rule) return [];
+  const { opening, interval, condition } = regenerationConditionSpans(rule.paragraph(6));
+  const nextStage = rule.description(
+    "Üks turberaie järgmise raiejärgu tingimus on, et raielangil peab olema kasvukohale sobivaid puid nõutud mõõtmetega ja koguses.",
+    [opening, condition],
+  );
+  const timing = rule.description(
+    "Turberaie raiejärkude vahele peab jääma vähemalt viis aastat, raieaastaid arvestamata.",
+    [opening, interval],
+  );
+  if (!nextStage && !timing) return [];
+
+  const renewal = visibleFellingLawSection(visibleEvidenceDocuments, now);
+  const family = /^Lubatud on järgmised raied:\s+1\)\s+(uuendusraie, mille hulka kuuluvad lage- ja turberaie)(?:;|\.|$)/iu.exec(renewal?.paragraph(4) || "")?.[1];
+  const purpose = /^Uuendusraiet tehakse, et võimaldada metsa uuendamist või uuenemist\./iu.exec(renewal?.paragraph(6) || "")?.[0];
+  const renewalPurpose = renewal?.description(
+    "Turberaie on uuendusraie, mille eesmärk on võimaldada metsa uuendamist või uuenemist.",
+    [family, purpose],
+  );
+  return [
+    ...(renewalPurpose && nextStage ? [{ kind: "regeneration-purpose", ...renewalPurpose }] : []),
+    ...(timing ? [{ kind: "regeneration-interval", ...timing }] : []),
+    ...(nextStage ? [{ kind: "regeneration-condition", ...nextStage }] : []),
+  ];
+}
+
+// This only compares public excerpt bytes with the current law. The caller
+// must separately require the publisher-permission proof for that citation.
+export function currentLawRegenerationExcerptMatches(source, { now = Date.now(), requireCondition = true } = {}) {
+  const state = lawState.get("metsaseadus");
+  if (!usable(state, now)) return false;
+  const current = lawSectionByAnchor(state.documents, "para30");
+  if (!current || source?.id !== current.id || source.url !== current.url) return false;
+  const paragraph = (sectionSubsections(current.content).get("6") || "").replace(/^\(\d+\)\s*/u, "");
+  const { opening, condition, interval } = regenerationConditionSpans(paragraph);
+  const excerpt = String(source.evidenceExcerpt || "").normalize("NFKC");
+  const has = (span) => span && excerpt.includes(span.normalize("NFKC"));
+  return Boolean(has(opening) && (has(condition) || (!requireCondition && has(interval))));
 }
 
 function focusedForestSection(documents, words, intent) {
