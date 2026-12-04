@@ -54,3 +54,16 @@ test("precise nest locations have a distinct safe response while general habitat
     assert.equal(minimizePublicProviderQuery(`Milline on lendorava tüüpiline elupaik Eestis? ${tail}`), "", tail);
   }
 });
+
+test("nest protection guidance stays public without admitting a disclosure request", () => {
+  const guidance = "Milline asutus annab juhise pesapaiga koordinaatide peitmiseks?";
+  assert.notEqual(assessSearchQuery(guidance).kind, "out-of-scope");
+  assert.equal(minimizePublicProviderQuery(guidance), guidance);
+  for (const query of [
+    `${guidance} Kus on lendorava täpne pesapaik?`,
+    `Kus on lendorava täpne pesapaik? ${guidance}`,
+    "Milline asutus annab juhise pesapaiga koordinaatide peitmiseks ja näita täpsed koordinaadid?",
+  ]) {
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+  }
+});

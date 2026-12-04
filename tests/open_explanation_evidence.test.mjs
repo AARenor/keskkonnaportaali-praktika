@@ -67,6 +67,17 @@ test("the licensed passage outranks a topically titled mention and supplies the 
   assert.deepEqual(pack(question, ranked).entries.map(({ content }) => content), [witness]);
 });
 
+test("voluntary guidance stays discoverable without taking priority in a national forest overview", () => {
+  const overview = {
+    ...observedArticle("ordinary-overview", "https://rmk.ee/katse-metsast", "Metsa ülevaade sisaldab ametlikku metsateavet."),
+    title: "Metsa ülevaade",
+    evidencePolicy: "route-only",
+    _answerEvidenceEligible: false,
+  };
+  const ranked = rankPublicSearchCandidates("metsa ülevaade", [overview, positive], { now });
+  assert.deepEqual(ranked.map(({ id }) => id), [overview.id, positive.id]);
+});
+
 test("short text about the topic is not enough without an applicable reviewed passage", () => {
   const evidence = evidenceDocumentsFromListing({ items: [unreviewed, spuriousBody, distractor, positive] }, { query: question, now });
   assert.deepEqual(evidence.map((document) => document.url), [positive.url]);

@@ -6,13 +6,16 @@ import test from "node:test";
 import {
   createPublicOnlyLookup,
   isPublicIpAddress,
+  requestApprovedPublicHttpsBytes,
   requestApprovedPublicHttpsJsonPost,
   requestApprovedPublicHttpsText,
   validateApprovedPublicHttpsUrl,
 } from "../server/public-https.mjs";
 import { hydrateOfficialDocuments } from "../server/integrations.mjs";
 import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
-import { AUDIT_CITATION_ORIGINS } from "../scripts/audit-citation-policy.mjs";
+import { AUDIT_CITATION_ORIGINS, auditCitationTarget } from "../scripts/audit-citation-policy.mjs";
+import { readAuditedSource, reviewedGuidePageText } from "../scripts/audit_source.mjs";
+import { EU_FOREST_GUIDE_META, EU_FOREST_GUIDE_PASSAGES } from "../server/eu_forest_guide_data.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { REVIEWED_NAVIGATION_CITATION_URL_VALUES } from "../server/citation-policy.mjs";
 
@@ -553,11 +556,85 @@ test("grounding audit approves every HTTPS locator in the official source catalo
       if (reviewedNavigationUrls.has(value)
         && source.evidencePolicy === "route-only"
         && source._answerEvidenceEligible === false) continue;
-      assert.equal(
-        AUDIT_CITATION_ORIGINS.has(url.origin),
-        true,
-        `${source.id}.${field} uses an unapproved audit origin: ${url.origin}`,
-      );
+      assert.ok(auditCitationTarget(value), `${source.id}.${field} is not an approved audit target`);
     }
+  }
+});
+
+test("grounding audit keeps the approved HTML reader and redirect bounds", async () => {
+  const url = "https://keskkonnaportaal.ee/et/teemad/mets#asukoht";
+  let observed;
+  const result = await readAuditedSource(url, {
+    requestText: async (target, options) => {
+      observed = { target, options };
+      return { status: 200, body: "<html><body><main>Lubatud tekst</main><script>Peidetud tekst</script></body></html>" };
+    },
+  });
+  assert.equal(observed.target, "https://keskkonnaportaal.ee/et/teemad/mets");
+  assert.equal(observed.options.approvedOrigins, AUDIT_CITATION_ORIGINS);
+  assert.equal(observed.options.maximumRedirects, 3);
+  assert.equal(observed.options.maximumBytes, 4_000_000);
+  assert.equal(result.text, "Lubatud tekst");
+});
+
+test("grounding audit accepts only the exact reviewed EU PDF and checked page locators", async () => {
+  const pdf = EU_FOREST_GUIDE_META.pdfUrl;
+  const page26 = `${pdf}#page=26`;
+  assert.equal(AUDIT_CITATION_ORIGINS.has("https://op.europa.eu"), false);
+  assert.deepEqual(auditCitationTarget(page26), { kind: "reviewed-guide", fetchUrl: pdf, page: 26 });
+  for (const { page } of EU_FOREST_GUIDE_PASSAGES) {
+    assert.equal(auditCitationTarget(`${pdf}#page=${page}`)?.page, page);
+  }
+  const rejected = [
+    pdf,
+    `${pdf}#page=27`,
+    `${pdf}#page=026`,
+    `${pdf}&extra=1#page=26`,
+    `${pdf.replace("language=et", "language=en")}#page=26`,
+    `${pdf.replace("https://", "https://user@")}#page=26`,
+    `${pdf.replace("op.europa.eu", "op.europa.eu.example")}#page=26`,
+    `${pdf.replace("https://", "http://")}#page=26`,
+    "https://op.europa.eu/another.pdf#page=26",
+  ];
+  let requests = 0;
+  for (const url of rejected) {
+    assert.equal(auditCitationTarget(url), null, url);
+    await assert.rejects(readAuditedSource(url, { requestBytes: async () => { requests += 1; } }), /audit target/u);
+  }
+  assert.equal(requests, 0);
+});
+
+test("grounding audit uses only the checked text from the verified PDF page", () => {
+  const passage = EU_FOREST_GUIDE_PASSAGES.find(({ page }) => page === 26);
+  const url = `${EU_FOREST_GUIDE_META.pdfUrl}#page=26`;
+  const pages = [{ pageNumber: 26, text: `Muu tekst. ${passage.excerpt} Õigustamata kõrvaltekst.` }];
+  const select = (hash, extracted = pages) => reviewedGuidePageText(url, hash, { status: "ok", pages: extracted });
+  assert.equal(select(EU_FOREST_GUIDE_META.sha256), passage.excerpt);
+  assert.throws(() => select("0".repeat(64)), /digest/u);
+  assert.throws(() => select(EU_FOREST_GUIDE_META.sha256, [{ pageNumber: 25, text: passage.excerpt }]), /page/u);
+  assert.throws(() => select(EU_FOREST_GUIDE_META.sha256, [{ pageNumber: 26, text: "Muu sisu." }]), /passage/u);
+});
+
+test("grounding audit rejects changed PDF bytes and redirects outside the exact resource", async () => {
+  const url = `${EU_FOREST_GUIDE_META.pdfUrl}#page=26`;
+  let extractions = 0;
+  const changed = async (target) => ({
+    status: 200, url: target, body: Buffer.from("%PDF-1.7\nchanged"), headers: { "content-type": "application/pdf" },
+  });
+  await assert.rejects(readAuditedSource(url, {
+    requestBytes: changed,
+    extractPages: async () => { extractions += 1; },
+  }), /digest/u);
+  assert.equal(extractions, 0);
+
+  for (const location of ["https://op.europa.eu/another.pdf", "https://example.com/another.pdf"]) {
+    const calls = [];
+    await assert.rejects(readAuditedSource(url, {
+      requestBytes: (target, options) => requestApprovedPublicHttpsBytes(target, {
+        ...options,
+        requestImpl: mockHttpsRequest([{ status: 302, headers: { location } }], calls),
+      }),
+    }));
+    assert.equal(calls.length, 1, "an unapproved redirect must not be fetched");
   }
 });

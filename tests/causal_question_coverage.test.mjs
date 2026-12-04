@@ -4,6 +4,8 @@ import test from "node:test";
 import { buildEvidencePack } from "../server/evidence-pack.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
+import { relationshipClaimHasPassageWitness } from "../server/proposition-grounding.mjs";
+import { claimHasVisibleWitness } from "../server/search_answer_evidence.mjs";
 
 // Synthetic text and an explicitly observed, current permission decision.
 // This does not claim that the example text was fetched from the publisher.
@@ -164,4 +166,30 @@ test("the observation reason cannot be assembled from separately cited subjects"
   assert.deepEqual(evidencePack.entries.map(({ url }) => url), sources.map(({ url }) => url));
   const result = validateGroundedAnswer({ intro: beetle, intro_citations: [1, 2], parts: [] }, draft, query, evidencePack);
   assert.equal(result.answer, null, "neither source states that storm breeding spreads to spruce");
+});
+
+test("a cited recommendation licenses the same action, not an invented factual outcome", () => {
+  const context = "Seiretulemuse tõlgendamisel tuleb arvestada mõõtekohta ja ajavahemikku.";
+  const directive = "Võrdle hetkenäitu pikema perioodi andmetega.";
+  const claim = "Seiretulemuse tõlgendamisel tuleb arvestada mõõtekohta ja ajavahemikku: hetkenäit ei pruugi näidata pikema perioodi olukorda, mistõttu on mõistlik võrrelda hetkenäitu pikema perioodi andmetega.";
+  assert.notEqual(relationshipClaimHasPassageWitness(claim, [context, directive]), false);
+  for (const [proposal, evidence] of [
+    [claim, [directive]],
+    [claim.replace("ei pruugi näidata", "näitab"), [context, directive]],
+    [claim.replace("pikema perioodi andmetega.", "eelmise kuu andmetega."), [context, directive]],
+    [claim.replace("on mõistlik võrrelda", "langes"), [context, directive]],
+    [claim.replace("hetkenäit ei", "seirejaam ei"), [context, directive]],
+  ]) {
+    assert.equal(relationshipClaimHasPassageWitness(proposal, evidence), false, proposal);
+  }
+});
+
+test("a permission paraphrase keeps the reason for the same action", () => {
+  const walking = "Visitors are allowed to walk on marked trails because the route is open.";
+  const camping = "Visitors are allowed to camp near the route because the ground drains quickly.";
+  const supported = "Visitors are authorized to walk on marked trails because the route is open.";
+  const stitched = "Visitors are authorized to walk on marked trails because the ground drains quickly.";
+  const evidence = `${walking} ${camping}`;
+  assert.equal(claimHasVisibleWitness(supported, evidence), true);
+  assert.equal(claimHasVisibleWitness(stitched, evidence), false);
 });

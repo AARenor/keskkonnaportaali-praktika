@@ -6,7 +6,7 @@ import { sourceEvidenceBinding } from "./source-identity.mjs";
 import { guidanceEvidenceAppliesToClaim } from "./source_applicability.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS } from "./source-registry.mjs";
 import { answersAskedHectares, extractAnswersQuery } from "./answer_coverage.mjs";
-import { claimTokens, safeSemanticInference, tokensShareStem } from "./llm_claim_grounding.mjs";
+import { claimTokens, safeSemanticInference, sameAuthorizationScope, tokensShareStem } from "./llm_claim_grounding.mjs";
 import { relationshipClaimHasPassageWitness } from "./proposition-grounding.mjs";
 import { condenseRedundantSentences } from "./search_public_response.mjs";
 import { NO_ANSWER_EYEBROW, NO_ANSWER_INTRO } from "./search_response.mjs";
@@ -792,7 +792,7 @@ export function claimHasVisibleWitness(claim, witness, relationshipClaim = claim
   const coverage = claimWitnessCoverage(claim, joinedWitness);
   if (coverage.matchedNumbers.length !== coverage.expectedNumbers.length) return false;
   if (safeSemanticInference(relationshipClaim, joinedWitness, query)) return true;
-  const relationshipWitness = relationshipClaimHasPassageWitness(relationshipClaim, passages);
+  const relationshipWitness = relationshipClaimHasPassageWitness(relationshipClaim, passages, sameAuthorizationScope);
   if (relationshipWitness === false) return false;
   if (!coverage.roots.length) return true;
   const requiredRoots = coverage.roots.length <= 2

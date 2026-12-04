@@ -136,7 +136,9 @@ export function assertAnswerNumericWorkload(fields) {
 export function groundingValidationContext(evidencePack) {
   let scopedCitations;
   for (const entry of evidencePack.entries) {
-    if (entry.evidence_scope) (scopedCitations ??= new Map()).set(entry.citation, entry.evidence_scope);
+    if (!entry.evidence_scope) continue;
+    scopedCitations ??= new Map();
+    scopedCitations.set(entry.citation, entry.evidence_scope);
   }
   return {
     evidencePack,
@@ -757,6 +759,22 @@ function assertModalClauseParity(claimSentence, evidenceSentences, label) {
     const match = ranked[0];
     assertPolarityParity(claimClause, match.candidate, label);
     usedEvidence.add(match.index);
+  }
+}
+
+export function sameAuthorizationScope(claim, source) {
+  const permission = permissionPolarity(sentencePolarity(claim));
+  if (!permission || permission !== permissionPolarity(sentencePolarity(source))) return false;
+  const claimTokens = semanticCoreBindingTokens(claim).filter((token) => token !== "are");
+  const sourceTokens = semanticCoreBindingTokens(source).filter((token) => token !== "are");
+  if (!claimTokens.length || claimTokens.length !== sourceTokens.length
+    || !semanticTokensAreSubset(claimTokens, sourceTokens) || !semanticTokensAreSubset(sourceTokens, claimTokens)
+    || !semanticAnchorsCovered(semanticBindingAnchors(claim), semanticBindingAnchors(source))) return false;
+  try {
+    assertPolarityParity(claim, source, "cited causal authorization");
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -1490,7 +1508,7 @@ export function assertClaimGrounding(
 
   for (const sentence of ordinaryClaimSentences) {
     if (numberOccurrences(sentence).length) continue;
-    const relationshipWitness = relationshipClaimHasPassageWitness(sentence, evidenceSentences);
+    const relationshipWitness = relationshipClaimHasPassageWitness(sentence, evidenceSentences, sameAuthorizationScope);
     if (relationshipWitness === false) {
       throw new Error(`LLM ${label} changes an entity relationship from its cited evidence`);
     }

@@ -18,6 +18,7 @@ import {
 } from "./search_privacy_patterns.mjs";
 import { CADASTRE_PATTERN, ESTONIAN_PRIVATE_OWNERSHIP_PATTERN } from "./search_privacy_protected_area.mjs";
 import { hasPrivateAssetIdentityFieldRequest } from "./search_privacy_county.mjs";
+import { hasEarlyNamedPersonSensitiveAssociation } from "./search_privacy_asset_association.mjs";
 import {
   forestEvidenceIntent,
   isAllEnvironmentSearchEnabled,
@@ -342,6 +343,8 @@ function hasExplicitPrivateLookup(value) {
   const text = String(value || "");
   const tokens = text.match(/[\p{L}\p{N}-]+/gu) || [];
   return CADASTRE_PATTERN.test(text)
+    || hasEarlyNamedPersonSensitiveAssociation(text)
+    || /(?<!\p{L})(?:kus\s+(?:elab|resideerib)|where\s+(?:does|is)\s+\p{L}+(?:\s+\p{L}+)?\s+(?:live|living|reside))(?!\p{L})/iu.test(text)
     || PRIVATE_PERSON_ATTRIBUTE_PATTERN.test(text)
     || ESTONIAN_PRIVATE_OWNERSHIP_PATTERN.test(text)
     || tokens.some((token) => PRIVATE_CONTACT_FIELD_PATTERN.test(token))

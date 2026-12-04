@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { load } from "cheerio";
-import { requestApprovedPublicHttpsText } from "../server/public-https.mjs";
-import { AUDIT_CITATION_ORIGINS } from "./audit-citation-policy.mjs";
+import { readAuditedSource } from "./audit_source.mjs";
 import {
   publicCitationUrl,
   rankOneSearchResultId,
@@ -89,17 +87,8 @@ async function search(query) {
 async function sourceText(url) {
   if (fetchedSources.has(url)) return fetchedSources.get(url);
   const promise = (async () => {
-    const response = await requestApprovedPublicHttpsText(url, {
-      approvedOrigins: AUDIT_CITATION_ORIGINS,
-      headers: { "User-Agent": "Keskkonnaportaali-praktika-grounding-audit/1.0" },
-      signal: AbortSignal.timeout(20_000),
-      maximumBytes: 4_000_000,
-      maximumRedirects: 3,
-    });
-    if (response.status !== 200) throw new Error(`citation HTTP ${response.status}`);
-    const $ = load(response.body);
-    $("script, style, noscript, svg, nav, footer, form").remove();
-    const sourceBody = $("body").text();
+    const response = await readAuditedSource(url);
+    const sourceBody = response.text;
     return {
       status: response.status,
       text: normalize(sourceBody),

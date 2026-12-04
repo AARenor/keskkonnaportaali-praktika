@@ -29,6 +29,8 @@ ega pärast uuesti laadimist; küsimused püsivad ainult avatud lehe mälus.
 
 Osaline vastus tähendab, et allikad toetasid ainult osa küsimusest. Märkus ütleb, mis jäi tõendamata. Puuduvat fakti ei tohi võtta nullina ega oletada, et seda pole olemas.
 
+Euroopa Komisjoni metsamajandamise juhis annab üldisi selgitusi. See ei ole Eesti seadus ega otsus selle kohta, mida konkreetsel kinnistul teha tohib. Eesti reegleid kontrolli viidatud kehtivast õigusaktist ja oma olukorda vajadusel ametiasutusest.
+
 „Ülevaade” üksi ei ole teemaväline päring: otsing palub valida keskkonnateema. „Metsa ülevaade” või „Põhjavesi andmed Eestis” annavad täpsema lähtekoha.
 
 AI koondvastus on praegu piiratud Eesti metsateemadega. Muudel keskkonnateemadel näed allikate loendit, pealkirju ja viiteid, kuid mitte AI kokkuvõtet; see on toote otsus, mitte tõrge. Vastuses kasutatud allikaväljavõtted on lühikesed tsitaadid, mis viivad algallika juurde. Kui avaldaja on lühiväljavõtte keelanud või piiranud, näed linki, pealkirja ja kuupäeva, kuid mitte pikka tekstilõiku. Avaldaja luba robotitele ei ole litsents ega anna õigust sisu taaskasutada.
@@ -37,7 +39,7 @@ AI koondvastus on praegu piiratud Eesti metsateemadega. Muudel keskkonnateemadel
 
 Tulemusi saab piirata **allika**, **sisutüübi** ja **aasta** järgi ning muuta **järjestust**. Filtri muutmine teeb uue tõendiotsingu ja koostab vastuse uuesti. Relevantsusjärjestus eelistab küsimust otseselt katvat allikat; värskus täpsustab võrreldavaid tulemusi, mitte ei tõsta kõrvalteemat ettepoole.
 
-Näed kuni kolme kõige asjakohasemate tulemuste lehekülge, vaikimisi kuni 12 tulemust lehel, kui neid leidub. Filtrid valivad teise tulemuste hulga. Kui tulemuste aken aegub, avatakse uus esimene leht ja sellest antakse teada.
+Näed kuni kolme kõige asjakohasemate tulemuste lehekülge, vaikimisi kuni 12 tulemust lehel, kui neid leidub. Vastuse allikas võib asuda ka teisel või kolmandal lehel. Vastuse viitelt saad avada selle algallika. Filtrid valivad teise tulemuste hulga. Kui tulemuste aken aegub, avatakse uus esimene leht ja sellest antakse teada.
 
 Aastafilter tähendab allika **avaldamisaastat**, mitte andmeaastat ega lehe viimast uuendamist. Näiteks 2025. aasta põhjavee aruanne on avaldatud 2026. aastal. Kui küsid konkreetse aasta andmeid, kirjuta aasta küsimusse; ainult aastafiltri muutmine ei muuda aruande mõõtmisperioodi.
 
@@ -71,4 +73,4 @@ Jätkuküsimus, mis ise teema sõnu ei sisalda (näiteks „selgita hindamise et
 
 ## Kui täpset tõendit ei leitud
 
-Kui täpset tõendit ei leita, võivad otsingutulemused siiski alles jääda. Ava sobiv algallikas või täpsusta küsimust, näiteks lisa näitaja, piirkond või aasta. Teenuse tõrge ei tähenda iseenesest, et andmeid pole olemas.
+Kui täpset tõendit ei leita, võivad otsingutulemused siiski alles jääda. Allika tekst võib olla aegunud, kättesaamatu või selline, mille kasutamise õigus pole kinnitatud. Ava sobiv algallikas või täpsusta küsimust, näiteks lisa näitaja, piirkond või aasta. Teenuse tõrge ei tähenda iseenesest, et andmeid pole olemas.

@@ -992,12 +992,89 @@ function sameUnorderedRoots(left, right) {
   return left.length === right.length && left.every((root) => right.includes(root));
 }
 
+function causeRoots(value) {
+  const roots = contentRoots(value);
+  if (/(?:\bei\b|\bno\b|\bnot\b|\bnever\b|\bpole\b|\bmitte\b)/iu.test(value)) roots.push("negated");
+  return roots;
+}
+
+// Authorization wording and its inflection are validated by the modal binder.
+// For the explanatory tail, permit a whole stated reason or a complete
+// conjunct, never a reason assembled from another actor or rule.
+const REASON_COORDINATION = /(?<=\s)(?:ja|ning|and)(?=\s)/iu;
+
+function authorizationCauseRoots(value, regulatedAction) {
+  const reason = value.trim().replace(/^nii\s+/iu, "");
+  const roots = causeRoots(reason);
+  const temporalAction = /^(?<action>\p{L}{4,}?)misel(?=\s)/iu.exec(reason)?.groups.action;
+  // A nominalized “while doing X” can restate the regulated action; the
+  // condition cannot be discarded if it names a different action.
+  return temporalAction && causeRoots(regulatedAction).some((root) => rootsShareStem(root, temporalAction))
+    ? roots.slice(1) : roots;
+}
+
+function sameAuthorizationReason(claim, source) {
+  const claimTail = authorizationCauseRoots(claim.right, claim.left);
+  const sourceTail = authorizationCauseRoots(source.right, source.left);
+  if (sameUnorderedRoots(claimTail, sourceTail)) return true;
+  const last = source.right.split(REASON_COORDINATION).at(-1);
+  const tail = causeRoots(last);
+  return tail.length < sourceTail.length && sameUnorderedRoots(claimTail, tail);
+}
+
 function causeSides(sentence) {
   const marker = CAUSE_JOIN.exec(sentence);
-  return marker ? [
-    contentRoots(sentence.slice(0, marker.index)),
-    contentRoots(sentence.slice(marker.index + marker[0].length)),
-  ] : null;
+  return marker ? {
+    left: sentence.slice(0, marker.index),
+    connector: normalizedWord(marker[0]),
+    right: sentence.slice(marker.index + marker[0].length),
+  } : null;
+}
+
+function sameCausalDirection(left, right) {
+  const resultConnector = /^(?:mistõttu|seetõttu|therefore)$/u;
+  return resultConnector.test(left) === resultConnector.test(right);
+}
+
+const COMPARISON_RECOMMENDATION = /^on mõistlik (?:(?<reference>seda) )?võrrelda (?<objects>.+)$/iu;
+const COMPARISON_DIRECTIVE = /^võrdle (?<objects>.+)$/iu;
+const COMPARISON_CAVEAT_PREDICATE = /^(?:kirjeldada|näidata|kajastada) /iu;
+const COMPARISON_FRAME = /^(?<result>\p{L}+) tõlgendamisel tuleb arvestada (?<factors>[^:;.,]+)$/iu;
+
+function comparisonRecommendationWitness({ left, connector, right }, passages) {
+  if (connector !== "mistõttu" && connector !== "seetõttu") return false;
+  const recommendation = COMPARISON_RECOMMENDATION.exec(right.trim());
+  if (!recommendation) return false;
+  const boundary = left.indexOf(":");
+  if (boundary < 0) return false;
+  const limit = left.slice(boundary + 1).trim().replace(/,$/u, "");
+  const caveatBoundary = limit.indexOf(" ei pruugi ");
+  if (caveatBoundary < 1) return false;
+  const subjectText = limit.slice(0, caveatBoundary);
+  const scopeText = limit.slice(caveatBoundary + " ei pruugi ".length);
+  const predicate = COMPARISON_CAVEAT_PREDICATE.exec(scopeText);
+  if (!predicate || /[,;:.]/u.test(limit)) return false;
+  const frame = COMPARISON_FRAME.exec(left.slice(0, boundary).trim());
+  if (!frame) return false;
+  const factors = contentRoots(frame.groups.factors);
+  const subject = contentRoots(subjectText).filter((root) => root !== "üksik");
+  const scope = contentRoots(scopeText.slice(predicate[0].length)).filter((root) => root !== "olukor");
+  if (factors.length < 2 || subject.length !== 1 || !scope.length) return false;
+  const result = contentRoots(frame.groups.result);
+  const covers = (roots, required) => required.every((root) => roots.some((word) => rootsShareStem(word, root)));
+  if (!passages.some((passage) => {
+    const words = contentRoots(passage);
+    return covers(words, factors) && covers(words, result);
+  })) return false;
+  const requestedObjects = contentRoots(recommendation.groups.objects);
+  return passages.some((passage) => {
+    const directive = COMPARISON_DIRECTIVE.exec(passage.trim());
+    if (!directive) return false;
+    const objects = contentRoots(directive.groups.objects);
+    if (!objects[0] || !rootsShareStem(objects[0], subject[0]) || !covers(objects.slice(1), scope)) return false;
+    const compared = recommendation.groups.reference ? objects.slice(1) : objects;
+    return compared.length === requestedObjects.length && covers(compared, requestedObjects);
+  });
 }
 
 function measurementBinding(clause, action, methods) {
@@ -1069,7 +1146,7 @@ function measurementsMatch(claim, source) {
  * it does, every proposition must be witnessed by one intact cited passage;
  * words from unrelated sources can never be assembled into a new relation.
  */
-export function relationshipClaimHasPassageWitness(claim, evidencePassages = []) {
+export function relationshipClaimHasPassageWitness(claim, evidencePassages = [], authorizationScopeMatches) {
   if (exactIntactProcedurePassage(claim, evidencePassages)) return true;
   if (hasNonExactLoginInstruction(claim, evidencePassages)) return false;
   for (const sentence of splitTextPassages(claim)) {
@@ -1080,8 +1157,12 @@ export function relationshipClaimHasPassageWitness(claim, evidencePassages = [])
     const cause = causeSides(sentence);
     if (cause && !evidencePassages.some((passage) => {
       const source = causeSides(passage);
-      return source && sameUnorderedRoots(cause[0], source[0]) && sameUnorderedRoots(cause[1], source[1]);
-    })) return false;
+      return source && sameCausalDirection(cause.connector, source.connector)
+        && ((sameUnorderedRoots(causeRoots(cause.left), causeRoots(source.left))
+          && sameUnorderedRoots(causeRoots(cause.right), causeRoots(source.right)))
+          || (authorizationScopeMatches && sameAuthorizationReason(cause, source)
+            && authorizationScopeMatches(cause.left, source.left)));
+    }) && !comparisonRecommendationWitness(cause, evidencePassages)) return false;
     const measurements = measurementBindings(sentence);
     if (measurements.some((measurement) => !evidencePassages.some((passage) => (
       measurementBindings(passage).some((source) => measurementsMatch(measurement, source))

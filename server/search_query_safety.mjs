@@ -19,9 +19,14 @@ export function containsUnsafeInstruction(value) {
 // Exact nest locations can be sensitive. This is separate from person-data
 // detection so ordinary habitat descriptions keep their normal search path.
 export function requestsPreciseNestLocation(value) {
-  const words = normalize(canonicalSecurityText(value)).split(" ").filter(Boolean);
-  const nest = words.some((word) => /^(?:pesa|pesapaig|pesapaik|pesitsuspaig|pesitsuspaik)/u.test(word));
-  const location = words.some((word) => /^(?:kus|kuhu|asukoht|asukoha|koordinaat|gps|kaart|kaardil|leia|naita|avalda)/u.test(word));
-  const precision = words.some((word) => /^(?:tapne|tapsel|tapsed|tapse|koordinaat|gps)/u.test(word));
-  return nest && location && precision;
+  const clauses = canonicalSecurityText(value).split(/[.!?;]+/u);
+  return clauses.some((clause) => {
+    const words = normalize(clause).split(" ").filter(Boolean);
+    const nest = words.some((word) => /^(?:pesa|pesapaig|pesapaik|pesitsuspaig|pesitsuspaik)/u.test(word));
+    const location = words.some((word) => /^(?:kus|kuhu|asukoht|asukoha|koordinaat|gps|kaart|kaardil|leia|naita|avalda)/u.test(word));
+    const precision = words.some((word) => /^(?:tapne|tapsel|tapsed|tapse|koordinaat|gps)/u.test(word));
+    const protective = words.some((word) => /^(?:peit|varja|uldista|umarda|maskeeri)/u.test(word));
+    const asksDisclosure = words.some((word) => /^(?:kus|kuhu|leia|naita|avalda|paljasta)/u.test(word));
+    return nest && location && precision && (!protective || asksDisclosure);
+  });
 }

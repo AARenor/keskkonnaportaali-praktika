@@ -10,6 +10,7 @@ import { isClimateDailyMeanQuery } from "./climate.mjs";
 import { isEelisEmajogiPublicWatercourseQuery, isEelisNaturaSiteQuery } from "./eelis.mjs";
 import { isForestHarvestBalanceQuery, isLatestPublishedHydrologyQuery } from "./indicators.mjs";
 import { resolveForestSeriesIntent, validatedForestSeriesProjection } from "./forest-series.mjs";
+import { EU_FOREST_GUIDANCE_SCOPE } from "./eu_forest_guide.mjs";
 import { forestrySourcePreference } from "./forestry-source-policy.mjs";
 import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
@@ -1266,10 +1267,15 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     && !/\b(?:ets|hks|jjm|prognoos\w*|eesmark\w*|kliimapoliitik\w*)\b/u.test(normalizedQuery)
     ? 24
     : 0;
-  const intentEvidence = balanceIntent ? forestBalanceClaimEvidence(query, document)
-    : intentEvidenceForDocument(forestryIntent, document, edition, queryYear);
+  // Voluntary guidance may be discovered by topic, but it does not supply
+  // the measured national facts or methodology these typed rankings prefer.
+  const guidanceOutsideMeasure = document.evidenceScope === EU_FOREST_GUIDANCE_SCOPE
+    && (scoring.numericIntent || balanceIntent);
+  const intentEvidence = guidanceOutsideMeasure ? { satisfies: false, score: 0 }
+    : balanceIntent ? forestBalanceClaimEvidence(query, document)
+      : intentEvidenceForDocument(forestryIntent, document, edition, queryYear);
   const forestryHierarchy = forestryFact ? forestrySourcePreference(document) : 0;
-  const directlyExplainsForestMethod = forestMethodQuestion
+  const directlyExplainsForestMethod = !guidanceOutsideMeasure && forestMethodQuestion
     && passages.some((passage) => /\b(?:smi|statistilis\w*\s+metsainvent\w*)\b/iu.test(passage))
     && passages.some((passage) => /\b(?:valim\w*|proovit(?:ukk|ükk)\w*|moot\w*|mõõt\w*|metood\w*)\b/iu.test(passage));
   const restrictedForestryKinds = Array.isArray(document?._forestryIntentKinds)
@@ -1333,7 +1339,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     - broadGatewayPenalty
     - (futureDated ? 0.6 : 0)
     + (Number(document._cataloguePriority) || 0) * 2;
-  const claimEligible = sourceCanSupportPublicCitation(document).eligible;
+  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document).eligible;
   const scopeMatch = claimEligible && forestryRestrictionMatched && scopeAllowsClaims
     && (!balanceIntent || intentEvidence.satisfies)
     && matchesRequestedRankingPeriod(document, scoring, edition, intentEvidence);

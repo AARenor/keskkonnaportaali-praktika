@@ -12,7 +12,7 @@ import {
   PRIVATE_POSTAL_FIELD_PATTERN,
   removeFirstPublicOrganizationName,
 } from "./search_privacy_patterns.mjs";
-import { isBenignNaturalPersonAttributionClause } from "./search_privacy_public_exceptions.mjs";
+import { isBenignNaturalPersonAttributionClause, isReviewedGenericProtectedAreaConsentQuery } from "./search_privacy_public_exceptions.mjs";
 import { isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
 function isReviewedPublicOrganizationProtectedPlaceContactQuery(value) {
   const text = canonicalSecurityText(value).trim();
@@ -122,6 +122,7 @@ function hasUnsupportedPublicProviderResidual(value) {
   const text = String(value || "").normalize("NFKC").trim();
   if (FOREIGN_SCRIPT_PATTERN.test(text)
     && !isReviewedForeignLanguageSelectorQuery(text)) return true;
+  if (isReviewedGenericProtectedAreaConsentQuery(text)) return false;
   const clauses = splitPublicQueryClauses(value);
   if (clauses.length < 2) return false;
   // Autocomplete accepts arbitrary partial text. The residual rule applies
