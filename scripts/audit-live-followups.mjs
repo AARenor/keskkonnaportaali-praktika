@@ -1,4 +1,5 @@
-import { publicSourceWitnessKey } from "../server/source-identity.mjs";
+import { contextualRetrievalQuery } from "../server/retrieval_context.mjs";
+import { verifiedListingWitnesses } from "./evaluation_listing_witness.mjs";
 import { requestBoundedAuditJson, SEARCH_AUDIT_TIMEOUT_MS } from "./audit-http.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).map((argument) => {
@@ -47,12 +48,19 @@ function citationIds(payload) {
   ])];
 }
 
-function validateTurn(id, result) {
+async function validateTurn(id, result, query) {
   const payload = result.payload || {};
   const listing = payload.searchResults || {};
   const items = Array.isArray(listing.items) ? listing.items : [];
   const sources = Array.isArray(payload.sources) ? payload.sources : [];
-  const witnesses = new Set(items.map(publicSourceWitnessKey).filter(Boolean));
+  const witnesses = await verifiedListingWitnesses(sources, listing, async (page) => {
+    const fetched = await post("/api/search/results", {
+      q: query, filters, page, page_size: listing.pageSize, window_id: listing.windowId,
+    });
+    if (fetched.status !== 200 || JSON.stringify(fetched.payload?.appliedFilters) !== JSON.stringify(filters)
+      || !fetched.payload?.items?.every((item) => item.sourceTier === "official")) return null;
+    return fetched.payload;
+  });
   const citations = citationIds(payload);
   check(result.status === 200, "turn did not return HTTP 200", { id, status: result.status });
   check(JSON.stringify(listing.appliedFilters) === JSON.stringify(filters), "filters changed between turns", {
@@ -61,7 +69,7 @@ function validateTurn(id, result) {
   });
   check(items.every((item) => item.sourceTier === "official"), "a visible result escaped the official filter", { id });
   check(sources.every((source) => source.sourceTier === "official"), "an answer source escaped the official filter", { id });
-  check(sources.every((source) => publicSourceWitnessKey(source) !== null && witnesses.has(publicSourceWitnessKey(source))), "an answer cited a source outside the visible ranked listing", { id });
+  check(sources.every((source) => witnesses.has(source)), "an answer cited a source outside the visible ranked listing", { id });
   check(citations.every((citation) => Number.isInteger(citation) && citation >= 1 && citation <= sources.length), "a citation has no matching source", {
     id,
     citations,
@@ -84,7 +92,7 @@ function validateTurn(id, result) {
 
 const rows = [];
 const root = await post("/api/search", { q: rootQuery, filters, page: 1, page_size: 12 });
-rows.push(validateTurn("root", root));
+rows.push(await validateTurn("root", root, rootQuery));
 const previousQuestions = [];
 for (const [index, question] of questions.entries()) {
   const turn = await post("/api/search/follow-up", {
@@ -93,7 +101,8 @@ for (const [index, question] of questions.entries()) {
     previous_questions: previousQuestions,
     filters,
   });
-  rows.push(validateTurn(`follow-up-${index + 1}`, turn));
+  rows.push(await validateTurn(`follow-up-${index + 1}`, turn,
+    contextualRetrievalQuery(rootQuery, question, previousQuestions)));
   previousQuestions.push(question);
 }
 

@@ -594,6 +594,7 @@ test("database-shaped duplicate witnesses preserve job answers until the actual 
     for (const { event } of fresh.events) {
       const items = (event.searchResults ?? event.result.searchResults).items;
       assert.equal(items[0].summary, MATURITY_TEXT);
+      assert.equal(items[0].publicationYear, 2024);
       assert.equal(items[2].summary, MATURITY_TEXT);
       assert.match(items[0].id, /^official-[a-f0-9]{16}$/u);
       assert.equal(items[2].id, items[0].id, "both visible rows refer to the same stable witness");
@@ -612,6 +613,7 @@ test("database-shaped duplicate witnesses preserve job answers until the actual 
     for (const { event } of replay.events) {
       const items = (event.searchResults ?? event.result.searchResults).items;
       assert.equal(items[0].url, MATURITY_URL);
+      assert.equal(items[0].publicationYear, 2024);
       assert.equal(items[2].url, MATURITY_URL);
       assert.ok(!items[0].summary && !items[2].summary);
       if (event.result) {
@@ -1101,6 +1103,92 @@ test("a ranked evidence candidate remains usable when its citation is independen
     assert.equal(answer.sources[0].url, cited.url);
   } finally {
     await store.close();
+  }
+});
+
+test("a cited retained second page source carries its true frozen listing location", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const first = storedJobSource({ now: clock.now });
+  const listing = {
+    total: 2, page: 1, pageSize: 1, pageCount: 2, windowId: "synthetic-window",
+    items: [first], evidenceCandidates: [first, cited],
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => listing,
+    answerSearch: async () => currentJobAnswer(cited, clock.now),
+  });
+  const { id, key } = jobId("job-ranked-location");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const source = response.events.find((entry) => entry.event.type === "answer").event.result.sources[0];
+    assert.equal(source.listingRank, 2);
+    assert.equal(source.listingPage, 2);
+    assert.equal(source.listingWindowId, "synthetic-window");
+  } finally {
+    await store.close();
+  }
+});
+
+test("a supplementary first page does not hide a proven official second page location", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const first = {
+    id: "supplementary", title: "Täiendav allikas", url: "https://example.com/forest",
+    sourceTier: "supplementary", summary: "",
+  };
+  const listing = {
+    total: 2, page: 1, pageSize: 1, pageCount: 2, windowId: "synthetic-window",
+    items: [first], evidenceCandidates: [first, cited],
+  };
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    listing: async () => listing,
+    answerSearch: async () => currentJobAnswer(cited, clock.now),
+  });
+  const { id, key } = jobId("job-ranked-location-supplementary");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const source = response.events.find((entry) => entry.event.type === "answer").event.result.sources[0];
+    assert.equal(source.listingRank, 2);
+    assert.equal(source.listingPage, 2);
+    assert.equal(source.listingWindowId, "synthetic-window");
+  } finally {
+    await store.close();
+  }
+});
+
+test("locations are withheld for a mismatched prefix or a fourth page", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const cited = currentJobSource();
+  const first = storedJobSource({ now: clock.now });
+  for (const [label, candidates, pageCount] of [
+    ["reordered", [cited, first], 2],
+    ["fourth", [first, first, first, cited], 4],
+  ]) {
+    const listing = {
+      total: candidates.length, page: 1, pageSize: 1, pageCount,
+      windowId: "synthetic-window", items: [first], evidenceCandidates: candidates,
+    };
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      listing: async () => listing,
+      answerSearch: async () => currentJobAnswer(cited, clock.now),
+    });
+    const { id, key } = jobId(`job-ranked-location-${label}`);
+    try {
+      store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+      const response = await settleJob(store, id, key);
+      const source = response.events.find((entry) => entry.event.type === "answer").event.result.sources[0];
+      assert.equal(source.listingRank, undefined);
+      assert.equal(source.listingPage, undefined);
+      assert.equal(source.listingWindowId, undefined);
+    } finally {
+      await store.close();
+    }
   }
 });
 

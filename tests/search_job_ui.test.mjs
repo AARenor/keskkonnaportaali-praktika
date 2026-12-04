@@ -1200,8 +1200,8 @@ test("Back and Forward restore cached search pages without another search job", 
   };
   const filteredListing = {
     ...listingOf(),
-    total: 13,
-    pageCount: 2,
+    total: 25,
+    pageCount: 3,
     windowId: "filtered-window",
     appliedFilters: filteredFilters,
   };
@@ -1216,13 +1216,26 @@ test("Back and Forward restore cached search pages without another search job", 
       summary: "Teine kasulik leht.",
     }],
   };
+  const thirdPage = {
+    ...filteredListing,
+    page: 3,
+    hasMore: false,
+    items: [{
+      id: "metsauuendus",
+      title: "Metsauuendus",
+      url: "https://keskkonnaportaal.ee/et/metsauuendus",
+      sourceTier: "official",
+      summary: "Kolmas kasulik leht.",
+    }],
+  };
   const pageRequests = [];
   globalThis.fetch = async (_url, options) => {
-    pageRequests.push(JSON.parse(options.body));
+    const request = JSON.parse(options.body);
+    pageRequests.push(request);
     return {
       ok: true,
       headers: { get: () => null },
-      json: async () => secondPage,
+      json: async () => request.page === 3 ? thirdPage : secondPage,
     };
   };
   try {
@@ -1269,6 +1282,17 @@ test("Back and Forward restore cached search pages without another search job", 
     }]);
     globalThis.window.scrollTo({ top: 789 });
     globalThis.window.dispatchEvent({ type: "scroll" });
+    const thirdPageButton = find(searchResults().tree, (element) => element.type === "button" && element.props?.children === 3);
+    await thirdPageButton.props.onClick();
+    assert.deepEqual(pageRequests[1], {
+      q: "mets kaitse",
+      filters: filteredFilters,
+      page: 3,
+      page_size: 12,
+      window_id: "filtered-window",
+    });
+    globalThis.window.scrollTo({ top: 999 });
+    globalThis.window.dispatchEvent({ type: "scroll" });
 
     const assertCurrentSearch = (query, title, page, filters, scrollY) => {
       const { props, tree: currentTree } = searchResults();
@@ -1282,6 +1306,8 @@ test("Back and Forward restore cached search pages without another search job", 
       return currentTree;
     };
 
+    assertCurrentSearch("mets kaitse", "Filtreeritud vastus", 3, filteredFilters, 999);
+    globalThis.window.history.back();
     assertCurrentSearch("mets kaitse", "Filtreeritud vastus", 2, filteredFilters, 789);
     globalThis.window.history.back();
     assertCurrentSearch("mets kaitse", "Filtreeritud vastus", 1, filteredFilters, 456);
@@ -1292,6 +1318,10 @@ test("Back and Forward restore cached search pages without another search job", 
     globalThis.window.history.forward();
     const restoredPageTwo = assertCurrentSearch("mets kaitse", "Filtreeritud vastus", 2, filteredFilters, 789);
     assert.match(textOf(restoredPageTwo), /Metsamajandus/u);
+    globalThis.window.history.forward();
+    const restoredPageThree = assertCurrentSearch("mets kaitse", "Filtreeritud vastus", 3, filteredFilters, 999);
+    assert.match(textOf(restoredPageThree), /Metsauuendus/u);
+    assert.equal(pageRequests.length, 2, "Back and Forward do not request the page again");
     assert.equal(transport.calls.length, 2, "history navigation does not start another search or model job");
     assert.equal(transport.calls[0].payload.page_size, 12);
   } finally {
@@ -1534,8 +1564,8 @@ test("an expired or mismatched result window is discarded and refreshed from pag
   const originalFetch = globalThis.fetch;
   const firstListing = {
     ...listingOf(),
-    total: 24,
-    pageCount: 2,
+    total: 36,
+    pageCount: 3,
     queryRevision: "revision-one",
     windowId: "window-one",
   };
@@ -1556,7 +1586,7 @@ test("an expired or mismatched result window is discarded and refreshed from pag
   const responses = [
     {
       ...firstListing,
-      page: 2,
+      page: 3,
       queryRevision: "revision-stale",
       windowId: "window-stale",
       items: [{ ...firstListing.items[0], id: "stale-result", title: "Aegunud tulemus" }],
@@ -1601,13 +1631,13 @@ test("an expired or mismatched result window is discarded and refreshed from pag
       .props.onSearch("metsateatis");
 
     const originalPageKey = appPage().key;
-    const firstSecondPageButton = find(searchTree(), (element) => element.type === "button" && element.props?.children === 2);
-    await firstSecondPageButton.props.onClick();
+    const firstThirdPageButton = find(searchTree(), (element) => element.type === "button" && element.props?.children === 3);
+    await firstThirdPageButton.props.onClick();
     assert.deepEqual(pageRequests.slice(0, 2), [
       {
         q: "metsateatis",
         filters: DEFAULT_SEARCH_FILTERS,
-        page: 2,
+        page: 3,
         page_size: 12,
         window_id: "window-one",
       },
@@ -1649,7 +1679,7 @@ test("an expired or mismatched result window is discarded and refreshed from pag
 });
 
 
-test("truncated counts are lower bounds and result navigation stops at two pages", async () => {
+test("truncated counts are lower bounds and result navigation stops at three pages", async () => {
   const { default: BroadSearchResults } = await vite.ssrLoadModule("/src/BroadSearchResults.jsx");
   const renderer = createRenderer(reactInternals);
   const listing = {
@@ -1683,7 +1713,154 @@ test("truncated counts are lower bounds and result navigation stops at two pages
 
   assert.equal(visibleCount.props.children.join(""), `≥ ${formattedTotal}`);
   assert.equal(textOf(accessibleCount).replace(/\s+/gu, " ").trim(), `Vähemalt ${formattedTotal} vastet`);
-  assert.deepEqual(pageButtons, [1, 2]);
-  assert.match(textOf(tree), /Näitan kuni kahte esimest kasulikku lehte/u);
+  assert.deepEqual(pageButtons, [1, 2, 3]);
+  assert.match(textOf(tree), /Näitan kuni kolme esimest kasulikku lehte/u);
+});
+
+test("a truncated short window shows lower-bound facets without inventing another page", async () => {
+  const { default: BroadSearchResults } = await vite.ssrLoadModule("/src/BroadSearchResults.jsx");
+  const renderer = createRenderer(reactInternals);
+  const listing = {
+    ...listingOf(Array.from({ length: 12 }, (_value, index) => ({
+      id: `result-${index + 1}`,
+      title: `Mets ${index + 1}`,
+      url: `https://keskkonnaportaal.ee/et/mets-${index + 1}`,
+      sourceTier: "official",
+    }))),
+    total: 12,
+    totalRelation: "gte",
+    truncated: true,
+    pageCount: 1,
+    hasMore: false,
+    facets: { sources: [], categories: [{ value: "Juhend", count: 8 }], years: [{ value: 2025, count: 4 }] },
+  };
+  let pageRequests = 0;
+  const tree = renderer.render(BroadSearchResults, {
+    listing,
+    busy: false,
+    error: "",
+    onPage() { pageRequests += 1; },
+    onFilters() {},
+  });
+  assert.equal(elementsOf(tree).filter((element) => element.type === "button" && Number.isInteger(element.props?.children)).length, 0);
+  const labels = textOf(tree);
+  assert.match(labels, /Juhend \(≥ 8\)/u);
+  assert.match(labels, /2025 \(≥ 4\)/u);
+  const html = renderToStaticMarkup(tree);
+  assert.match(html, /<option value="Juhend">Juhend \(≥ 8\)<\/option>/u);
+  assert.match(html, /<option value="2025">2025 \(≥ 4\)<\/option>/u);
+  assert.equal(pageRequests, 0);
+});
+
+test("an empty filtered listing keeps its selected category and year visible", async () => {
+  const { default: BroadSearchResults } = await vite.ssrLoadModule("/src/BroadSearchResults.jsx");
+  const renderer = createRenderer(reactInternals);
+  const listing = {
+    ...listingOf([]),
+    pageCount: 0,
+    appliedFilters: { source: "reviewed", category: "Juhend", year: 2024, sort: "relevance" },
+    facets: { sources: [], categories: [], years: [] },
+  };
+  const tree = renderer.render(BroadSearchResults, { listing, busy: false, error: "", onPage() {}, onFilters() {} });
+  const selects = elementsOf(tree).filter((element) => element.type === "select");
+  assert.deepEqual(selects.map((select) => select.props.value), ["reviewed", "Juhend", 2024, "relevance"]);
+  for (const [select, expected] of selects.slice(0, 3).map((select, index) => [select, ["reviewed", "Juhend", 2024][index]])) {
+    assert.ok(elementsOf(select).some((element) => element.type === "option" && element.props.value === expected));
+  }
+});
+
+test("a verified citation opens its bound result page without eager requests and handles expiry", async () => {
+  const transport = createJobTransport();
+  globalThis.__praktikaSearchJobs = transport;
+  const originalFetch = globalThis.fetch;
+  const first = {
+    ...listingOf(),
+    total: 3,
+    pageSize: 1,
+    pageCount: 3,
+    windowId: "citation-window",
+    queryRevision: "citation-revision",
+  };
+  const second = { ...first, page: 2, items: [{ ...first.items[0], id: "page-two", title: "Teise lehe allikas" }] };
+  const refreshed = { ...first, windowId: "new-window", queryRevision: "new-revision" };
+  const responses = [
+    second,
+    { page: 2, pageSize: 1, pageCount: 0, total: 0, windowExpired: true, items: [] },
+    refreshed,
+  ];
+  const requests = [];
+  globalThis.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    const data = responses.shift();
+    assert.ok(data, "only an explicit citation click or expiry recovery requests results");
+    return { ok: true, headers: { get: () => null }, json: async () => data };
+  };
+  try {
+    const { App } = await loadPages();
+    const { SourceLegend } = await vite.ssrLoadModule("/src/AnswerSources.jsx");
+    const renderer = createRenderer(reactInternals);
+    const appPage = () => find(renderer.render(App, {}), (element) => typeof element.props?.onHome === "function");
+    const legendTree = () => {
+      const page = appPage();
+      const search = renderer.render(page.type, page.props);
+      const legend = find(search, (element) => element.type === SourceLegend);
+      return renderer.render(SourceLegend, legend.props);
+    };
+    const answer = answerOf("Mets", "mets");
+    answer.sources[0] = { ...answer.sources[0], listingPage: 2, listingRank: 2, listingWindowId: "citation-window" };
+    answer.sources.push({ ...answer.sources[0], citation: 2, listingPage: 3, listingRank: 3, listingWindowId: "wrong-window" });
+    answer.sources.push({ ...answer.sources[0], citation: 3, listingPage: 4, listingRank: 4 });
+    answer.sources.push({ ...answer.sources[0], citation: 4, listingPage: 3, listingRank: 2 });
+    transport.queue(emits(
+      { type: "results", searchResults: first },
+      { type: "answer", result: answer },
+    ));
+    await find(renderer.render(App, {}), (element) => element.props?.searchInputRef !== undefined).props.onSearch("mets");
+    const pageLink = find(legendTree(), (element) => element.type === "button" && element.props?.className === "source-legend__page");
+    assert.match(textOf(pageLink), /Otsingutulemuste leht\s+2/u);
+    assert.equal(elementsOf(legendTree()).filter((element) => element.type === "button").length, 1);
+    assert.equal(requests.length, 0);
+    await pageLink.props.onClick();
+    assert.deepEqual(requests[0], {
+      q: "mets", filters: DEFAULT_SEARCH_FILTERS, page: 2, page_size: 1, window_id: "citation-window",
+    });
+    assert.equal(appPage().props.previewListing.page, 2);
+    assert.equal(elementsOf(legendTree()).filter((element) => element.type === "button").length, 0);
+
+    globalThis.window.history.back();
+    await find(legendTree(), (element) => element.type === "button" && element.props?.className === "source-legend__page").props.onClick();
+    assert.deepEqual(requests.slice(1), [
+      { q: "mets", filters: DEFAULT_SEARCH_FILTERS, page: 2, page_size: 1, window_id: "citation-window" },
+      { q: "mets", filters: DEFAULT_SEARCH_FILTERS, page: 1, page_size: 1 },
+    ]);
+    assert.match(appPage().props.listingNotice, /Otsinguaken aegus/u);
+    assert.equal(elementsOf(legendTree()).filter((element) => element.type === "button").length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__praktikaSearchJobs;
+  }
+});
+
+test("a legacy deep link starts at page one even when it names page four", async () => {
+  const transport = createJobTransport();
+  globalThis.__praktikaSearchJobs = transport;
+  try {
+    globalThis.window.history.replaceState({}, "", "/otsi?q=mets&page=4&source=official");
+    transport.queue(emits(
+      { type: "results", searchResults: { ...listingOf(), pageCount: 1 } },
+      { type: "answer", result: answerOf("Mets", "mets") },
+    ));
+    const { App } = await loadPages();
+    const renderer = createRenderer(reactInternals);
+    renderer.render(App, {});
+    await Promise.resolve();
+    assert.equal(transport.calls.length, 1);
+    assert.equal(transport.calls[0].payload.page, 1);
+    assert.equal(transport.calls[0].payload.page_size, 12);
+    assert.equal(transport.calls[0].payload.filters.source, "official");
+    assert.equal(globalThis.window.location.search, "", "the legacy query is removed from the URL");
+  } finally {
+    delete globalThis.__praktikaSearchJobs;
+  }
 });
 

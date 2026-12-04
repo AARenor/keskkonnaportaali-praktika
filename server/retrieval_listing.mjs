@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { normalizeSearchFilters } from "./corpus_query.mjs";
+import { projectOpenQuestionEvidenceCopy } from "./evidence-pack.mjs";
+import { prepareOpenQuestionAlignment } from "./open_question_alignment.mjs";
+import { forestEvidenceIntent } from "./search_query_terms.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
 import { publicSourceAllowed } from "./citation-policy.mjs";
 import { resultPublishedAt } from "./retrieval_deduplication.mjs";
@@ -74,12 +77,14 @@ export function publicSearchListing(listing = {}, options = {}) {
       // on this exact record releases it. Title, URL, publisher and dates are
       // link metadata and survive a withheld body unchanged.
       const copy = projectSearchListingCopy(item, now);
+      const publicationYear = documentYear(item);
       const fields = Object.fromEntries(PUBLIC_ITEM_FIELDS
         .filter((field) => item[field] !== undefined)
         .map((field) => [field, item[field]]));
       return {
         ...fields,
         id: stablePublicResultId(item),
+        ...(publicationYear !== null && publicationYear >= 1 && publicationYear <= 9999 ? { publicationYear } : {}),
         ...(item.summary === undefined
           ? {}
           : { summary: copy.permitted ? String(copy.fields.summary ?? "") : "" }),
@@ -90,6 +95,8 @@ export function publicSearchListing(listing = {}, options = {}) {
 
 export function evidenceDocumentsFromListing(listing = {}, options = {}) {
   const now = options?.now ?? Date.now();
+  const query = options?.query;
+  const alignment = query && !forestEvidenceIntent(query) ? prepareOpenQuestionAlignment(query) : null;
   return (listing.items || [])
     .filter((item) => ["official", "reviewed"].includes(item.sourceTier)
       && !LEGACY_ANSWER_FIXTURE_IDS.has(item.id)
@@ -97,16 +104,16 @@ export function evidenceDocumentsFromListing(listing = {}, options = {}) {
       && sourceCanSupportPublicCitation(item, options).eligible)
     .map((item) => ({
       item,
-      // Candidates carry the body the publisher permitted, never more: the
-      // publisher limit is applied here too, so no later consumer can inherit
-      // an over-limit field. Ranking inside that permission happens where the
-      // delivery budget is known, not here.
-      copy: projectSourceCopy(item, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS }),
+      // The first projection spends the publisher budget. A supported open
+      // question must choose its body witness here, before a cap loses it.
+      copy: alignment
+        ? projectOpenQuestionEvidenceCopy(item, { alignment, now })
+        : projectSourceCopy(item, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS }),
     }))
     // A source whose copy is withheld cannot become evidence: the pack would
     // otherwise carry a citation with nothing behind it. Link metadata still
     // reaches the reader through the listing.
-    .filter((entry) => entry.copy.permitted)
+    .filter((entry) => entry.copy.permitted && (!alignment || entry.copy.fields.content))
     .map(({ item, copy }) => {
       const projected = { ...item, tags: item.topics || item.tags || [] };
       // A field the publisher decision does not release leaves the record; a
@@ -121,7 +128,7 @@ export function evidenceDocumentsFromListing(listing = {}, options = {}) {
     });
 }
 function documentYear(document) {
-  const timestamp = resultPublishedAt({ published: document?.published });
+  const timestamp = resultPublishedAt(document);
   return timestamp === null ? null : new Date(timestamp).getUTCFullYear();
 }
 

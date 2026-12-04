@@ -1,8 +1,8 @@
 # IT-halduri hooldusjuhend
 
-Uuendatud: 10.10.2026
+Uuendatud: 04.12.2026
 
-Dokumendiversioon: 1.2.1
+Dokumendiversioon: 1.3.0
 
 ## Püsivad lepingud
 
@@ -131,8 +131,8 @@ eraldi lokaalse stack'i leping ega määra selle tootmisrakenduse runtime'i.
    avaliku tõendiga AI-vastust. Avalik health ei tõenda mudeli tööd ega avalda
    teenusepakkujat. Gateway Responses marsruut on `/v1/responses`; autentitud
    kontroll ja mudeli identiteedi kinnitus toimuvad ainult serveri poolel ilma
-   bearer'i, OAuth-i või küsimuse sisu logimata. Mudelitõrge või täis eelarve
-   peab jätma alles viidatud deterministliku vastuse. Ainus erand on teenusepakkuja enda tagasilükkamine (402/404/429/5xx), kus sama tõendipakiga proovitakse `LLM_MODEL_FALLBACKS` ahela järgmist mudelit.
+   bearer'i, OAuth-i või küsimuse sisu logimata. Mudelitõrke või täis eelarve
+   korral võib säilida sama otsingu viidatud deterministlik vastus, kui see läbib kontrolli. Vastasel juhul jäävad tulemused või vastuseta teade. Teenusepakkuja tagasilükkamisel võib sama tõendipakiga proovida `LLM_MODEL_FALLBACKS` ahela järgmist mudelit; parandatava valideerimisvea paranduskatse on eraldi rada.
    Tootmine kasutab olemasolevat otsest mudeliteed: nelja järjestikuse
    mudelikutsena töötav `agents` režiim ületas 06.10.2026 live-kontrollides
    14,5-sekundilise ajapiiri. Üks varasem otsene Luna vastus koos serveri viite-
@@ -244,6 +244,27 @@ Erinevat migratsioonide arveraamatut ei ole: skeem luuakse ja täiendatakse idem
 
 Käivita mõjutatud allika-, grounding'u-, liikmesuse-, graafiku-, cache'i- ja lõppoleku tarbijatestid pärast kõigi ühiste lepingute kooskõlastamist. Alles nende järel käivita terviktestid, build, Sites-tarbijad ja eval'id. Ära pikenda regressiooni kõrvaldamiseks seadistatud otsingueelarvet, mudeli ajavaru ega kvoote. Välise mudeli edukas dispatch ei tõenda `ready` lõppolekut: kontrolli lõppvastuse uut toetatud väidet, nähtavat lokaatorit ning privaatset lõpp-provider/olek kirjet eraldi katse põhjusest. Privaatsed `acceptedClaims`, binding-räsid, pakiversioon ja katseandmed ei tohi jõuda avalikku vastusesse.
 
+### Otsingu, vastuse ja 502 kontroll
+
+1. Märgi juhtumi aeg, avaliku `/build.json` ja `/api/health/container-readiness` revisjon ning konkreetse tööetapi HTTP olek. Kontrolli, kas brauser sai `results` sündmuse, kas sellele järgnes `answer` ja kas viga tuli töö loomisel, küsitlusel või tulemuste lehitsemisel. Ära salvesta küsimuse teksti, töövõtit, küpsiseid ega päiseid, mis sisaldavad saladusi.
+2. Küsitluse HTTP 502 on vaatlus, mitte iseenesest vea põhjuse tõend. Võrdle sama ajavahemiku rakenduse, Coolify ja puhverserveri logisid. Erista rakenduse enda tagastatud HTTP vastus olukorrast, kus Traefik ei saanud rakenduselt vastuse päiseid või sai ühenduse katkestuse. Kontrolli, kas rakendus võttis päringu vastu ja parssis selle, ning võrdle võimaluse korral sündmusesilmuse viivitust ja TCP ühenduse aegu. Tühjad rakenduse logid üksi ei tõenda, et pakett serverini ei jõudnud. Märgi olekukoodid ja kellaajad, ilma päringu sisu või saladusteta. Ära suurenda ajapiire ega eemalda turvapiire pelgalt vea varjamiseks.
+3. Erista otsingu saadavus vastuse saadavusest. Kontrolli, kas leitud allikad on teemakohased, kas viited avavad algallika ja kas piisava tõendi puudumisel jääb nähtavale ainult tulemus, osaline vastus või vastuseta teade. Kui kasutaja ei saanud tulemusi, ei tähenda see automaatselt, et allikaid pole olemas.
+4. Hindamisel erista lõplik mudeli koostatud tekst sama päringu allikapõhisest algvastusest. Avalik „AI koondvastus” tähistab lõppvastuses säilinud uut kontrollitud mudeliväidet. Privaatset `answerAttempt` olekut ja põhjust loe koos lõpptulemusega: mudelikõne või roheline katseolek üksi ei tõenda avaldatud mudelivastust. Võrdle valimitel ka vastuseta juhtumeid, nähtavate viidete sobivust ja lõppvastuseni jõudmist.
+5. Andmebaasi puhul vaata `/api/corpus` välju `hydrated`, `freshOfficialPages` ja `lastSync.errorCount` ning jooksu olekut. Salvestatud või värske teksti arv ei tõenda konkreetsele küsimusele sobivat tõendit. Kui korpus on aeglane või `degraded`, kontrolli päringu ajakulu, andmebaasi koormust ja korje seisu; ära tee massilist metaandmeparandust ega järelda puuduvat andmestikku üksnes ajalõpust.
+6. Vastuvõtuproovis kasuta avalikke näidisküsimusi ja kirjelda iga juhtumi tulemus eraldi: tulemused, viidatud vastus või selle puudumine, mudeli või allikateksti päritolu, küsitluse vead ja kestus. Kontrolli ka sobiva tõendita küsimust, filtreid ja kolme järjestatud tulemuste lehte, kui vasteid on piisavalt. Sama akna lehtedel ei tohi tulemusi uue otsinguga kokku segada; aegumisel peab saama alustada uut otsingut. Salvesta kuupäev, revisjon, valimi suurus ja tegelik tulemus, mitte isikuandmeid.
+
+04.12.2026 ühe tegeliku 502 korral kasutas Traefik varem edukat Node'i ühendust uuesti. Node päringut ei parsinud; Traefik lõpetas katse 7,439 sekundi järel ning Cloudflare edastas 502. Ühenduse sulgemise saatjat ja veakoodi sellel korral ei tabatud. Teises pärisküsitluses jõudis TCP pakett Node'ini 61,5 ms ja rakendus luges päringu 3519,7 ms pärast. Need on kahe eri vaatluse tulemused.
+
+Eraldatud kontrollis andis sama teenuse küsitluse ühendus enne muudatust `ECONNRESET`; Node'i täiendava jõudeoleku puhvri suurendamisel ühelt sekundilt kaheksale andis see ilma korduseta korrektse HTTP 404 `JOB_NOT_FOUND`. Väljakuulutatud ooteaeg jäi viieks sekundiks, tegelik ühenduse aeg muutus kuuelt 13 sekundile. Päiste, keha ja töökohtade piirid ei muutunud. See kontroll ei tõenda, et avalik 502 on pärast juurutust kõrvaldatud.
+
+04.12.2026 kohalik võrdlus eraldas andmebaasi ja rakenduse järjestuse. Samas piiratud andmestikus oli järjestamise mediaan 1324,5 ms enne ja 212,7 ms pärast; üheksa järjestus- ja skoorivõrdlust jäid samaks. See ei mõõtnud kogu kasutaja otsingut ega tõenda 502 kõrvaldamist. Eraldi kahe andmebaasinäite soojades kordustes oli järjestuspäring vastavalt 718 ja 656 ms ning 778 ja 804 ms; korduva koguarvu ja filtrite päringu eemaldamise mõõdetud kokkuhoid oli vastavalt 767 ja 743 ms. Indekseid ega skeemi ei muudetud. Need on kohalikud üksikmõõtmised, mitte tootmise jõudluslubadus ega tõend lõppvastuste samasusest.
+
+### Väljalase ja tagasipööramine
+
+Enne väljalaset salvesta eelmise töötava versiooni SHA ja vajadusel turvaliselt runtime'i seaded. Läbi allpool nimetatud kohalikud kontrollid ning kinnita tootmises nii Coolify juurutuse lõpp kui ka avaliku health'i revisjon. Tee seejärel brauseris otsingu, vastuse, viidete ja lehitsemise proov; health üksi ei tõenda neid.
+
+Kui uus versioon ei käivitu, 502 vead püsivad või vastus kuvab tõendamata väite, peata väljalaske vastuvõtt. Juurutustöövoog püüab ebaõnnestumisel või tühistamisel eelmise revisjoni taastada; kontrolli tulemust, ära eelda selle õnnestumist. Kui automaatne taastamine ei tööta, juuruta Coolify kaudu eelnevalt talletatud töötav SHA koos selle versiooniga sobivate runtime'i seadetega. Kontrolli juurutuse lõppolekut, töötava konteineri revisjoni, avalikku health'i ja päris brauseri otsingut uuesti. Varukoopiat ega andmebaasi ei taastata pimesi: skeemimuudatuste ja andmete taastamise vajadus hinnatakse eraldi. Pooleliolevad mälus tööd kaovad taaskäivitusel.
+
 Avaliku kasutatud viite `evidenceExcerpt` peab olema sama immutable pack entry täielik `content`, mitte uus 900-märgiline aknavalik. Kontrolli algallika täisväidet koos ühiku, aasta, nimetaja ja kvalifikatsioonidega; kaitstava metsamaa ETAK-i 2024 range kaitse näitaja 16,8% sisaldab projekteeritavaid alasid. Mudeli/local/public piirid jäävad 10/4000/36000 juurde. Cache-envelope on `privacy-safe-v7` ning korduskontrollis peavad säilima sama allika `published`, `updated`, `dataYear`, `dataAsOf` ja locator; tundmatu `checkedAt` jääb `null`.
 
 ```bash
@@ -286,3 +307,4 @@ Need otsused ei muuda tehnilist tõendit olematuks ega asenda seda: taastamine, 
 | 1.1.0 | 06.10.2026 | Autenditud Codex gateway, GPT-6-Luna, serveripoolne bearer ning Coolify runtime'i ja exact-SHA redeploy kord. |
 | 1.2.0 | 06.10.2026 | Allika võrdlusidentiteet ja lokaatoriga witness, üks muutumatu tõendipakk, semantilise versiooni eristus, lõppvastuse järgi määratud provider/olek ning külmutatud v1 aus raport eraldi v2 arenduskomplektist. |
 | 1.2.1 | 10.10.2026 | Proxy aadressi kordustõrke runtime-parandus ja tootmise brauseri/API turvapiiri kontroll. |
+| 1.3.0 | 04.12.2026 | Otsingu ja vastuse eraldi kontroll, piiratud tulemusteaken, 502 uurimine ning väljalaske tagasipööramine. |

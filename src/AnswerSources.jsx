@@ -3,6 +3,7 @@ import { ExternalLink, ShieldCheck } from "lucide-react";
 import { safeExternalHref } from "./url-safety.js";
 import { citationColor, latestSourceUpdates, sourceDateMeta, sourceOrganizationLabel } from "./source-label.js";
 import { APP_BUILD_MISMATCH_EVENT } from "./app-build.js";
+import { SEARCH_HISTORY_MAX_PAGES } from "./search_history.js";
 
 function citationSourceLabel(source) {
   return sourceOrganizationLabel(source) || "Allikas";
@@ -57,7 +58,7 @@ export function Citation({ number, sources = [] }) {
   );
 }
 
-export function SourceLegend({ sources = [] }) {
+export function SourceLegend({ sources = [], listing, onPage, pageBusy = false }) {
   if (!sources.length) return null;
   const latest = latestSourceUpdates(sources);
   return (
@@ -72,6 +73,18 @@ export function SourceLegend({ sources = [] }) {
           </>
         );
         const safeHref = safeExternalHref(source.url);
+        const page = source.listingPage;
+        const rank = source.listingRank;
+        const pageSize = Number(listing?.pageSize);
+        const pageCount = Number(listing?.pageCount);
+        const showPageLink = Boolean(safeHref) && typeof onPage === "function"
+          && typeof source.listingWindowId === "string" && source.listingWindowId.length > 0
+          && source.listingWindowId === listing?.windowId
+          && Number.isInteger(page) && page > 1 && page <= SEARCH_HISTORY_MAX_PAGES
+          && Number.isInteger(pageSize) && pageSize >= 1 && pageSize <= 50
+          && Number.isInteger(pageCount) && page <= pageCount
+          && Number.isInteger(rank) && Math.floor((rank - 1) / pageSize) + 1 === page
+          && Number(listing?.page || 1) !== page;
         return (
           <li key={source.citation} style={{ "--citation-color": citationColor(source.citation) }}>
             {safeHref ? (
@@ -84,6 +97,17 @@ export function SourceLegend({ sources = [] }) {
                 <ExternalLink aria-hidden="true" size={12} />
               </ExternalAnchor>
             ) : row}
+            {showPageLink ? (
+              <button
+                aria-label={`Allika ${source.title || citationSourceLabel(source)} otsingutulemuste leht ${page}`}
+                className="source-legend__page"
+                disabled={pageBusy}
+                onClick={() => onPage(page)}
+                type="button"
+              >
+                Otsingutulemuste leht {page}
+              </button>
+            ) : null}
           </li>
         );
       })}

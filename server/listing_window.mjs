@@ -3,9 +3,9 @@ import { createHmac, randomBytes } from "node:crypto";
 // Pagination lives in this process only. Keep neither the wording nor a guessable hash.
 const paginationSecret = randomBytes(32);
 
-// 128 candidate IDs cover two maximum 50 item pages and leave 28 for reranking.
-export const LISTING_WINDOW_CANDIDATE_LIMIT = 128;
-const LISTING_WINDOW_MAX_PAGES = 2;
+// Bound corpus reranking while leaving headroom for three 50-item pages.
+export const LISTING_WINDOW_CANDIDATE_LIMIT = 192;
+export const LISTING_WINDOW_MAX_PAGES = 3;
 // Retain through a 285 second answer job plus ten minutes to read.
 export const LISTING_WINDOW_TTL_MS = 900_000;
 

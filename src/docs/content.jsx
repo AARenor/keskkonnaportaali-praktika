@@ -22,7 +22,7 @@ export const userGuide = {
           <li>Loe vastust, kui selle koostamiseks leidub piisavalt sobivaid allikaid. Vastuse järel näed otsingutulemusi.</li>
           <li>Ava nummerdatud viide või tulemuse pealkiri ja kontrolli infot algallikast.</li>
         </ol>
-        <p>Tulemused võivad ilmuda enne vastuse valmimist. Otsingu ajal ei pea lehte uuesti laadima. Pikk vastus ei sõltu ühest lahtisest ühendusest: leht küsib serverilt lühikeste päringutega töö seisu, seega aeglane vastus ei katke ainuüksi kestuse tõttu. Kui lehe sulged või uuendad või alustad uut otsingut, katkeb pooleliolev töö ja vastust tuleb uuesti küsida.</p>
+        <p>Tulemused võivad ilmuda enne vastuse valmimist. Leht küsib serverilt töö seisu lühikeste päringutega, kuid võrgu või teenuse tõrge võib ka selle katkestada. Kui lehe sulged või uuendad või alustad uut otsingut, katkeb pooleliolev töö ja vastust tuleb uuesti küsida.</p>
         <p>„Tühjenda otsing” eemaldab sisestatud teksti, kuid ei kustuta juba kuvatud tulemusi. Uus küsimus käivitab uue otsingu.</p>
         <p>Otsing töötab praegu eesti keeles. Konto loomist ega sisselogimist selle otsingu kasutamiseks ei ole.</p>
         <p>Praegu koostab otsing AI kokkuvõtte ainult Eesti metsateemadel. Muude keskkonnateemade kohta saab otsida allikaid: näed tulemuste loendit, pealkirju ja viiteid, kuid mitte AI koondvastust. See piir on toote otsus, mitte tõrge, ja seda saab seadistusega muuta ainult eraldi otsuse ning kvaliteedikontrolli järel.</p>
@@ -87,7 +87,7 @@ export const userGuide = {
           <li><strong>Järjestus:</strong> „Asjakohasemad enne” või „Uuemad asjakohased enne”. Mõlemal juhul peab allikas küsimusega sobima.</li>
         </ul>
         <p>Filtri muutmine teeb uue otsingu, koostab vastuse uuesti valitud allikatest ja alustab uut jätkuküsimuste lõime. Väga kitsas filter võib jätta vastuse või tulemused tühjaks. Sel juhul kasuta „Lähtesta” või täpsusta küsimust.</p>
-        <p>Näidatakse kuni kahte tulemuste lehekülge. Liikumiseks kasuta „Eelmine”, leheküljenumbrit või „Järgmine”. Lehekülje vahetamine muudab tulemuste loendit, mitte algset vastust. Tulemuste arv võib allikate uuenedes muutuda.</p>
+        <p>Näidatakse kuni kolme järjestatud tulemuste lehekülge. Liikumiseks kasuta „Eelmine”, leheküljenumbrit või „Järgmine”. Lehekülje vahetamine muudab tulemuste loendit, mitte algset vastust. Kui tulemuste aken aegub, avatakse uus esimene leht ja sellest antakse teada.</p>
       </>,
     },
     {
@@ -214,7 +214,7 @@ export const developerGuide = {
             </tbody>
           </table>
         </div>
-        <p>POST-päringud peavad kasutama <code>Content-Type: application/json</code>. JSON-keha ülempiir on 32 KiB, tihendatud keha ei toetata. Küsimus <code>q</code> on nõutav ning pärast normaliseerimist kuni 180 märki. Kasuta <code>page</code> väärtust 1 või 2 ja <code>page_size</code> vahemikus 1 kuni 50; vaikimisi 1 ja 12.</p>
+        <p>POST-päringud peavad kasutama <code>Content-Type: application/json</code>. JSON-keha ülempiir on 32 KiB, tihendatud keha ei toetata. Küsimus <code>q</code> on nõutav ning pärast normaliseerimist kuni 180 märki. Kasuta <code>page</code> väärtust 1 kuni 3 ja <code>page_size</code> vahemikus 1 kuni 50; vaikimisi 1 ja 12. Suurem leheküljenumber lükatakse HTTP 400 vastusega tagasi.</p>
         <p>Otsingu ja soovituste GET-alias'e ei ole. Küsimus tuleb JSON-kehast; lehekülge ja filtreid saab anda ka päringuparameetrites, kuid lihtsama ja üheselt mõistetava integratsiooni jaoks hoia need kõik kehas.</p>
         <Code>{`curl --fail-with-body --max-time 20 \\
   -X POST 'https://praktika.arle.top/api/search' \\
@@ -243,7 +243,8 @@ export const developerGuide = {
         <p>Kui leitud tulemuste päis ütleb, et vastust ei leitud, siis sama teadet ei korrata enam lehelõpus olevas vastusekaardis. Kui tulemusi ei ole, jääb vastusekaart ainsaks teateks.</p>
         <p>Lühike mõõtmisküsimus võib teadlikult saada ühe viidatud väljavõttega vastuse ka ilma märgiseta: deterministlik allikaväljavõte on toote otsus, mitte tõrge. Sama klient saab tunnis piiratud arvu mudelikõnesid; kvoodi täitumisel jääb alles sama jooksu allikapõhine vastus, mistõttu klient ei tohi eeldada, et iga päring saab mudeli kirjutatud teksti.</p>
         <p>Allika <code>published</code> on tõendatud avaldamisaeg ning võib olla tühi. <code>updated</code>, <code>dataYear</code> ja <code>dataAsOf</code> tähistavad eraldi leheuuendust, andmeaastat ja andmete seisu. Uuema SMI töövihiku varasema aasta rida võib erineda sama aasta algse väljaande hinnangust; neid ei tohi eri väljaannetest üheks arvuks ega muutuse põhjuseks ühendada.</p>
-        <p>Loendi loenduriks kasuta <code>searchResults.total</code>; see ei ole garanteeritud ammendav kogu veebi vastete arv. Lehitsemine teeb uue otsingu, mitte ei loe külmutatud tulemuste hetkeseisu. <code>updatedAt</code> on loendi koostamise aeg, mitte allikalehe uuendamiskuupäev.</p>
+        <p>Otsingutulemuse <code>published</code> on kuvatav avaldamissilt ja võib olla näiteks „jooksev”. Valikuline arvuline <code>publicationYear</code> tuleb kontrollitud avaldamiskuupäevast või loetavast avaldamissildist ning puudub, kui aastat ei teata. Toores <code>_publishedAt</code> ei ole avalikus tulemuses.</p>
+        <p>Loendi loenduriks kasuta <code>searchResults.total</code> ja arvesta <code>totalRelation</code> välja: <code>eq</code> tähendab täpset arvu ning <code>gte</code> alampiiri. See ei ole garanteeritud kogu veebi vastete arv. Teine ja kolmas leht loetakse vajadusel sama päringu <code>window_id</code> abil. Aegunud või sobimatu akna korral alustatakse esimeselt lehelt ja kasutajat teavitatakse. Kui loend on piiratud või <code>totalRelation</code> on <code>gte</code>, on ka sisutüübi ja aasta loendurid alampiirid. Aastafilter kasutab kontrollitud avaldamiskuupäeva. Hilisema lehe tõendatud viite link kuvatakse algse akna kehtimise ajal. <code>updatedAt</code> on loendi koostamise aeg, mitte allikalehe uuendamiskuupäev.</p>
         <p>Teksti ei tohi renderdada kontrollimata HTML-ina. Kasuta tavalist tekstirenderdust ning <CodeLink path="src/url-safety.js">välislinkide valideerimist</CodeLink>. Avalikust vastusest ei tohi tuletada ega kuvada teenusepakkujat, mudelit või sisemist ühendusolekut.</p>
         <p><code>chart.kind</code> on praegu <code>line</code>, <code>bar</code> või <code>share</code>. Diagrammil on pealkiri, ühik, andmeseeriad, <code>citation</code> ja valikuline <code>caption</code>; punktidel on <code>x</code> ning <code>y</code>, ja jaotusdiagrammil ka silt. Kui diagramm puudub või ei läbi kontrolli, jäta see kuvamata.</p>
         <p>Leping ja näited: <CodeLink path="server/pipeline.mjs" />, <CodeLink path="server/retrieval.mjs" />, <CodeLink path="server/answer-chart.mjs" />, <CodeLink path="tests/search-stream.test.mjs" />.</p>

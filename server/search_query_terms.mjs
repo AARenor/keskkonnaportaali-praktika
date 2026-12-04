@@ -977,27 +977,27 @@ function estonianInflectionVariants(root) {
   // "avaldatakse" to "avaldatud" changes ranking between equally official
   // sources without improving the question match.
   if (/(?:takse|tud|nud|da|ma|b|vad)$/u.test(root)) return [root];
-  if (!variantsCache.has(root)) variantsCache.set(root, buildInflectionVariants(root));
-  return variantsCache.get(root);
+  return buildInflectionVariants(root);
 }
 
-const variantsCache = new Map();
-
 function buildInflectionVariants(root) {
-  const variants = new Set([root]);
+  const seen = new Set([root]);
   const pending = [root];
-  for (let depth = 0; depth < 4; depth += 1) {
-    for (const word of [...pending]) {
+  let index = 0;
+  for (let depth = 0; depth < 4 && index < pending.length; depth += 1) {
+    const end = pending.length;
+    for (; index < end; index += 1) {
+      const word = pending[index];
       for (const suffix of ESTONIAN_CASE_SUFFIXES) {
         if (!word.endsWith(suffix)) continue;
         const stem = word.slice(0, -suffix.length);
-        if (stem.length < 5 || variants.has(stem)) continue;
-        variants.add(stem);
+        if (stem.length < 5 || seen.has(stem)) continue;
+        seen.add(stem);
         pending.push(stem);
       }
     }
   }
-  return [...variants];
+  return pending;
 }
 
 export function queryRootVariants(root) {
@@ -1175,17 +1175,31 @@ export function textHasActionRoot(value, root) {
   return false;
 }
 
+function queryRootPattern(root) {
+  // "määr" (rate) and "määrus" (regulation) are different intents in Estonian.
+  if (root === "maar") return /\b(?:maar(?!us)\w*|osakaal\w*|protsent\w*|tase\w*)\b/u;
+  if (root === "vesi") return /\b(?:vesi[\p{L}]*|vee(?!b)[\p{L}]*|vett|water)\b/u;
+  return null;
+}
+
+// Rank many normalized fields/passages with the same root. Only the caller
+// keeps these variants, so unknown words do not collect in a shared cache.
+export function compileNormalizedRootMatcher(root) {
+  const pattern = queryRootPattern(root);
+  if (pattern) return (text) => pattern.test(text);
+  const variants = queryRootVariants(root).map(normalize);
+  return (text) => {
+    for (const variant of variants) {
+      if (text.includes(variant)) return true;
+    }
+    return false;
+  };
+}
+
 export function textHasQueryRoot(value, root) {
   const text = normalize(value);
-  if (root === "maar") {
-    // "määr" (rate) and "määrus" (regulation) are different intents in Estonian.
-    // A plain substring match would make legal-regulation pages look like numeric indicators.
-    return /\b(?:maar(?!us)\w*|osakaal\w*|protsent\w*|tase\w*)\b/u.test(text);
-  }
-  if (root === "vesi") {
-    return /\b(?:vesi[\p{L}]*|vee(?!b)[\p{L}]*|vett|water)\b/u.test(text);
-  }
-  return queryRootVariants(root).some((variant) => text.includes(normalize(variant)));
+  const pattern = queryRootPattern(root);
+  return pattern ? pattern.test(text) : queryRootVariants(root).some((variant) => text.includes(normalize(variant)));
 }
 export const DOMAIN_ROOTS = new Set([
   "urask", "feromoon", "puunispuu", "juurepess", "samblik", "sammal", "toidukadu", "toidujaatmed", "smi",

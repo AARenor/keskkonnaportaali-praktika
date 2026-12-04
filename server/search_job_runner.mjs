@@ -11,7 +11,8 @@
 
 import { officialCitationUrlEligibility } from "./citation-policy.mjs";
 import { evidenceDocumentsFromListing, projectSearchListingCopy, stablePublicResultId } from "./retrieval_listing.mjs";
-import { sourceComparisonWitnessKey, sourceEvidenceBinding, sourceIsLinkedToVisibleService } from "./source-identity.mjs";
+import { resultPublishedAt } from "./retrieval_deduplication.mjs";
+import { publicSourceWitnessKey, sourceComparisonWitnessKey, sourceEvidenceBinding, sourceIsLinkedToVisibleService } from "./source-identity.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 import { normalizeSearchFilters } from "./corpus_query.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
@@ -167,7 +168,7 @@ const FILTER_KEYS = new Set(["source", "category", "year", "sort"]);
 const FACET_KEYS = new Set(["sources", "categories", "years"]);
 const LISTING_ITEM_KEYS = new Set([
   "id", "title", "url", "summary", "locator", "organization", "type", "published",
-  "updated", "dataYear", "dataAsOf", "topics", "sourceTier",
+  "updated", "dataYear", "dataAsOf", "topics", "sourceTier", "publicationYear",
 ]);
 
 function listingEnvelopeIsSafe(listing) {
@@ -205,6 +206,11 @@ function listingShapeIsIsolatable(listing, rawItems) {
         || (key !== "summary" && key !== "topics" && !Object.hasOwn(links[index], key)))
       || (item.summary !== undefined && typeof item.summary !== "string")) return false;
     for (const key of Object.keys(item)) {
+      if (key === "publicationYear") {
+        const publishedAt = resultPublishedAt(source);
+        if (publishedAt === null || item.publicationYear !== new Date(publishedAt).getUTCFullYear()) return false;
+        continue;
+      }
       if (key === "id" || key === "summary" || key === "topics") continue;
       if (item[key] !== source[key]) return false;
     }
@@ -287,6 +293,38 @@ function answerProofMatchesListing(card, rawListing, now) {
   return true;
 }
 
+// evidenceCandidates is the retained ordered prefix used by the frozen paging
+// window, not the filtered evidence projection. Refuse locations if the
+// currently visible slice does not agree with that prefix.
+function annotateAnswerLocations(card, listing, now) {
+  const { page, pageSize, pageCount, windowId, items, evidenceCandidates } = listing || {};
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1
+    || !Number.isInteger(pageCount) || pageCount < 1 || typeof windowId !== "string" || !windowId
+    || !Array.isArray(items) || !Array.isArray(evidenceCandidates)) return card;
+  const offset = (page - 1) * pageSize;
+  if (items.some((item, index) => {
+    const candidate = evidenceCandidates[offset + index];
+    return !candidate || !sourceComparisonWitnessKey(item)
+      || sourceComparisonWitnessKey(item) !== sourceComparisonWitnessKey(candidate)
+      || stablePublicResultId(item) !== stablePublicResultId(candidate);
+  })) return card;
+  const proof = admittedAnswerSourceProof(card);
+  const sources = card.sources.map((source) => {
+    const entry = proof.find((item) => item.citation === source.citation);
+    const key = publicSourceWitnessKey(source);
+    if (!entry || !key) return source;
+    const index = evidenceCandidates.findIndex((candidate) =>
+      publicSourceWitnessKey(candidate) === key
+      && stablePublicResultId(candidate) === entry.id
+      && sourceMatchesAnswerProof(candidate, entry, now));
+    if (index < 0) return source;
+    const listingPage = Math.floor(index / pageSize) + 1;
+    if (listingPage > 3 || listingPage > pageCount) return source;
+    return { ...source, listingRank: index + 1, listingPage, listingWindowId: windowId };
+  });
+  return { ...card, sources };
+}
+
 // Remove only listing copies that cannot safely live for the answer's full
 // replay window. Other independently verified snippets and filter metadata stay.
 function listingForIndependentAnswer(listing, rawItems, answerBound, now) {
@@ -332,6 +370,7 @@ function independentlyProjectAnswerListing(payload, rawListing, now) {
   // An admitted proof that contradicts the actual ranked source is not an
   // optimisation miss: no later listing deadline may release that answer.
   if (!answerProofMatchesListing(card, rawListing, now)) return eventFallback(payload);
+  const locatedCard = annotateAnswerLocations(card, rawListing, now);
   const answerBound = publicationCopyExpiry(card);
   const nested = card.searchResults;
   const top = payload.searchResults;
@@ -340,7 +379,7 @@ function independentlyProjectAnswerListing(payload, rawListing, now) {
   if ((nested && !projectedNested) || (top && !projectedTop)) return payload;
   return {
     ...payload,
-    ...(nested ? { result: { ...card, searchResults: projectedNested } } : {}),
+    result: { ...locatedCard, ...(nested ? { searchResults: projectedNested } : {}) },
     ...(top ? { searchResults: projectedTop } : {}),
   };
 }

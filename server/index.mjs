@@ -1678,7 +1678,10 @@ try {
   process.exit(1);
 }
 
-const server = createServer({ maxHeaderSize: 16 * 1024 }, app);
+// Keep advertising a 5 s idle lifetime. A proxy can already have written the
+// next poll while the event loop is still busy. Give Node the browser's 8 s
+// request window as extra time to read it before closing the idle socket.
+const server = createServer({ maxHeaderSize: 16 * 1024, keepAliveTimeoutBuffer: 8_000 }, app);
 server.on("connection", publicSocketBudget);
 server.headersTimeout = 5_000;
 server.requestTimeout = 10_000;

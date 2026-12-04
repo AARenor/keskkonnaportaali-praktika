@@ -494,7 +494,7 @@ export function repeatsOffTargetLead(draft, text) {
 // must write its own cited lead, which is reviewed like any other.
 export function modelStartingDraft(draft) {
   const copy = structuredClone(draft);
-  if (!repeatsOffTargetLead(draft, draft?.answer?.intro)) return copy;
+  if (copy.answer?.eyebrow !== NO_ANSWER_EYEBROW && !repeatsOffTargetLead(draft, draft?.answer?.intro)) return copy;
   copy.answer = { ...copy.answer, intro: "", introCitations: [] };
   return copy;
 }

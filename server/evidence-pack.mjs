@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
+import { prepareOpenQuestionAlignment } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
@@ -117,16 +118,19 @@ function windowScore(passage, query, intent) {
   return score;
 }
 
-function rawWindows(source, query) {
+function rawWindows(source, query, alignment = null) {
   const seen = new Set();
-  const intent = forestEvidenceIntent(query);
+  const intent = alignment ? null : forestEvidenceIntent(query);
   const windows = [];
-  for (const [field, priority] of [["summary", 6], ["answer", 8], ["content", 2]]) {
+  const fields = alignment ? [["content", 0]] : [["summary", 6], ["answer", 8], ["content", 2]];
+  for (const [field, priority] of fields) {
     for (const passage of splitTextPassages(sanitizeLlmEvidenceText(source[field]))) {
       const text = passage.replace(/\s+/gu, " ").trim();
       if (!text || seen.has(text) || containsAnswerDirective(text)) continue;
+      const score = alignment ? alignment.scorePassage(text) : windowScore(text, query, intent) + priority;
+      if (alignment && !score) continue;
       seen.add(text);
-      windows.push({ text, order: windows.length, score: windowScore(text, query, intent) + priority });
+      windows.push({ text, order: windows.length, score });
     }
   }
   return windows;
@@ -196,8 +200,8 @@ function freeze(value) {
 // it when a permitted field is longer than its budget, and the pack orders its
 // own windows with the same call, so a character is chosen by relevance in both
 // places or by neither.
-function selectEvidenceCopy(value, { query, limit }) {
-  const windows = rawWindows({ content: String(value ?? "") }, query);
+function selectEvidenceCopy(value, { query, limit, alignment }) {
+  const windows = rawWindows({ content: String(value ?? "") }, query, alignment);
   if (!windows.length) return "";
   const ranked = [...windows].sort((left, right) => right.score - left.score || left.order - right.order);
   const chosen = [];
@@ -210,8 +214,20 @@ function selectEvidenceCopy(value, { query, limit }) {
   }
   // A single relevant passage can be longer than the whole budget. Handing over
   // the start of the best one beats handing over nothing; the gate cuts it.
-  if (!chosen.length) return ranked[0].text;
+  if (!chosen.length) return alignment ? "" : ranked[0].text;
   return chosen.sort((left, right) => left.order - right.order).map((window) => window.text).join("\n");
+}
+
+export function projectOpenQuestionEvidenceCopy(source, { alignment, now }) {
+  // Only the body can carry a witness. Spend the same publisher budget on
+  // exact body spans, not on competing search excerpts or headings.
+  return projectSourceCopy({ ...source, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
+    purpose: "evidence",
+    now,
+    limit: SOURCE_EVIDENCE_BODY_CHARS,
+    strict: true,
+    selector: (text, limit) => selectEvidenceCopy(text, { limit, alignment }),
+  });
 }
 
 export function buildEvidencePack({ sources = [], query = "", plan = null, now = Date.now() } = {}) {
@@ -219,6 +235,9 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   const requiredIds = new Set(requiredRoles.map((role) => plan?.roleWitnesses?.[role]?.documentId).filter(Boolean));
   const citationCounts = new Map();
   sources.forEach((source) => citationCounts.set(source.citation, (citationCounts.get(source.citation) || 0) + 1));
+  const alignment = requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
+    ? null
+    : prepareOpenQuestionAlignment(query);
   // A source becomes model input only through this projection: the publisher
   // decision observed for its own body, the resource the witness names, and one
   // character budget for everything copied out of it.
@@ -231,21 +250,25 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     // the publisher allows. Inside that budget this selection names the passages
     // that answer the question, so a capped page hands over its measurement and
     // not the first sentences of its introduction.
-    const copy = projectSourceCopy(source, {
-      purpose: "evidence",
-      now,
-      limit: SOURCE_EVIDENCE_BODY_CHARS,
-      selector: (text, characters) => selectEvidenceCopy(text, { query, limit: characters }),
-    });
+    const copy = alignment
+      ? projectOpenQuestionEvidenceCopy(source, { alignment, now })
+      : projectSourceCopy(source, {
+        purpose: "evidence",
+        now,
+        limit: SOURCE_EVIDENCE_BODY_CHARS,
+        selector: (text, limit) => selectEvidenceCopy(text, { query, limit }),
+      });
     if (!copy.permitted) return false;
-    copies.set(source, copy);
+    const windows = alignment ? rawWindows(copy.fields, query, alignment) : null;
+    if (alignment && !windows.length) return false;
+    copies.set(source, { copy, windows });
     return true;
   });
   const selectedSources = [...eligible.filter((source) => requiredIds.has(source.id)), ...eligible.filter((source) => !requiredIds.has(source.id))].slice(0, MAX_SOURCES);
   const records = selectedSources.map((source) => {
     const eligibility = sourceCanSupportPublicCitation(source);
     const binding = sourceEvidenceBinding(source);
-    const copy = copies.get(source);
+    const { copy, windows } = copies.get(source);
     return {
       source,
       // The evidence binding names the body; the copy binding names the
@@ -254,11 +277,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
       binding: Object.freeze({ ...binding, policyBinding: copy?.binding ?? null }),
       // Windows are drawn from the projected copy only, so a publisher cap or a
       // withheld field cannot be bypassed by naming the raw record.
-      windows: rawWindows({
-        summary: copy?.fields.summary ?? "",
-        answer: copy?.fields.answer ?? "",
-        content: copy?.fields.content ?? "",
-      }, query),
+      windows: windows ?? rawWindows(copy.fields, query),
       reserved: [],
       optional: [],
       entry: {

@@ -23,6 +23,22 @@ import { smiSeriesPoints, smiSeriesWorksheet } from "../server/smi-tables.mjs";
 import { smiForestSeriesDocument } from "../server/forest-series.mjs";
 import * as harvest from "../server/harvest-share.mjs";
 import { publicSourceAllowed } from "../server/citation-policy.mjs";
+import { projectSourceCopy, sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
+
+test("the public EELIS boundary witness links to the official viewer and expires as evidence", () => {
+  const source = officialServiceCatalogueDocuments().find(({ id }) => id === "eelis-protected-boundary-layers");
+  assert.ok(source);
+  const now = Date.parse("2026-12-05T00:00:00Z");
+  assert.equal(sourceCanSupportPublicCitation(source, { now }).eligible, true);
+  assert.equal(source.url, "https://gsavalik.envir.ee/geoserver/eelis/ows?service=WMS&version=1.3.0&request=GetCapabilities");
+  assert.equal(source.actionUrl, "https://register.keskkonnaportaal.ee/register");
+  assert.match(source.locator, /kr_kaitseala.*kr_hoiuala.*CC BY 4\.0.*Keskkonnaagentuur/u);
+  const evidence = projectSourceCopy(source, { purpose: "evidence", now });
+  assert.ok(evidence.permitted);
+  assert.match(evidence.fields.content, /Kaitsealad on kaitsealade välispiirid.*Hoiualad on hoiualade piirid/u);
+  assert.match(evidence.fields.content, /Kaardikihid.*Looduse kaitse.*Kaitstavad loodusobjektid/u);
+  assert.equal(sourceCanSupportPublicCitation(source, { now: Date.parse("2027-12-06T00:00:00Z") }).reason, "stale-or-future-version");
+});
 
 test("forest-land stock series does not silently substitute stand stock", () => {
   assert.equal(smiSeriesWorksheet("KK51", "10"), 25);

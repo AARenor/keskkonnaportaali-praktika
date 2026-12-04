@@ -1,0 +1,144 @@
+import { comparisonSubjects } from "./comparison_query.mjs";
+import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
+import { analyzeQueryIntent, supportsIntentConcept } from "./query_intent.mjs";
+import { splitTextPassages } from "./search_evidence.mjs";
+import { FOREST_VOCABULARY_PATTERN, normalize, STOP_WORDS } from "./search_query_terms.mjs";
+import { SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
+
+const QUESTION_START = /^(?:kas|kuidas|kui|kust|kus|miks|mis|mida|mille|millal|millise\w*|mitu)\b/u;
+const CLASSIFICATION = /^(?:loeb|loeta|loetakse|loetud|peetakse|peeta|arvatakse|arvestatakse|tunnistatakse)$/u;
+const CLASSIFICATION_NOUN = /^(?:lugemisel|lugemiseks)$/u;
+const COUNTED = /\b(?:voetakse(?: [a-z]+){0,4} arvesse|arvesse voetakse)\b/u;
+const CLAUSE_END = /^(?:kui|voi|ja|ning|et)$/u;
+const CONDITION = /\b(?:kui|juhul|tingimus\w*|vahemalt|arvesse)\b/u;
+const DIMENSION = /^kui (lai|pikk|korg|sugav|vana|kaua|suur|palju)/u;
+const DETAIL_NUMBER = /\b\d+ +\p{L}/u;
+const PROCESS_ENDING = /(?:misele|miseks|misel|misest|mise|mist|mine|nuks|nud|takse|ma|da)$/u;
+const CASE_ENDING = /(?:desse|tesse|dest|test|dega|tega|tele|dele|ide|id|ks|lt|st|le|ga|te|de|d|l|t|s|e)$/u;
+const BROAD_WORDS = new Set([
+  ...REVIEWED_QUERY_WORD_FORMS.mets, ...REVIEWED_QUERY_WORD_FORMS.raie,
+  "andmeid", "arusaam", "arusaada", "poolest", "erineb", "erinevad", "erineda",
+  "peaksin", "tohib", "tohivad", "teatud", "olema", "parast",
+]);
+const BACKGROUND_SITE = /^(?:lank|langi(?:le|lt|l|s|st|ga|d)?)$/u;
+
+// A bounded token-level variation, not substring search. Keep the inflected
+// word too: two distinct terms must not be made equal just by sharing an ending.
+function forms(word) {
+  const process = word.replace(PROCESS_ENDING, "");
+  if (process !== word && process.length >= 5) return [word, process];
+  const stem = word.replace(CASE_ENDING, "");
+  if (stem === word || stem.length < 5) return [word];
+  const second = stem.replace(CASE_ENDING, "");
+  return second !== stem && second.length >= 8 ? [word, stem, second] : [word, stem];
+}
+
+function classificationResult(words, verb, direction) {
+  for (let distance = 1; distance <= 5; distance += 1) {
+    const token = words[verb + direction * distance];
+    if (!token || CLAUSE_END.test(token)) return null;
+    if (token.endsWith("ks") && token.length >= 6) return token;
+  }
+  return null;
+}
+
+function resultToken(words) {
+  for (let index = 0; index < words.length; index += 1) {
+    if (!CLASSIFICATION.test(words[index])) continue;
+    const result = classificationResult(words, index, 1) || classificationResult(words, index, -1);
+    if (result) return result;
+  }
+  return null;
+}
+
+export function prepareOpenQuestionAlignment(query) {
+  const raw = String(query || "");
+  if (!FOREST_VOCABULARY_PATTERN.test(normalize(raw))) return null;
+  const clauses = raw.split(/(?<=[.!?])\s+/u);
+  const firstQuestion = clauses.findIndex((clause) => QUESTION_START.test(normalize(clause)));
+  if (firstQuestion < 0) return null;
+  // In an ordinary question after a short account of what happened, the facts
+  // in that account may describe a different practice from the thing asked.
+  const question = normalize(clauses.slice(firstQuestion).join(" "));
+  const words = question.split(" ");
+  const result = resultToken(words);
+  if (firstQuestion === 0 && !result) return null;
+  // Reviewed concept cards and named comparisons can need several passages.
+  // Do not discard those witnesses by making any one of them answer the whole question.
+  const intent = analyzeQueryIntent(raw);
+  if (((intent.intent === "definition" || intent.intent === "criteria")
+    && (intent.topic === "clearcut" || intent.topic === "forest")
+    && supportsIntentConcept(intent)) || comparisonSubjects(raw).length) return null;
+  const resultForms = result ? forms(result) : [];
+  const dimension = DIMENSION.exec(question)?.[1];
+  const seen = new Set();
+  const terms = [];
+  for (const word of words) {
+    if (word.length < 5 || (dimension && word === words[1]) || STOP_WORDS.has(word) || BROAD_WORDS.has(word)
+      || QUESTION_START.test(word) || BACKGROUND_SITE.test(word) || /^\d/u.test(word)) continue;
+    const variants = forms(word);
+    if (variants.some((token) => seen.has(token))) continue;
+    for (const token of variants) seen.add(token);
+    terms.push(variants);
+    if (terms.length === 16) break;
+  }
+  const quantity = Boolean(dimension || question.startsWith("mitu "));
+  const minimum = quantity ? 1 : 2;
+  if (!result && terms.length < minimum) return null;
+
+  function scorePassage(passage) {
+    const text = normalize(passage);
+    if (text.length < 24 || passage.endsWith("?")) return 0;
+    const tokens = text.split(" ");
+    if (result) {
+      if (!CONDITION.test(text)) return 0;
+      let related = 0;
+      for (let index = 0; index < tokens.length; index += 1) {
+        const finite = CLASSIFICATION.test(tokens[index]);
+        // A mention of the threshold can be incidental. A nominal use only
+        // qualifies when this very passage says what counts toward the result.
+        if (!finite && !(CLASSIFICATION_NOUN.test(tokens[index]) && COUNTED.test(text))) continue;
+        const candidate = classificationResult(tokens, index, 1) || classificationResult(tokens, index, -1);
+        if (!candidate || !forms(candidate).some((form) => resultForms.includes(form))) continue;
+        if (finite) return 4;
+        related = 3;
+      }
+      return related;
+    }
+    if (quantity && (!DETAIL_NUMBER.test(text)
+      || (dimension && !["suur", "palju", "kaua"].includes(dimension) && !tokens.some((token) => token.startsWith(dimension))))) return 0;
+    const body = new Set(tokens.flatMap(forms));
+    let matched = 0;
+    for (const variants of terms) if (variants.some((token) => body.has(token))) matched += 1;
+    return matched >= minimum ? Math.min(4, matched + 1) : 0;
+  }
+
+  function scoreDocument(document, fields, now) {
+    // These are prefilters only. Evidence comes from the same body passage,
+    // regardless of the rank, words in the heading, or tags on the card.
+    const body = fields?.content || "";
+    if (!body) return 0;
+    if (result) {
+      if (!resultForms.some((word) => body.includes(word))) return 0;
+    } else {
+      let possible = 0;
+      for (const variants of terms) {
+        if (variants.some((word) => body.includes(word)) && ++possible === minimum) break;
+      }
+      if (possible < minimum) return 0;
+    }
+    if (!sourceCanSupportPublicCitation(document, { now }).eligible) return 0;
+    const permission = sourceCopyPermission(document, { purpose: "evidence", now, strict: true });
+    if (!permission.permitted) return 0;
+    const limit = Math.min(permission.limit ?? SOURCE_EVIDENCE_COPY_CHARS, SOURCE_EVIDENCE_COPY_CHARS);
+    let best = 0;
+    for (const passage of splitTextPassages(document.content.slice(0, SOURCE_EVIDENCE_BODY_CHARS))) {
+      if (passage.normalize("NFKC").length > limit) continue;
+      best = Math.max(best, scorePassage(passage));
+      if (best === 4) break;
+    }
+    return best;
+  }
+
+  return { scoreDocument, scorePassage };
+}

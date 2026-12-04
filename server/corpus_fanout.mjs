@@ -4,7 +4,7 @@ import { resultMatchesFilters, stablePublicResultId } from "./retrieval_listing.
 import { assessSearchQuery, isForestRelatedQuery, isPlainDefinitionQuery } from "./search_query_assessment.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { FOREIGN_SCRIPT_PATTERN, isAllEnvironmentSearchEnabled } from "./search_query_terms.mjs";
-import { normalizeCorpusQuery } from "./corpus_query.mjs";
+import { normalizeCorpusQuery, normalizeSearchFilters } from "./corpus_query.mjs";
 import { buildDiscoveryQueries } from "./search.mjs";
 
 
@@ -57,17 +57,35 @@ function documentKey(document) {
   return id ? String(id) : null;
 }
 
+function sameFilters(left, right) {
+  if (!left || typeof left !== "object") return false;
+  const a = normalizeSearchFilters(left);
+  const b = normalizeSearchFilters(right || {});
+  return a.source === b.source && a.category === b.category && a.year === b.year && a.sort === b.sort;
+}
+
+function matchesPrimaryOptions(options, filters) {
+  return Boolean(options && sameFilters(options.filters, filters)
+    && options.includeContent === true && options.preferSnapshot === false
+    && options.returnRankedWindow === true && Array.isArray(options.excludeUrls)
+    && options.excludeUrls.length === 0);
+}
+
 
 export async function searchCorpusFanout(query, {
   filters,
   deadlineAt,
   signal,
+  primarySearch,
   searchCorpusImpl = searchCorpus,
 } = {}) {
   const subqueries = buildCorpusFanoutQueries(query);
   const documents = [];
   const statuses = [];
   const seen = new Set();
+  const primaryQuery = matchesPrimaryOptions(primarySearch?.options, filters) && typeof primarySearch?.query === "string"
+    ? normalizeCorpusQuery(primarySearch.query)
+    : "";
   let closed = false;
 
   for (const [index, subquery] of subqueries.entries()) {
@@ -76,7 +94,25 @@ export async function searchCorpusFanout(query, {
       continue;
     }
     try {
-      const result = await searchCorpusImpl(subquery, {
+      let result;
+      if (subquery === primaryQuery) {
+        try {
+          const primary = await primarySearch.result;
+          // An exact total means the SQL overflow witness found no omitted
+          // candidate; pagination truncation does not truncate rankedWindow.
+          if (primary?.status === "ready" && primary.totalRelation === "eq"
+            && sameFilters(primary.appliedFilters, filters)
+            && Array.isArray(primary.rankedWindow)) result = primary;
+        } catch (error) {
+          if (isFanoutClosed(signal, deadlineAt)) throw error;
+        }
+      }
+      if (isFanoutClosed(signal, deadlineAt)) {
+        statuses.push({ index, status: "skipped" });
+        closed = true;
+        continue;
+      }
+      result ||= await searchCorpusImpl(subquery, {
         page: 1,
         pageSize: 50,
         includeContent: true,
@@ -86,12 +122,16 @@ export async function searchCorpusFanout(query, {
         signal,
         deadlineAt,
       });
+      if (isFanoutClosed(signal, deadlineAt)) {
+        statuses.push({ index, status: "skipped" });
+        closed = true;
+        continue;
+      }
       const candidates = Array.isArray(result?.rankedWindow)
         ? result.rankedWindow
         : (Array.isArray(result?.items) ? result.items : []);
-      const appliedFilters = result?.appliedFilters ?? filters;
       for (const document of candidates) {
-        if (!resultMatchesFilters(document, appliedFilters)) continue;
+        if (!resultMatchesFilters(document, filters)) continue;
         const key = documentKey(document);
         if (!key || seen.has(key)) continue;
         seen.add(key);

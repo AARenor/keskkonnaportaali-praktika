@@ -19,6 +19,7 @@ import {
 import { deduplicateResults } from "../server/retrieval_deduplication.mjs";
 import {
   evidenceDocumentsFromListing,
+  mergedFacets,
   parsePublicSearchFilters,
   publicSearchListing,
   parseBoundedSearchInteger,
@@ -67,15 +68,23 @@ import { climateJogevaDailyMeanFromJson } from "../server/climate.mjs";
 
 const NOW = Date.parse("2026-08-17T12:00:00Z");
 
-test("year filters match the displayed publication year, not hidden update metadata", () => {
-  const source = {url:"https://keskkonnaportaal.ee/et/topic",sourceTier:"official",published:"02.06.2022",updated:"18.08.2026",_publishedAt:"2026-08-18"};
-  assert.equal(resultMatchesFilters(source,{year:2026}),false);
-  assert.equal(resultMatchesFilters(source,{year:2022}),true);
-  assert.equal(resultMatchesFilters({...source,published:"jooksev"},{year:2026}),false);
+test("year filters and facets prefer the checked publication date, not the update date", () => {
+  const source = { url: "https://keskkonnaportaal.ee/et/topic", sourceTier: "official", published: "02.06.2022", updated: "18.08.2026", _publishedAt: "2024-05-31" };
+  assert.equal(resultMatchesFilters(source, { year: 2024 }), true);
+  assert.equal(resultMatchesFilters(source, { year: 2022 }), false);
+  assert.equal(resultMatchesFilters(source, { year: 2026 }), false);
+  assert.equal(resultMatchesFilters({ ...source, published: "jooksev" }, { year: 2024 }), true);
+  assert.equal(resultMatchesFilters({ ...source, _publishedAt: undefined }, { year: 2022 }), true);
+  assert.deepEqual(mergedFacets({}, [source]).years, [{ value: 2024, count: 1 }]);
+  const projected = publicSearchListing({ items: [source] }).items[0];
+  assert.equal(projected.publicationYear, 2024);
+  assert.equal(projected.published, "02.06.2022");
+  assert.equal(Object.hasOwn(projected, "_publishedAt"), false);
+  assert.equal(Object.hasOwn(publicSearchListing({ items: [{ ...source, _publishedAt: undefined, published: "jooksev" }] }).items[0], "publicationYear"), false);
   const smi = officialServiceCatalogueDocuments().find((item) => item.id === "smi");
-  assert.equal(smi.published,"02.06.2022");
-  assert.equal(resultMatchesFilters(smi,{year:2026}),false);
-  assert.equal(resultMatchesFilters(smi,{year:2022}),true);
+  assert.equal(smi.published, "02.06.2022");
+  assert.equal(resultMatchesFilters(smi, { year: 2026 }), false);
+  assert.equal(resultMatchesFilters(smi, { year: 2022 }), true);
 });
 
 function sha256(value) {
@@ -2910,8 +2919,7 @@ async function assertPersonalPreambleRetrieval(query, publicQuery) {
     globalThis.__corpusWiringCalls = [];
     const second = await prepareRankedSearchResults(query, { ...options, page: 2, windowId: first.windowId });
     assert.equal(second.status, "ready");
-    assert.ok(globalThis.__corpusWiringCalls.length > 0);
-    assert.ok(globalThis.__corpusWiringCalls.every((call) => call.query === publicQuery));
+    assert.equal(globalThis.__corpusWiringCalls.length, 0, "retained pages do not rerun corpus search");
   } finally {
     if (originalFanout === undefined) delete process.env.AI_MODE_FANOUT_ENABLED;
     else process.env.AI_MODE_FANOUT_ENABLED = originalFanout;
@@ -2934,6 +2942,13 @@ test("qualified forest restrictions search only the public question on both page
   assert.equal(globalThis.__fanoutWiringCalls.length, 0);
   assert.equal(globalThis.__indicatorWiringCalls.length, 0);
   assert.equal(globalThis.__officialWiringCalls.length, 0);
+});
+
+test("owner advice sends only the independent public question to every retrieval provider", async () => {
+  await assertPersonalPreambleRetrieval(
+    "Eelmise tormiga kukkus mu metsas mitu kuuske. Miks peaksin värskeid tuuleheiteid kevadel kooreüraski pärast jälgima?",
+    "Miks peaksin värskeid tuuleheiteid kevadel kooreüraski pärast jälgima?",
+  );
 });
 
 test("qualified filing and restriction search retains both requests without the preamble", async () => {

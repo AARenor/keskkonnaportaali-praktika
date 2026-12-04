@@ -1,9 +1,10 @@
 import { ArrowLeft, ArrowRight, ExternalLink, LoaderCircle } from "lucide-react";
 import { sourceDateMeta } from "./source-label.js";
 import { DEFAULT_SEARCH_FILTERS, clientSearchFilters } from "./search_request.js";
+import { SEARCH_HISTORY_MAX_PAGES } from "./search_history.js";
 import { ExternalAnchor } from "./AnswerSources.jsx";
 
-const MAX_RESULT_PAGES = 2;
+const MAX_RESULT_PAGES = SEARCH_HISTORY_MAX_PAGES;
 
 function sourceTierLabel(value) {
   if (value === "reviewed") return "Kontrollitud";
@@ -12,13 +13,9 @@ function sourceTierLabel(value) {
   return "Veebiallikas";
 }
 
-function pageCountFor(listing, items) {
-  const reported = Math.max(0, Number(listing?.pageCount) || 0);
-  const pageSize = Math.max(1, Number(listing?.pageSize) || 12);
-  const hasSecondPage = reported > 1
-    || listing?.hasMore === true
-    || ((listing?.truncated === true || listing?.totalRelation === "gte") && items.length >= pageSize);
-  return hasSecondPage ? MAX_RESULT_PAGES : Math.min(MAX_RESULT_PAGES, reported);
+function pageCountFor(listing) {
+  const reported = Math.max(0, Math.floor(Number(listing?.pageCount) || 0));
+  return Math.min(MAX_RESULT_PAGES, reported);
 }
 
 function resultCount(value, incomplete) {
@@ -48,7 +45,7 @@ export default function BroadSearchResults({
   const total = Math.max(0, Number(listing?.total) || 0);
   const distinctTotal = Math.max(0, Number(listing?.distinctTotal ?? total) || 0);
   const current = Math.min(MAX_RESULT_PAGES, Math.max(1, Number(listing?.page) || 1));
-  const pageCount = pageCountFor(listing, items);
+  const pageCount = pageCountFor(listing);
   const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
   const filters = clientSearchFilters(listing?.appliedFilters);
   const categories = Array.isArray(listing?.facets?.categories) ? listing.facets.categories : [];
@@ -86,7 +83,7 @@ export default function BroadSearchResults({
             ? `Leidsin ${countText} vastet ja ühendasin need ${distinctText} eri leheks. Ülal olev koondvastus kasutab sama filtreeritud tulemuste hulka.`
             : "Ülal olev koondvastus põhineb sama päringu filtreeritud ja järjestatud tulemustel.";
   const summary = limitedPages
-    ? `${summaryMessage} Näitan kuni kahte esimest kasulikku lehte.`
+    ? `${summaryMessage} Näitan kuni kolme esimest kasulikku lehte.`
     : summaryMessage;
 
   return (
@@ -112,6 +109,7 @@ export default function BroadSearchResults({
             <option value="all">Kõik allikad</option>
             <option value="trusted">Ametlikud ja kontrollitud</option>
             <option value="official">Ametlikud</option>
+            <option value="reviewed">Kontrollitud</option>
             <option value="supplementary">Taustallikad</option>
             <option value="other">Muud veebiallikad</option>
           </select>
@@ -120,14 +118,18 @@ export default function BroadSearchResults({
           <span>Sisutüüp</span>
           <select disabled={!interactive || busy} value={filters.category} onChange={(event) => changeFilter("category", event.target.value)}>
             <option value="">Kõik tüübid</option>
-            {categories.map((item) => <option key={item.value} value={item.value}>{item.value} ({item.count})</option>)}
+            {filters.category && !categories.some((item) => String(item.value) === filters.category)
+              ? <option value={filters.category}>{filters.category}</option> : null}
+            {categories.map((item) => <option key={item.value} value={item.value}>{`${item.value} (${incomplete ? "≥ " : ""}${item.count})`}</option>)}
           </select>
         </label>
         <label>
           <span>Aasta</span>
           <select disabled={!interactive || busy} value={filters.year || ""} onChange={(event) => changeFilter("year", event.target.value)}>
             <option value="">Kõik aastad</option>
-            {years.map((item) => <option key={item.value} value={item.value}>{item.value} ({item.count})</option>)}
+            {filters.year && !years.some((item) => Number(item.value) === filters.year)
+              ? <option value={filters.year}>{filters.year}</option> : null}
+            {years.map((item) => <option key={item.value} value={item.value}>{`${item.value} (${incomplete ? "≥ " : ""}${item.count})`}</option>)}
           </select>
         </label>
         <label>

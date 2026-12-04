@@ -8,6 +8,7 @@ import {
 } from "./search_query_canonicalization.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import {
+  ownerNoticeQuestionCandidate,
   volunteeredNoticeFilingCandidate,
   volunteeredNoticePersonalPreamble,
   volunteeredNoticePrivacyResidual,
@@ -43,6 +44,7 @@ import {
 } from "./search_privacy_county.mjs";
 import {
   hasLossyUnicodeProtectedConstructionResidual,
+  CADASTRE_PATTERN,
   hasReviewedForestTopicPersonResidual,
   IMPERATIVE_NAMED_OWNER_LOOKUP_PATTERN,
 } from "./search_privacy_protected_area.mjs";
@@ -64,6 +66,80 @@ import { classifyPrivacyDomainRules } from "./search_privacy_domain_rules.mjs";
 import { assessReviewedQuestionRules } from "./search_privacy_reviewed_rules.mjs";
 import { classifyPrivacyContactRules } from "./search_privacy_contact_rules.mjs";
 import { classifyPrivacyPersonRules } from "./search_privacy_person_rules.mjs";
+import { queryTerms, rootIsDomain } from "./search_query_terms.mjs";
+
+function ownerSentenceSeparator(value) {
+  const text = String(value || "");
+  const match = /(?<!\d)\.(?=\s|$)|\.(?=\s+(?:miks|kuidas|millal|mida|kas|mis|milline|millised|kes|kelle|kus|kuhu)\b)/iu.exec(text);
+  return match ? match.index : -1;
+}
+
+// This signal controls retention only. It never grants a privacy exemption.
+// The complete original text must still pass all privacy and safety checks.
+export function hasVolunteeredOwnerAdvicePreamble(value) {
+  const text = decodeSecurityEscapes(typeof value === "string" ? value : "");
+  const separator = ownerSentenceSeparator(text);
+  if (separator < 0 || !text.slice(separator + 1).trim()) return false;
+  const context = text.slice(0, separator);
+  return /(?<!\p{L})(?:ma|mina|mu|mul|minu|me|meie|oma)(?!\p{L})/iu.test(context)
+    || /(?<!\p{L})(?:sain|olen|oman|tahan|soovin|plaanin|\p{L}{2,30}(?:sin|sime))(?!\p{L})/iu.test(context);
+}
+
+function ownerAdviceQuestion(value) {
+  if (!hasVolunteeredOwnerAdvicePreamble(value)) return "";
+  const text = String(value).trim();
+  const separator = ownerSentenceSeparator(text);
+  const question = text.slice(separator + 1).trim();
+  if (!question.endsWith("?") || /[!?]/u.test(question.slice(0, -1))
+    || ownerSentenceSeparator(question) >= 0) return "";
+  return question;
+}
+// A complete first-person event sentence can be separated from an independent
+// question without guessing that two arbitrary preceding words are a name.
+// The closed grammatical slots describe time, weather, event and tree type;
+// they cannot contain a name, address, parcel identifier or another clause.
+function ownerEventAdviceQuestion(value) {
+  const text = String(value || "").trim();
+  const separator = ownerSentenceSeparator(text);
+  if (separator < 0) return "";
+  const context = text.slice(0, separator);
+  const question = text.slice(separator + 1).trim();
+  if (/\p{Lu}/u.test(context.slice(1))) return "";
+  const eventContext = /^(?:eelmise|viimase|m[öo][öo]dunud|t[äa]navuse)\s+(?:tormi|tuule|vihma|lume|rahe)ga\s+(?:kukku|murdu|lange|langen|h[äa]vi|purune|tekki)s\s+(?:mu|minu|meie|oma)\s+metsas\s+(?:mitu|m[õo]ni|palju|[üu]ks)\s+(?:kuusk|m[äa]nd|kask|puu|puu[dt])\p{L}*$/iu;
+  if (!eventContext.test(context)
+    || !/^(?:miks|kuidas|millal|mida|kas|mis|milline|millised)\b/iu.test(question)
+    || !question.endsWith("?")
+    || /[!?]/u.test(question.slice(0, -1))
+    || ownerSentenceSeparator(question) >= 0) return "";
+  return question;
+}
+// Only project recognised public forestry concepts. Never copy a narrative
+// fragment, a measurement, or an unrecognised token into the provider query.
+function ownerAdviceContextTopics(value) {
+  const text = String(value || "").trim();
+  const separator = ownerSentenceSeparator(text);
+  if (separator < 0) return [];
+  const context = text.slice(0, separator);
+  if (ownerEventAdviceQuestion(text)) {
+    const topics = [];
+    if (/(?<!\p{L})tormiga(?!\p{L})/iu.test(context)) topics.push("tormikahjustus");
+    if (/(?<!\p{L})kuusk\p{L}*(?!\p{L})/iu.test(context)) topics.push("kuusk");
+    if (/(?<!\p{L})m[äa]nd\p{L}*(?!\p{L})/iu.test(context)) topics.push("mänd");
+    return topics;
+  }
+  if (/^(?:minu|mu|meie|oma)\s+metsas\s+on\s+noore[dt]\s+m[äa]nni[dt]$/iu.test(context)) {
+    return ["noor männik"];
+  }
+  if (/^(?:osa\s+)?(?:mu|minu|meie|oma)\s+metsa\p{L}*\s+(?:j[äa][äa]b|asub|paikneb)\s+(?:kaardil\s+)?hoiuala(?:l|le)?(?:\s+sisse)?$/iu.test(context)) {
+    return ["hoiuala"];
+  }
+  if (/^(?:sain|p[äa]risin|ostsin|oman)\s+(?:metsat[üu]ki|metsamaa|metsa)(?:\s+(?:p[äa]randuseks|p[äa]randina))?$/iu.test(context)) {
+    return ["metsatükk"];
+  }
+  return [];
+}
+
+
 
 export function containsPrivatePersonLookup(value, {
   allowReviewedPublicClauseComposition = true,
@@ -71,6 +147,19 @@ export function containsPrivatePersonLookup(value, {
 } = {}) {
   if (hasForeignPrivatePersonClause(decodeSecurityEscapes(value))) return true;
   const canonicalText = canonicalSecurityText(value);
+  // An owner narrative must not carry a cadastral or postal identifier to
+  // retrieval, even where an object key alone is otherwise public.
+  if (ownerSentenceSeparator(canonicalText) >= 0
+    && (CADASTRE_PATTERN.test(canonicalText)
+      || /(?<!\p{L})(?:aadress\p{L}*\s+(?:on\s+)?|[\p{L}]+\s+t[äa]nav(?:al|a)?\s+)\d{1,5}(?!\d)/iu.test(canonicalText)
+      || /(?<!\p{L})aadress\p{L}*[\s\S]{0,60}(?<!\p{L})t[äa]nav(?:al|a)?\s+\d{1,5}(?!\d)/iu.test(canonicalText))) return true;
+  const eventQuestion = ownerEventAdviceQuestion(value);
+  if (eventQuestion && eventQuestion === ownerEventAdviceQuestion(canonicalText)) {
+    return containsPrivatePersonLookup(eventQuestion, {
+      allowReviewedPublicClauseComposition,
+      allowReviewedCountyRequestPrefix,
+    });
+  }
   // Both forms must be fully consumed by the public grammar. Names, asset
   // identifiers, additional questions and unreviewed words cannot be erased.
   if (isGenericProtectedAreaCondition(value) && isGenericProtectedAreaCondition(canonicalText)) return false;
@@ -310,6 +399,8 @@ export function minimizePublicProviderQuery(value, {
   if (containsUnsafeInstruction(originalQuery)
     || containsPrivatePersonLookup(originalQuery)
     || hasLossyUnicodeForestryAreaResidual(originalQuery)) return "";
+  const ownerNotice = ownerNoticeQuestionCandidate(value);
+  if (ownerNotice && ownerNotice === ownerNoticeQuestionCandidate(originalQuery)) return ownerNotice;
   const volunteered = volunteeredNoticeFilingCandidate(value);
   if (volunteered && volunteered === volunteeredNoticeFilingCandidate(originalQuery)) return volunteered;
   if (volunteeredNoticePersonalPreamble(value) || volunteeredNoticePersonalPreamble(originalQuery)) {
@@ -322,6 +413,21 @@ export function minimizePublicProviderQuery(value, {
       || hasUnsupportedPublicProviderResidual(protectedQuestion)) return "";
     return protectedQuestion;
   }
+  // Drop volunteered first-person context only after the intact query has
+  // passed the privacy boundary. Recheck the remaining question independently.
+  if (hasVolunteeredOwnerAdvicePreamble(originalQuery)) {
+    const adviceQuestion = ownerAdviceQuestion(originalQuery);
+    if (!adviceQuestion
+      || containsUnsafeInstruction(adviceQuestion)
+      || containsPrivatePersonLookup(adviceQuestion)
+      || hasUnsupportedPublicProviderResidual(adviceQuestion)) return "";
+    if (queryTerms(adviceQuestion).some(rootIsDomain)
+      && !/(?<!\p{L})(?:neid|need|nende|seda|selle|see|seal|sinna|sealt|selles|sellel)(?!\p{L})/iu.test(adviceQuestion)) return adviceQuestion;
+    const topics = ownerAdviceContextTopics(originalQuery);
+    if (!topics.length) return "";
+    return `Metsandusteema: ${topics.join(", ")}. ${adviceQuestion}`;
+  }
+
 
   let candidate = "";
   const clauses = splitPublicQueryClauses(originalQuery);

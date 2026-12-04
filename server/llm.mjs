@@ -64,6 +64,18 @@ function llmClientScopeKey(value) {
     .update(String(value || "unknown").slice(0, 256))
     .digest("hex");
 }
+
+function includePreviousUsage(result, previous) {
+  const aggregate = createUsageAccumulator();
+  for (const usage of [previous, result.usage_telemetry]) {
+    if (!usage || usage.status === "deterministic_zero" || usage.status === "cache_hit") continue;
+    aggregate.add(usage.status === "unknown" ? { requests: usage.requests } : usage);
+  }
+  return {
+    ...result,
+    usage_telemetry: createUsageTelemetry({ status: aggregate.status(), usage: aggregate.snapshot() }),
+  };
+}
 const circuitBreakMs = Math.max(60_000, Math.min(Number(process.env.LLM_CIRCUIT_BREAK_MS) || 15 * 60_000, 60 * 60_000));
 export function resolveLlmConcurrency(value = process.env.LLM_MAX_CONCURRENCY) {
   // Keep provider work bounded; excess searches use the current-evidence draft.
@@ -235,12 +247,13 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
           }
           // Await the continuation: a bare return would run the outer finally
           // here and release this request's slot before the repair settles.
-          return await generateGroundedAnswer(query, draft, {
+          const continuation = await generateGroundedAnswer(query, draft, {
             ...options,
             repairDirective: directive,
             repairDepth: repairDepth + 1,
             timeoutMs: repairBudgetMs,
           });
+          return includePreviousUsage(continuation, telemetryForAttempt());
         }
       }
       consecutiveTimeouts = 0;
@@ -278,12 +291,13 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         && isRetryableLlmProviderFailure(error);
       if (retryable) {
         // Same slot rule for a provider fallback as for a repair attempt.
-        return await generateGroundedAnswer(query, draft, {
+        const continuation = await generateGroundedAnswer(query, draft, {
           ...options,
           selectedModel: nextModel,
           retryDepth: retryDepth + 1,
           timeoutMs: retryBudgetMs,
         });
+        return includePreviousUsage(continuation, telemetryForAttempt());
       }
       if (error.status === 429) {
         circuitOpenUntil = Date.now() + circuitBreakMs;

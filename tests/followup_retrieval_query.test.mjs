@@ -40,6 +40,18 @@ test("a short follow-up keeps the minimized question and inherits the root direc
   assert.doesNotMatch(bare.intent_directive, /metsamaa hulka/iu);
 });
 
+test("follow-up retrieval strips owner narratives from root, previous turns, and the new question", () => {
+  const root = "Eelmise tormiga kukkus mu metsas mitu kuuske. Miks peaksin värskeid tuuleheiteid kevadel kooreüraski pärast jälgima?";
+  const previous = "Oma metsas märkasin noortel mändidel kahjustusi. Kuidas saab männikuid ulukikahjustuste eest kaitsta?";
+  const question = "Viimase lumega murdus oma metsas üks mänd. Kuidas hinnata lumekahjustuste mõju metsauuendusele?";
+  const standalone = contextualRetrievalQuery(root, question, []);
+  assert.equal(standalone, "Kuidas hinnata lumekahjustuste mõju metsauuendusele?");
+  const inherited = contextualRetrievalQuery(root, "Aga miks?", [previous]);
+  assert.match(inherited, /Kuidas saab männikuid ulukikahjustuste eest kaitsta\?/u);
+  assert.match(inherited, /Miks peaksin värskeid tuuleheiteid kevadel kooreüraski pärast jälgima\?/u);
+  assert.doesNotMatch(inherited, /Eelmise tormiga|Oma metsas|märkasin|kukkus/u);
+});
+
 test("a private-person follow-up still throws before a prompt is built", () => {
   const privateQuestion = "Kus elab Jaan Tamm?";
   assert.throws(

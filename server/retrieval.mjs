@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
+import { sourceWitnessKey } from "./source-identity.mjs";
 import { enqueueOfficialDiscoveryDocuments } from "./corpus_ingestion.mjs";
 import { normalizeSearchFilters } from "./corpus_query.mjs";
 import { searchCorpus, validateRetainedCorpusWindow } from "./corpus_runtime.mjs";
@@ -14,17 +14,16 @@ import {
   assessSearchQuery,
   isForestRelatedQuery,
 } from "./search_query_assessment.mjs";
-import { containsPrivatePersonLookup, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
+import { containsPrivatePersonLookup, hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import { officialServiceCatalogueDocuments } from "./search_catalogue.mjs";
 import { forestEvidenceIntent } from "./search_query_terms.mjs";
 import {
   createListingWindowCache,
   getBoundListingWindow,
-  LISTING_WINDOW_CANDIDATE_LIMIT,
+  LISTING_WINDOW_MAX_PAGES,
   pageListingWindow,
 } from "./listing_window.mjs";
-import { deduplicateResults } from "./retrieval_deduplication.mjs";
-import { rankPublicSearchCandidates, rankAndDeduplicate } from "./retrieval_ranking.mjs";
+import { rankPublicSearchCandidates } from "./retrieval_ranking.mjs";
 import { currentListingEvidencePlan, retainOverviewPlan } from "./retrieval_evidence.mjs";
 import { resultMatchesFilters, mergedFacets, officialDocument, shouldUseLiveDiscovery, parseBoundedSearchInteger } from "./retrieval_listing.mjs";
 
@@ -78,16 +77,17 @@ export async function prepareRankedSearchResults(query, {
   windowId: requestedWindowId,
 } = {}) {
   const appliedFilters = normalizeSearchFilters(filters);
-  const safePage = Math.min(parseBoundedSearchInteger(page, 1, 500), 2);
+  const safePage = parseBoundedSearchInteger(page, 1, LISTING_WINDOW_MAX_PAGES);
   const safePageSize = parseBoundedSearchInteger(pageSize, 12, 50);
-  const offset = (safePage - 1) * safePageSize;
   const canonicalInput = canonicalizePublicSearchQuery(query);
   const acceptedQuery = canonicalInput.ok ? canonicalInput.query : "";
   const assessment = assessSearchQuery(query);
   const privatePersonLookup = canonicalInput.ok
     && (containsPrivatePersonLookup(query) || containsPrivatePersonLookup(acceptedQuery));
-  const personalPreamble = canonicalInput.ok
-    && (volunteeredNoticePersonalPreamble(query) || volunteeredNoticePersonalPreamble(acceptedQuery));
+  const personalPreamble = canonicalInput.ok && (
+    volunteeredNoticePersonalPreamble(query) || volunteeredNoticePersonalPreamble(acceptedQuery)
+    || hasVolunteeredOwnerAdvicePreamble(query) || hasVolunteeredOwnerAdvicePreamble(acceptedQuery)
+  );
   const publicPersonalQuery = personalPreamble && !privatePersonLookup && assessment.kind !== "out-of-scope"
     ? minimizePublicProviderQuery(query)
     : "";
@@ -126,27 +126,18 @@ export async function prepareRankedSearchResults(query, {
   const retrievalQuery = personalPreamble ? publicPersonalQuery : filingQuery || acceptedQuery;
   const candidateQuery = personalPreamble ? publicPersonalQuery : filingQuery || query;
   const retainedPlanQuery = personalPreamble ? publicPersonalQuery : query;
-  const prefixLocalLimit = 50;
   const retrievalWindowGeneration = retrievalListingWindows.generation();
-  const localRequest = searchCorpus(retrievalQuery, {
-    page: 1, pageSize: prefixLocalLimit, includeContent: true,
-    preferSnapshot: false, filters: appliedFilters, returnRankedWindow: true, signal, deadlineAt,
-  });
-  if (safePage === 2) {
-    const local = await localRequest.catch(() => null);
-    throwIfRetrievalClosed(signal, deadlineAt);
-    const queryRevision = rankedWindowRevision(local, candidateQuery, retrievalWindowGeneration);
+  if (safePage > 1) {
     const cached = getBoundListingWindow(retrievalListingWindows, {
       query: windowQuery,
       filters: appliedFilters,
       includeContent: true,
       windowId: requestedWindowId,
     });
-    const corpusValid = cached && (cached.corpusWindow
-      ? local && local.status !== "degraded"
-        && await validateRetainedCorpusWindow(cached.corpusWindow, appliedFilters, {
-          signal, deadlineAt, items: cached.corpusItems,
-        })
+    const corpusValid = cached && cached.pageSize === safePageSize && (cached.corpusWindow
+      ? await validateRetainedCorpusWindow(cached.corpusWindow, appliedFilters, {
+        signal, deadlineAt, items: cached.corpusItems,
+      })
       : (cached.corpusStatus === "disabled" || cached.corpusStatus === "degraded")
         && Array.isArray(cached.corpusItems) && cached.corpusItems.length === 0);
     if (!cached || !corpusValid || retrievalListingWindows.generation() !== retrievalWindowGeneration
@@ -155,7 +146,7 @@ export async function prepareRankedSearchResults(query, {
       }) !== cached) {
       console.info("Search result window expired:", JSON.stringify({
         cacheHit: Boolean(cached),
-        corpusStatus: local?.status || "unavailable",
+        corpusStatus: cached?.corpusStatus || "unavailable",
         retainedStatus: cached?.corpusStatus || "missing",
         retainedCorpus: Boolean(cached?.corpusWindow),
         corpusValid: Boolean(corpusValid),
@@ -165,7 +156,7 @@ export async function prepareRankedSearchResults(query, {
         page: safePage,
         pageSize: safePageSize,
         filters: appliedFilters,
-        queryRevision,
+        queryRevision: cached?.queryRevision,
       });
     }
     const pageWindow = pageListingWindow(cached.rankedPrefix, {
@@ -185,7 +176,7 @@ export async function prepareRankedSearchResults(query, {
       pageCount: pageWindow.pageCount,
       hasMore: pageWindow.hasMore,
       items: pageWindow.items,
-      evidenceCandidates: cached.rankedPrefix.slice(0, 50),
+      evidenceCandidates: cached.rankedPrefix,
       appliedFilters,
     };
     retainOverviewPlan(
@@ -196,20 +187,31 @@ export async function prepareRankedSearchResults(query, {
     );
     return listing;
   }
+  const fanoutEnabled = process.env.AI_MODE_FANOUT_ENABLED !== "false";
+  const localRequest = searchCorpus(retrievalQuery, {
+    page: 1, pageSize: safePageSize, includeContent: true,
+    preferSnapshot: false, filters: appliedFilters, returnRankedWindow: true, signal, deadlineAt,
+  });
   // One request ranks the same catalogue documents two or three times; share
   // one score cache so only the first pass pays for scoring.
   const scoreCache = new Map();
-  const fanoutResult = process.env.AI_MODE_FANOUT_ENABLED === "false"
+  const fanoutResult = !fanoutEnabled
     ? Promise.resolve({ subqueries: [], documents: [], statuses: [] })
-    : searchCorpusFanout(candidateQuery, { filters: appliedFilters, deadlineAt, signal })
-      .catch(() => ({ subqueries: [], documents: [], statuses: [] }));
+    : searchCorpusFanout(candidateQuery, {
+      filters: appliedFilters, deadlineAt, signal,
+      primarySearch: {
+        query: retrievalQuery,
+        result: localRequest,
+        options: { filters: appliedFilters, includeContent: true, preferSnapshot: false, returnRankedWindow: true, excludeUrls: [] },
+      },
+    }).catch(() => ({ subqueries: [], documents: [], statuses: [] }));
   const useLiveDiscovery = shouldUseLiveDiscovery(safePage);
   const visibleDirectory = () => officialServiceCatalogueDocuments()
     .filter((document) => resultMatchesFilters(document, appliedFilters));
   const reviewedOverview = useLiveDiscovery && forestEvidenceIntent(candidateQuery)?.kind === "forest-overview";
   let directory = reviewedOverview ? visibleDirectory() : [];
   const reviewedDirectory = reviewedOverview
-    ? rankPublicSearchCandidates(candidateQuery, directory, { sort: appliedFilters.sort, intentDocuments: directory, scoreCache })
+    ? rankPublicSearchCandidates(candidateQuery, directory, { sort: appliedFilters.sort, filters: appliedFilters, intentDocuments: directory, scoreCache })
     : null;
   const reviewedPlan = currentListingEvidencePlan(reviewedDirectory, candidateQuery, reviewedDirectory || [], appliedFilters.sort);
   let reviewedRankedPrefix = null;
@@ -225,6 +227,7 @@ export async function prepareRankedSearchResults(query, {
     const ranked = reviewedCandidates.length
       ? rankPublicSearchCandidates(candidateQuery, [...reviewedCandidates, ...directory], {
           sort: appliedFilters.sort,
+          filters: appliedFilters,
           intentDocuments: directory,
           previouslyRanked: reviewedDirectory,
           reuseRankings: new Set(reviewedDirectory),
@@ -289,48 +292,24 @@ export async function prepareRankedSearchResults(query, {
   const filteredLive = live.filter((document) => resultMatchesFilters(document, appliedFilters));
   const filteredStructured = structured.filter((document) => resultMatchesFilters(document, appliedFilters));
   enqueueOfficialDiscoveryDocuments(filteredLive, { signal, clientKey });
-  // acceptedQuery is homoglyph-folded: Cyrillic queries lose their script
-  // here ('сортировка мусора' -> 'coptиpoвka муcopa'), so ranking must use
-  // the raw query whose analysis merges the Russian keyword bridge.
-  const localCandidates = local.rankedWindow || local.items || [];
-  const rankedPrefix = (reviewedRankedPrefix || rankPublicSearchCandidates(candidateQuery, [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], {
+  // Match and deduplicate the complete candidate set before applying the
+  // visible window. The same set supplies both counts and filter facets.
+  const localCandidates = (local.rankedWindow || local.items || [])
+    .filter((document) => resultMatchesFilters(document, appliedFilters));
+  const ranked = (reviewedRankedPrefix || rankPublicSearchCandidates(candidateQuery, [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], {
     sort: appliedFilters.sort,
+    filters: appliedFilters,
     intentDocuments: directory,
     scoreCache,
-  })).slice(0, LISTING_WINDOW_CANDIDATE_LIMIT);
+  })).filter((document) => resultMatchesFilters(document, appliedFilters));
+  const rankedPrefix = ranked.slice(0, safePageSize * LISTING_WINDOW_MAX_PAGES);
   const localUrls = new Set(localCandidates.map((document) => sourceWitnessKey(document)));
-  // Facet counts are computed from the ranked set itself. Re-ranking the same
-  // documents a second time only to count their sources, categories and years
-  // doubled the blocking CPU of every search; the retained-plan path keeps its
-  // own ranking because its prefix is a filtered subset.
-  const facetExtras = (reviewedRankedPrefix
-    ? rankAndDeduplicate(retrievalQuery, [...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], { scoreCache })
-    : rankedPrefix)
-    .filter((document) => !localUrls.has(sourceWitnessKey(document)));
-  let selected = rankedPrefix.slice(offset, offset + safePageSize);
-  const missing = safePageSize - selected.length;
-  if (missing > 0) {
-    throwIfRetrievalClosed(signal, deadlineAt);
-    const tailOffset = Math.max(0, offset - rankedPrefix.length);
-    // The initial corpus call above is settled; this fallback runs on a
-    // degraded path, so a corpus failure must degrade to the ranked prefix
-    // instead of throwing the whole retrieval away.
-    const tail = await searchCorpus(retrievalQuery, {
-      page: 1,
-      pageSize: missing,
-      includeContent: true,
-      preferSnapshot: false,
-      filters: appliedFilters,
-      resultOffset: tailOffset,
-      excludeUrls: rankedPrefix.map((document) => sourceResourceKey(document.url)).filter(Boolean),
-      signal,
-      deadlineAt,
-    }).catch(() => null);
-    throwIfRetrievalClosed(signal, deadlineAt);
-    selected = deduplicateResults([...selected, ...((tail && tail.items) || [])]).slice(0, safePageSize);
-  }
-  const total = Math.max(Number(local.total || 0), rankedPrefix.length);
-  const totalRelation = local.totalRelation === "eq" && facetExtras.length === 0 ? "eq" : "gte";
+  const facetExtras = ranked.filter((document) => !localUrls.has(sourceWitnessKey(document)));
+  const selected = rankedPrefix.slice(0, safePageSize);
+  const total = ranked.length;
+  const totalRelation = local.totalRelation === "eq"
+    && localCandidates.length >= Number(local.total || 0)
+    && facetExtras.length === 0 ? "eq" : "gte";
   const queryRevision = rankedWindowRevision(local, candidateQuery, retrievalWindowGeneration);
   const windowId = queryRevision ? randomUUID() : null;
   const pageWindow = pageListingWindow(rankedPrefix, {
@@ -345,7 +324,7 @@ export async function prepareRankedSearchResults(query, {
     mode: live.length ? "current-hybrid" : local.mode || "local-index",
     total,
     totalRelation,
-    truncated: Boolean(local.truncated || pageWindow.truncated),
+    truncated: Boolean(pageWindow.truncated || (!windowId && pageWindow.pageCount > 1)),
     queryRevision,
     windowId,
     page: safePage,
@@ -353,16 +332,14 @@ export async function prepareRankedSearchResults(query, {
     pageCount,
     hasMore: Boolean(windowId) && pageWindow.hasMore,
     items: selected,
-    // The visible page is deliberately compact, but answer evidence may use
-    // the same ranked prefix beyond it: the first page often contains
-    // navigation cards, while the citable official page ranks just below.
-    // Public serialization strips this field.
-    evidenceCandidates: rankedPrefix.slice(0, 50),
+    // Evidence stays within the retained three-page window, never its tail.
+    // Public serialization strips this private ranking.
+    evidenceCandidates: rankedPrefix,
     fanout: {
       subqueryCount: Array.isArray(fanout.subqueries) ? fanout.subqueries.length : 0,
       mergedCandidates: fanoutCandidates.length,
     },
-    facets: mergedFacets(local.facets, facetExtras),
+    facets: mergedFacets({}, ranked),
     appliedFilters,
     updatedAt: new Date().toISOString(),
   };
@@ -377,6 +354,7 @@ export async function prepareRankedSearchResults(query, {
     }, {
       windowId,
       queryRevision: listing.queryRevision,
+      pageSize: safePageSize,
       total,
       corpusWindow: local._corpusWindow || null,
       corpusItems: local.rankedWindow || [],

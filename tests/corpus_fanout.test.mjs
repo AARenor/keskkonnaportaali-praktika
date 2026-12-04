@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 
 import { buildCorpusFanoutQueries, searchCorpusFanout } from "../server/corpus_fanout.mjs";
 
+const primaryOptions = (filters = {}) => ({
+  filters, includeContent: true, preferSnapshot: false, returnRankedWindow: true, excludeUrls: [],
+});
 
 test("buildCorpusFanoutQueries caps discovery at three subqueries", () => {
   const queries = buildCorpusFanoutQueries("metsa ülevaade", { limit: 99 });
@@ -87,6 +90,157 @@ test("searchCorpusFanout deduplicates documents from overlapping ranked windows"
 
   assert.deepEqual(result.documents, [first, second]);
   assert.equal(new Set(result.documents.map((document) => document.url)).size, 2);
+});
+
+test("fanout reuses a complete primary window only for the identical subquery", async () => {
+  const primaryDocument = { id: "primary", url: "https://example.ee/mets", title: "Mets" };
+  const otherDocument = { id: "other", url: "https://example.ee/raie", title: "Raie" };
+  const calls = [];
+  const injected = async (subquery) => {
+    calls.push(subquery);
+    return { status: "ready", rankedWindow: [otherDocument] };
+  };
+  const result = await searchCorpusFanout("metsa ülevaade", {
+    primarySearch: {
+      query: "Metsa ülevaade",
+      options: primaryOptions(),
+      result: Promise.resolve({ status: "ready", totalRelation: "eq", appliedFilters: {}, truncated: true, rankedWindow: [primaryDocument] }),
+    },
+    searchCorpusImpl: injected,
+  });
+
+  assert.deepEqual(calls, ["eesti metsamaa pindala smi", "eesti metsade seisund smi ülevaade"]);
+  assert.deepEqual(result.documents, [primaryDocument, otherDocument]);
+  assert.deepEqual(result.statuses.map((entry) => entry.status), ["ready", "ready", "ready"]);
+});
+
+test("reused primary candidates still pass public source and requested filter guards", async () => {
+  const allowed = { id: "official", url: "https://keskkonnaportaal.ee/mets", sourceTier: "official", title: "Mets" };
+  const blocked = { id: "blocked", url: "https://www.stat.ee/mets", organization: "Statistikaamet", sourceTier: "official", title: "Mets" };
+  const supplementary = { id: "extra", url: "https://example.ee/mets", sourceTier: "supplementary", title: "Mets" };
+  const result = await searchCorpusFanout("metsa ülevaade", {
+    filters: { source: "official" },
+    primarySearch: {
+      query: "metsa ülevaade",
+      options: primaryOptions({ source: "official" }),
+      result: Promise.resolve({ status: "ready", totalRelation: "eq", appliedFilters: { source: "official" }, rankedWindow: [allowed, blocked, supplementary] }),
+    },
+    searchCorpusImpl: async () => ({ status: "ready", rankedWindow: [] }),
+  });
+  assert.deepEqual(result.documents, [allowed]);
+});
+
+test("fanout does not reuse an unrelated, overflowing, failed or incomplete primary window", async () => {
+  const primaryCases = [
+    { query: "metsa uuendamine", result: Promise.resolve({ status: "ready", totalRelation: "eq", rankedWindow: [] }) },
+    { query: "metsa ülevaade", result: Promise.resolve({ status: "ready", totalRelation: "gte", rankedWindow: [] }) },
+    { query: "metsa ülevaade", result: Promise.resolve({ status: "ready", rankedWindow: [] }) },
+    { query: "metsa ülevaade", result: Promise.resolve({ status: "degraded", totalRelation: "eq", rankedWindow: [] }) },
+    { query: "metsa ülevaade", result: Promise.resolve({ status: "ready", totalRelation: "eq", items: [] }) },
+    { query: "metsa ülevaade", get result() { return Promise.reject(new Error("reader failed")); } },
+  ];
+  for (const primarySearch of primaryCases) {
+    const calls = [];
+    const expected = { id: "fallback", url: "https://example.ee/mets", title: "Mets" };
+    const result = await searchCorpusFanout("metsa ülevaade", {
+      primarySearch: { ...primarySearch, options: primaryOptions() },
+      searchCorpusImpl: async (subquery) => {
+        calls.push(subquery);
+        return { status: "ready", rankedWindow: [expected] };
+      },
+    });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(result.documents, [expected]);
+    assert.deepEqual(result.statuses.map((entry) => entry.status), ["ready", "ready", "ready"]);
+  }
+});
+
+test("fanout only reuses primary searches with identical filters and content options", async () => {
+  const official = { id: "official", url: "https://example.ee/official", sourceTier: "official", title: "Mets" };
+  const reviewed = { id: "reviewed", url: "https://example.ee/reviewed", sourceTier: "reviewed", title: "Mets" };
+  const cases = [
+    { filters: {}, options: primaryOptions({ source: "official" }), expected: [official, reviewed] },
+    { filters: { source: "official" }, options: primaryOptions({ source: "all" }), expected: [official] },
+    { filters: {}, options: { ...primaryOptions(), includeContent: false }, expected: [official, reviewed] },
+    { filters: {}, options: { ...primaryOptions(), preferSnapshot: true }, expected: [official, reviewed] },
+    { filters: {}, options: { ...primaryOptions(), returnRankedWindow: false }, expected: [official, reviewed] },
+    { filters: {}, options: { ...primaryOptions(), excludeUrls: ["https://example.ee/reviewed"] }, expected: [official, reviewed] },
+    { filters: {}, options: primaryOptions(), responseFilters: { source: "official" }, expected: [official, reviewed] },
+    { filters: {}, options: undefined, expected: [official, reviewed] },
+  ];
+  for (const { filters, options, responseFilters, expected } of cases) {
+    let calls = 0;
+    const result = await searchCorpusFanout("metsa ülevaade", {
+      filters,
+      primarySearch: {
+        query: "metsa ülevaade",
+        options,
+        result: Promise.resolve({ status: "ready", totalRelation: "eq", appliedFilters: responseFilters || options?.filters, rankedWindow: [official] }),
+      },
+      searchCorpusImpl: async () => {
+        calls += 1;
+        return { status: "ready", rankedWindow: [official, reviewed], appliedFilters: { source: "all" } };
+      },
+    });
+    assert.equal(calls, 3);
+    assert.deepEqual(result.documents, expected);
+  }
+});
+
+test("fanout discards primary results when aborted during the wait", async () => {
+  const controller = new AbortController();
+  const document = { id: "official", url: "https://example.ee/mets", sourceTier: "official", title: "Mets" };
+  let calls = 0;
+  const result = await searchCorpusFanout("metsa ülevaade", {
+    signal: controller.signal,
+    primarySearch: {
+      query: "metsa ülevaade",
+      options: primaryOptions(),
+      result: Promise.resolve().then(() => {
+        controller.abort();
+        return { status: "ready", totalRelation: "eq", appliedFilters: {}, rankedWindow: [document] };
+      }),
+    },
+    searchCorpusImpl: async () => {
+      calls += 1;
+      return { status: "ready", rankedWindow: [document] };
+    },
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(result.documents, []);
+  assert.deepEqual(result.statuses.map((entry) => entry.status), ["skipped", "skipped", "skipped"]);
+});
+
+test("fanout discards primary results when the deadline expires during the wait", async () => {
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    let calls = 0;
+    const result = await searchCorpusFanout("metsa ülevaade", {
+      deadlineAt: now + 1,
+      primarySearch: {
+        query: "metsa ülevaade",
+        options: primaryOptions(),
+        result: Promise.resolve().then(() => {
+          now += 1;
+          return {
+            status: "ready", totalRelation: "eq", appliedFilters: {},
+            rankedWindow: [{ id: "official", url: "https://example.ee/mets", title: "Mets" }],
+          };
+        }),
+      },
+      searchCorpusImpl: async () => {
+        calls += 1;
+        return { status: "ready", rankedWindow: [] };
+      },
+    });
+    assert.equal(calls, 0);
+    assert.deepEqual(result.documents, []);
+    assert.deepEqual(result.statuses.map((entry) => entry.status), ["skipped", "skipped", "skipped"]);
+  } finally {
+    Date.now = originalNow;
+  }
 });
 
 test("searchCorpusFanout stops before an expired deadline", async () => {

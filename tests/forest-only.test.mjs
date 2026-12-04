@@ -5,6 +5,8 @@ import {
   publicSearchListing,
 } from "../server/retrieval_listing.mjs";
 import { prepareRankedSearchResults } from "../server/retrieval.mjs";
+import { parseSearchPagination } from "../server/search_route_input.mjs";
+import { sourceComparisonWitnessKey } from "../server/source-identity.mjs";
 import {
   rankPublicSearchCandidates,
   withFocusedLawSection,
@@ -1331,7 +1333,7 @@ test("a width question is answered by a width and leaving trees by keeping them"
   assert.equal(assertAnswerAddressesQuery("Teatis tuleb esitada hoiuala valitsejale vähemalt üks kuu enne tööde alustamist.", "hoiuala teatis kui palju enne toid esitada"), true);
 });
 
-test("forest only listings carry a usable ranked window onto page two", async () => {
+test("forest only listings carry three distinct bound pages and reject a fourth", async () => {
   await withForestOnly(async () => {
     const query = "metsa ülevaade";
     const first = await prepareRankedSearchResults(query, {
@@ -1342,7 +1344,7 @@ test("forest only listings carry a usable ranked window onto page two", async ()
     });
     const published = publicSearchListing(first);
     assert.equal(published.page, 1);
-    assert.equal(published.pageCount, 2);
+    assert.equal(published.pageCount, 3);
     assert.equal(published.hasMore, true);
     assert.ok(published.queryRevision);
     assert.ok(published.windowId);
@@ -1362,6 +1364,29 @@ test("forest only listings carry a usable ranked window onto page two", async ()
     assert.equal(second.windowId, published.windowId);
     assert.ok(second.items.length);
     assert.deepEqual(second.items.map((item) => item.id), first.evidenceCandidates.slice(12, 24).map((item) => item.id));
+    assert.equal(second.hasMore, true);
+
+    const third = await prepareRankedSearchResults(query, {
+      page: 3,
+      pageSize: 12,
+      windowId: published.windowId,
+      deadlineAt: Date.now() + 5_000,
+      clientKey: "forest-only-pagination-regression",
+    });
+    assert.equal(third.windowExpired, undefined);
+    assert.equal(third.page, 3);
+    assert.equal(third.queryRevision, published.queryRevision);
+    assert.equal(third.windowId, published.windowId);
+    assert.equal(third.hasMore, false);
+    assert.ok(third.items.length);
+    assert.deepEqual(third.items.map((item) => item.id), first.evidenceCandidates.slice(24, 36).map((item) => item.id));
+    const allItems = [...first.items, ...second.items, ...third.items];
+    const witnesses = allItems.map(sourceComparisonWitnessKey);
+    assert.ok(witnesses.every(Boolean));
+    assert.equal(new Set(witnesses).size, witnesses.length);
+    assert.equal(parseSearchPagination({
+      body: { page: 4, page_size: 12, window_id: published.windowId },
+    }, { includeWindowId: true }).ok, false);
   });
 });
 

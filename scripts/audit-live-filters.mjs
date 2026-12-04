@@ -1,4 +1,5 @@
-import { publicSourceWitnessKey } from "../server/source-identity.mjs";
+import { verifiedListingWitnesses } from "./evaluation_listing_witness.mjs";
+import { publishedYear } from "./audit_listing_year.mjs";
 import { requestBoundedAuditJson, SEARCH_AUDIT_TIMEOUT_MS } from "./audit-http.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).map((argument) => {
@@ -55,11 +56,6 @@ function check(condition, message, context = {}) {
   if (!condition) failures.push({ message, ...context });
 }
 
-function publishedYear(item) {
-  const label = String(item?.published || "");
-  const match = label.match(/(?:^|\D)((?:19|20)\d{2})(?:\D|$)/u);
-  return match ? Number(match[1]) : null;
-}
 
 function sourceMatches(item, source) {
   if (source === "all") return true;
@@ -91,9 +87,9 @@ async function post(pathname, q, filters = {}, { page = 1, pageSize = 12, window
   return { status: response.status, body, durationMs: Date.now() - startedAt };
 }
 
-// The public listing exposes a bounded two page window, not every page behind a large total.
-const LISTING_WINDOW_MAX_PAGES = 2;
-function listingContract(id, result, filters, { nonempty = true, answer = false } = {}) {
+// The public listing exposes at most three retained pages, not the full corpus.
+const LISTING_WINDOW_MAX_PAGES = 3;
+function listingContract(id, result, filters, { nonempty = true, answer = false, witnessed = new Set() } = {}) {
   const listing = answer ? result.body?.searchResults : result.body;
   const items = listing?.items || [];
   check(result.status === 200, "filter request did not return HTTP 200", { id, status: result.status });
@@ -103,9 +99,11 @@ function listingContract(id, result, filters, { nonempty = true, answer = false 
     id,
     itemCount: items.length,
   });
-  const expectedPageCount = items.length === 0 ? 0 : listing?.hasMore ? LISTING_WINDOW_MAX_PAGES : 1;
-  check(Number(listing?.pageCount || 0) === expectedPageCount,
-    "pageCount does not match the bounded filtered window", { id });
+  const pageCount = listing?.pageCount;
+  check(Number.isInteger(pageCount) && pageCount >= 0 && pageCount <= LISTING_WINDOW_MAX_PAGES
+    && (items.length === 0 ? pageCount === 0 : pageCount >= 1)
+    && listing?.hasMore === (pageCount > Number(listing?.page || 1)),
+  "pageCount does not match the bounded filtered window", { id });
   check(JSON.stringify(listing?.appliedFilters || {}) === JSON.stringify({
     source: filters.source || "all",
     category: filters.category || "",
@@ -113,8 +111,7 @@ function listingContract(id, result, filters, { nonempty = true, answer = false 
     sort: filters.sort || "relevance",
   }), "server did not echo the normalized applied filters", { id, appliedFilters: listing?.appliedFilters });
   if (answer) {
-    const visibleWitnesses = new Set(items.map(publicSourceWitnessKey).filter(Boolean));
-    check((result.body?.sources || []).every((source) => publicSourceWitnessKey(source) !== null && visibleWitnesses.has(publicSourceWitnessKey(source))),
+    check((result.body?.sources || []).every((source) => witnessed.has(source)),
       "AI answer cited a source outside the filtered result set", { id });
   }
 }
@@ -162,7 +159,17 @@ for (const item of combinedCases) {
   const filters = { source: item.source, category: item.category, year: item.year };
   const result = await post("/api/search", item.q, filters);
   durations.push(result.durationMs);
-  listingContract(item.id, result, filters, { answer: true });
+  const listing = result.body?.searchResults;
+  const witnessed = await verifiedListingWitnesses(result.body?.sources || [], listing, async (page) => {
+    const fetched = await post("/api/search/results", item.q, filters, {
+      page, pageSize: listing.pageSize, windowId: listing.windowId,
+    });
+    durations.push(fetched.durationMs);
+    if (fetched.status !== 200 || !fetched.body?.items?.every((source) => itemMatches(source, filters))
+      || JSON.stringify(fetched.body?.appliedFilters) !== JSON.stringify(listing.appliedFilters)) return null;
+    return fetched.body;
+  });
+  listingContract(item.id, result, filters, { answer: true, witnessed });
 }
 
 const paginationFirst = await post("/api/search/results", "mets", { source: "official" }, { page: 1, pageSize: 10 });

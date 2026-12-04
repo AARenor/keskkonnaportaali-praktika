@@ -8,7 +8,7 @@ import { forestEvidenceIntent, normalize, queryTerms, rootIsDomain, textHasQuery
 const COMPARISON_FRAME = /\b(?:vahe|erine\w*|erist\w*|vordl\w*|vordle\w*|vs)\b/u;
 
 const FELLING_TYPES = new Map(
-  ["lage", "uuendus", "harvendus"].flatMap((prefix) =>
+  ["lage", "uuendus", "valgustus", "harvendus"].flatMap((prefix) =>
     REVIEWED_QUERY_WORD_FORMS.raie.map((form) => [`${prefix}${form}`, `${prefix}raie`])),
 );
 const FELLING_COMPARISON_CUE = /^(?:vahe(?:d|t|ga)?|erine\w*|erist\w*|vord\w*|vs|(?:see)?sama\w*|sunonuum\w*|kuulu\w*|holm\w*|suhest\w*|liigitu\w*|laheb|loetakse|peetakse)$/u;

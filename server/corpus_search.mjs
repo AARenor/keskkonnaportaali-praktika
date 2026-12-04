@@ -1,4 +1,4 @@
-export const CORPUS_SEARCH_QUERY_VERSION = "corpus-search-window-v1";
+export const CORPUS_SEARCH_QUERY_VERSION = "corpus-search-window-v2";
 
 export function buildCorpusCandidateQuery({
   vectorLayout,
@@ -19,9 +19,14 @@ export function buildCorpusCandidateQuery({
           $3::TEXT[] AS rank_terms,
           $7::BOOLEAN AS freshness_intent
       ), candidate_ids AS MATERIALIZED (
-        -- Filter before the fixed candidate cap. Keep only ids while matching
-        -- the broad query, then load and score at most this bounded window.
-        SELECT document.id
+        -- Match and filter first. One extra id witnesses truncation without
+        -- changing which ids receive the established weighted ranking.
+        SELECT document.id, document.published_at AS candidate_published_at,
+               CASE WHEN document.search_vector_policy = '${vectorLayout}'
+                 THEN CASE WHEN ${indexAllowed}
+                           THEN ts_rank(document.search_vector || document.search_vector_body, parameters.any_prefix_query)
+                           ELSE ts_rank(document.search_vector, parameters.any_prefix_query) END
+                 ELSE 0 END AS lexical_relevance
         FROM practice_corpus_documents document, parameters
         WHERE document.is_available = TRUE
           AND COALESCE(document.metadata->>'robots_noindex', 'false') <> 'true'
@@ -57,13 +62,11 @@ export function buildCorpusCandidateQuery({
             OR lower(document.title) % parameters.raw_query
             OR lower(document.title) LIKE '%' || parameters.raw_query || '%'
           )
-        -- Use a cheap lexical score to choose IDs before full weighted ranking.
-        ORDER BY CASE WHEN document.search_vector_policy = '${vectorLayout}'
-                   THEN CASE WHEN ${indexAllowed}
-                             THEN ts_rank(document.search_vector || document.search_vector_body, parameters.any_prefix_query)
-                             ELSE ts_rank(document.search_vector, parameters.any_prefix_query) END
-                   ELSE 0 END DESC,
-                 document.published_at DESC NULLS LAST, document.id ASC
+        ORDER BY lexical_relevance DESC, document.published_at DESC NULLS LAST, document.id ASC
+        LIMIT $8 + 1
+      ), selected_candidate_ids AS MATERIALIZED (
+        SELECT id FROM candidate_ids
+        ORDER BY lexical_relevance DESC, candidate_published_at DESC NULLS LAST, id ASC
         LIMIT $8
       ), ranked AS (
         SELECT document.*,
@@ -121,7 +124,7 @@ export function buildCorpusCandidateQuery({
               END
           ) AS relevance
         FROM practice_corpus_documents document
-        JOIN candidate_ids USING (id)
+        JOIN selected_candidate_ids USING (id)
         CROSS JOIN parameters
       ), bucketed AS (
         SELECT ranked.*, FLOOR(GREATEST(relevance, 0) / 5.0) AS relevance_bucket
@@ -129,7 +132,7 @@ export function buildCorpusCandidateQuery({
       )
       SELECT id, source_key, canonical_url, title, summary, content, organization, category,
              published_at, published_label, topics, source_tier, content_hash, fetched_at, metadata,
-             index_allowed, relevance
+             index_allowed, relevance, (SELECT COUNT(*) FROM candidate_ids) AS matched_window_count
       FROM bucketed
       ORDER BY ${orderClause}
     `;

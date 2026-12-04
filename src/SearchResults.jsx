@@ -229,7 +229,7 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
       let refreshedExpiredWindow = false;
       const windowChanged = Boolean(listing?.windowId && data.windowId !== listing.windowId);
       const revisionChanged = Boolean(listing?.queryRevision && data.queryRevision !== listing.queryRevision);
-      if (requestedPage === 2 && (
+      if (requestedPage > 1 && (
         data.windowExpired === true
         || Number(data.page) !== requestedPage
         || windowChanged
@@ -424,7 +424,7 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
               {result.chart ? <AnswerChart chart={result.chart} citation={<Citation number={result.chart.citation} sources={result.sources} />} sourceDiffers={chartSourceDiffers(result.answer, result.chart, result.sources)} key={`${result.chart.title}-${result.chart.series.map((series) => series.id).join("|")}`} /> : null}
               <AnswerParts Citation={Citation} answer={result.answer} sources={result.sources} />
               <SourceActions sources={result.sources} />
-              <SourceLegend sources={result.sources} answer={result.answer} chart={result.chart} />
+              <SourceLegend sources={result.sources} answer={result.answer} chart={result.chart} listing={visibleListing} onPage={loadListingPage} pageBusy={listingBusy} />
               <AnswerNote note={result.answer.note} />
               {result.clarification ? (
                 <div className="answer-clarification">

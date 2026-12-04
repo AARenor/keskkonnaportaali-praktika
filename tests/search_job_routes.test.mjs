@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 // Actual HTTP behaviour of the asynchronous search job routes against a real server
@@ -85,7 +87,7 @@ async function stopChild(child) {
   await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 4_000))]);
 }
 
-function postJson(port, { path, headers = {}, body = "" }) {
+function postJson(port, { path, headers = {}, body = "", agent, signal }) {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(String(body), "utf8");
     const outgoing = http.request({
@@ -93,7 +95,9 @@ function postJson(port, { path, headers = {}, body = "" }) {
       port,
       method: "POST",
       path,
-      headers: { "Content-Length": payload.length, Connection: "close", ...headers },
+      agent,
+      signal,
+      headers: { "Content-Length": payload.length, ...(agent ? {} : { Connection: "close" }), ...headers },
     }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
@@ -101,6 +105,7 @@ function postJson(port, { path, headers = {}, body = "" }) {
         status: response.statusCode,
         headers: response.headers,
         text: Buffer.concat(chunks).toString("utf8"),
+        reusedSocket: outgoing.reusedSocket,
       }));
     });
     outgoing.on("error", reject);
@@ -199,6 +204,71 @@ function isIsoOrNull(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
+test("a reused job poll survives a temporary origin event loop stall", { timeout: 22_000 }, async (t) => {
+  const port = await reserveLoopbackPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const holdPath = "/api/health?fixture=hold-poll";
+  // The actual server handles the held request on another socket. No retrieval
+  // is needed and the child cannot make its startup maintenance fetches.
+  const preload = `data:text/javascript,${encodeURIComponent(`
+    import { subscribe } from "node:diagnostics_channel";
+    globalThis.fetch = async () => { throw new Error("Offline HTTP transport fixture"); };
+    subscribe("http.server.request.start", ({ request }) => {
+      if (request.url !== ${JSON.stringify(holdPath)}) return;
+      process.send("hold-start");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_500);
+    });
+  `)}`;
+  const child = spawn(process.execPath, ["--import", preload, "server/index.mjs"], {
+    cwd: REPOSITORY_ROOT,
+    env: {
+      PATH: process.env.PATH || "",
+      NODE_ENV: "production",
+      PORT: String(port),
+      PROXY_MODE: "direct",
+      PUBLIC_ORIGIN: origin,
+      LLM_ENABLED: "false",
+      DATABASE_URL: "",
+    },
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  let outputText = "";
+  child.stdout.on("data", (chunk) => { outputText += chunk; });
+  child.stderr.on("data", (chunk) => { outputText += chunk; });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(async () => {
+    agent.destroy();
+    await stopChild(child);
+  });
+  await waitForListening(child, () => outputText);
+  const poll = {
+    path: POLL,
+    headers: browserHeaders(origin),
+    body: JSON.stringify({ job_id: "keepalive-fixture-poll", job_key: "keepalive-fixture-key", after: 0 }),
+    agent,
+  };
+  const first = await postJson(port, poll);
+  assert.equal(first.status, 404);
+  assert.equal(first.headers["keep-alive"], "timeout=5");
+  await sleep(900);
+  const held = once(child, "message", { signal: AbortSignal.timeout(3_000) });
+  const health = fetch(`${origin}${holdPath}`, { signal: AbortSignal.timeout(10_000) })
+    .then(async (response) => { await response.body?.cancel(); return response.status; }, (error) => error.name);
+  const [holdEvent] = await held;
+  assert.equal(holdEvent, "hold-start");
+  // Reuse before the 5 s hint, but keep the request queued past the old 6 s
+  // internal timeout. Assert on the original exchange, without any retry.
+  await sleep(1_150);
+  const started = performance.now();
+  const next = await postJson(port, { ...poll, signal: AbortSignal.timeout(8_000) })
+    .catch((error) => ({ status: error.code }));
+  assert.equal(next.status, 404, "the queued poll should get the application response, not a reset");
+  assert.equal(next.reusedSocket, true);
+  assert.ok(performance.now() - started > 4_000, "the poll must run through the held interval");
+  assert.equal(jsonOf(next)?.code, "JOB_NOT_FOUND");
+  assert.equal(await health, 200);
+});
+
 test("the asynchronous search job routes keep the search contract", { timeout: 180_000 }, async (t) => {
   const port = await resolveTestPort();
   const origin = `http://127.0.0.1:${port}`;
@@ -246,6 +316,23 @@ test("the asynchronous search job routes keep the search contract", { timeout: 1
       assert.equal(wrongType.status, 415, `${path} must refuse a non-JSON body, got ${wrongType.status}: ${wrongType.text.slice(0, 200)}`);
       assert.match(wrongType.text, /Päring peab kasutama JSON-vormingut/u);
     }
+  });
+
+  await t.test("all search routes reject a direct fourth results page", async () => {
+    for (const path of ["/api/search", "/api/search/stream", "/api/search/results"]) {
+      const response = await postJson(port, {
+        path,
+        headers: browserHeaders(origin),
+        body: JSON.stringify({ q: "mets", page: 4, page_size: 12 }),
+      });
+      assert.equal(response.status, 400, `${path} must reject page four`);
+    }
+    const job = await startJob(port, origin, {
+      id: "page-four-job",
+      key: "page-four-key-0000000001",
+      request: { q: "mets", page: 4, page_size: 12 },
+    });
+    assert.equal(job.status, 400, "job creation must reject page four");
   });
 
   await t.test("creating a job returns a documented handle and polling replays the events in order", async () => {

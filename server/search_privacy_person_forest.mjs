@@ -46,7 +46,14 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   };
   const precedingForestIdentityFirst = privateScopeWords[forestAssetIndex - 2] || "";
   const precedingForestIdentitySecond = privateScopeWords[forestAssetIndex - 1] || "";
+  // An interrogative suitability predicate followed by an age adjective is
+  // not a two-token possessor ("kumb sobib noorele puistule"). Suppress only
+  // this local pair; every other name and private lookup remains in the text.
+  const isGenericStandSuitability = /^(?:kumb|milline|millised)$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
+    && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(precedingForestIdentityFirst)
+    && /^(?:noorele|vanale|keskealisele)$/iu.test(precedingForestIdentitySecond);
   const hasDirectNamedForestRelation = forestAssetIndex >= 2
+    && !isGenericStandSuitability
     && isPotentialForestIdentityToken(precedingForestIdentityFirst)
     && isPotentialForestIdentityToken(precedingForestIdentitySecond)
     && !isEcologicalCommonNamePair(precedingForestIdentityFirst, precedingForestIdentitySecond);

@@ -1,10 +1,20 @@
-# Praktika valitsusüleandmise kaart
+# Praktikaprojekti üleandmine
 
-See fail kirjeldab süsteemi, 24. ja 25. novembri 2026 öise töö tulemusi ning juurutamise ja hoolduse kontrollimiseks vajalikke käske.
+See dokument annab ülevaate otsingust, selle hooldusest ja varasematest kontrollidest.
+
+## Lugemistee ja vastutus
+
+Alusta [kasutusjuhendist](https://praktika.arle.top/docs/kasutajale), [arendajajuhendist](https://praktika.arle.top/docs/arendajale) ja [projekti ülevaatest](PROJEKT.md). Tehnilist andmevoogu kirjeldab [arhitektuur](docs/ARHITEKTUUR.md), igapäevast kontrolli, 502 uurimist ja tagasipööramist [IT-hooldus](docs/IT-HOOLDUS.md). [Allikaregister](docs/ALLIKAD.md) kirjeldab allikate ja tõendite piire. Varasemad kuupäevastatud mõõtmised allpool ei tõenda praeguse versiooni tööd.
+
+See on praktikaprojekt, mitte ametlikult vastu võetud riigiteenus. Teenuse omaniku, andmetöötluse, allikate kasutusõiguste ja sõltumatu vastuvõtu otsused on kirjeldatud [IT-hoolduse üleandmisotsustes](docs/IT-HOOLDUS.md#üleandmise-otsused-mis-ei-ole-veel-tehtud). Tehniline tervisekontroll ei asenda neid otsuseid ega kinnita vastuse sisulist õigsust.
+
+Otsingutulemused ja vastus valmivad eraldi. Vastus võib sisaldada kontrolli läbinud mudeliteksti või viidatud allikateksti; kui sobivat tõendit ei ole, ei tohi küsimusele vastust välja mõelda. Tulemuste puudumine, mudelikatse tõrge ja küsitluse 502 on eri nähtused ning vajavad eraldi kontrolli.
+
+Väljalaske vastuvõtuks tuleb kontrollida versiooni ja teenuse tervist ning proovida brauseris otsingut, vastuse sisu, viiteid, tõendita küsimust, filtreid ja lehitsemist. [Hooldusjuhend](docs/IT-HOOLDUS.md#väljalase-ja-tagasipööramine) kirjeldab eelmise töötava versiooni taastamist ja kontrolli; automaatse taastamise õnnestumist ei eeldata.
 
 ## Süsteemi ülevaade
 
-Praktika on keskkonnaalaste ametlike allikate otsingu ja tõendipõhise vastuste prototype. Tootmine asub aadressil `https://praktika.arle.top`.
+Praktika on katsetamiseks loodud otsing, mis leiab ametlikke keskkonnaallikaid ja võib nende põhjal vastata. See asub aadressil [praktika.arle.top](https://praktika.arle.top).
 
 | Osa | Asukoht | Ülesanne |
 |---|---|---|
@@ -13,7 +23,7 @@ Praktika on keskkonnaalaste ametlike allikate otsingu ja tõendipõhise vastuste
 | Andmebaas | PostgreSQL | Dokumendikataloog, sisu, allika identiteedid, otsinguindeks |
 | Korpuse sünkroonimine | `server/sync-corpus.mjs` | Ametlike sitemap'ide leidmine ja lehtede lugemine |
 | Juurutamine | Workflow salvestab eelmise revisioni, seiskab vana konteineri, ootab uut juurutust ja kontrollib elusversiooni | Commit `c0117b4` juurutati, Coolify märgis `finished`, elusloendur tagastas sama SHA |
-| Kasutusjuhend | `docs/KASUTUSJUHEND.md` | Lõppkasutaja juhend |
+| Juhendid | [Kasutajale](https://praktika.arle.top/docs/kasutajale), [arendajale](https://praktika.arle.top/docs/arendajale) | Otsingu kasutamine ja ühendamine |
 | Tehniline hooldus | `docs/IT-HOOLDUS.md` | Käskused, piirid, tõrkeotsing |
 | Arhitektuur | `docs/ARHITEKTUUR.md` | Moodulid, andmevood ja piirangud |
 | Allikad | `docs/ALLIKAD.md` | Lubatud allikad ja tõendipoliitika |
@@ -78,20 +88,20 @@ Hadolint näitab kolme hooldushoiatusut: Apache paketi versioon pole kinnitatud,
 
 ## Käivitamine ja hooldus
 
-Kõik käsud käivitatakse repositooriumi juurkataloogist.
+Kohaliku arenduse käsud käivitatakse repositooriumi juurkataloogist. Tootmise korpuse käsud käivitatakse runtime-konteineris, kus vajalikud seaded on olemas; seal ei ole npm-i.
 
 | Ülesanne | Käsk |
 |---|---|
 | Kohalik arendus | `npm run dev` |
 | Täistestid | `env -u DATABASE_URL -u DATABASE_SSL_MODE npm test` |
 | Ehitus | `npm run build` |
-| Korpuse sünkroonimine | `npm run sync:corpus -- --hydrate-limit=1000` |
+| Korpuse sünkroonimine runtime-konteineris | `node server/sync-corpus.mjs --hydrate-limit=1000` |
 | Andmebaasi aruanne | `node scripts/audit-corpus-coverage.mjs` |
 | Avaliku katvuse aruanne | `node scripts/audit-corpus-coverage.mjs --compare-public --fail-on-gap` |
 | Tootmise tervis | `curl -fsS https://praktika.arle.top/api/health/container-readiness` |
 | Tootmise ehitus | `curl -fsS https://praktika.arle.top/build.json` |
 
-Tootmises vajab korpuse käsk `DATABASE_URL` ja `SEARCH_HASH_SECRET` väärtusi. Need käivitatakse Coolify konteineri sees, kus need juba olemas on.
+Tootmises vajavad korpuse ja katvusauditi käsud `DATABASE_URL` ning `SEARCH_HASH_SECRET` väärtusi. Ära väljasta ega kopeeri nende väärtusi logisse.
 
 ## Teadaolevad piirangud
 

@@ -154,25 +154,28 @@ test("listing window cache evicts the least recently used bounded entry and prun
   assert.equal(getBoundListingWindow(cache, { ...thirdOptions, windowId: third.windowId }), third);
 });
 
-test("listing window pages preserve rank order and expose only the first two pages", () => {
-  const ranked = Array.from({ length: 128 }, (_value, index) => ({ id: `item-${index + 1}` }));
+test("listing window preserves rank order and exposes at most three pages", () => {
+  const ranked = Array.from({ length: 192 }, (_value, index) => ({ id: `item-${index + 1}` }));
   const first = pageListingWindow(ranked, { page: 1, pageSize: 12, total: 200, totalRelation: "eq" });
   const second = pageListingWindow(ranked, { page: 2, pageSize: 12, total: 200, totalRelation: "eq" });
   const third = pageListingWindow(ranked, { page: 3, pageSize: 12, total: 200, totalRelation: "eq" });
+  const fourth = pageListingWindow(ranked, { page: 4, pageSize: 12, total: 200, totalRelation: "eq" });
 
   assert.deepEqual(first.items.map((item) => item.id), Array.from({ length: 12 }, (_value, index) => `item-${index + 1}`));
   assert.deepEqual(second.items.map((item) => item.id), Array.from({ length: 12 }, (_value, index) => `item-${index + 13}`));
-  assert.equal(first.pageCount, 2);
+  assert.deepEqual(third.items.map((item) => item.id), Array.from({ length: 12 }, (_value, index) => `item-${index + 25}`));
+  assert.equal(first.pageCount, 3);
   assert.equal(first.hasMore, true);
-  assert.equal(second.hasMore, false);
-  assert.equal(first.truncated, true);
-  assert.deepEqual(third.items, []);
-  const secondByOffset = pageListingWindow(ranked, {
-    page: 1, pageSize: 12, offset: 12, total: 200, totalRelation: "eq",
-  });
-  assert.deepEqual(secondByOffset.items, second.items);
-  assert.equal(secondByOffset.hasMore, false);
+  assert.equal(second.hasMore, true);
   assert.equal(third.hasMore, false);
+  assert.equal(first.truncated, true);
+  assert.deepEqual(fourth.items, []);
+  const thirdByOffset = pageListingWindow(ranked, {
+    page: 1, pageSize: 12, offset: 24, total: 200, totalRelation: "eq",
+  });
+  assert.deepEqual(thirdByOffset.items, third.items);
+  assert.equal(thirdByOffset.hasMore, false);
+  assert.equal(fourth.hasMore, false);
 
   const unknownTotal = pageListingWindow(ranked.slice(0, 1), {
     page: 1, pageSize: 12, total: 1, totalRelation: "gte",
@@ -184,4 +187,7 @@ test("listing window pages preserve rank order and expose only the first two pag
   assert.equal(underfilled.pageCount, 1);
   assert.equal(underfilled.hasMore, false);
   assert.equal(underfilled.truncated, true);
+  const singleItemPages = pageListingWindow(ranked, { page: 3, pageSize: 1, total: 200 });
+  assert.equal(singleItemPages.pageCount, 3);
+  assert.deepEqual(singleItemPages.items.map((item) => item.id), ["item-3"]);
 });

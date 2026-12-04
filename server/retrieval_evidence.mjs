@@ -1,31 +1,38 @@
+import { currentForestLawSectionMatches } from "./law-texts.mjs";
 import { SMI_2025_EDITION, SMI_2025_TABLES_URL } from "./smi-tables.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
 import { normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { splitTextPassages, passageContainsEvidenceDisclaimer, passageDisclaimsEvidence } from "./search_evidence.mjs";
-import { sourceCanSupportPublicCitation } from "./source-registry.mjs";
+import { splitTextPassages, normalizedPassageDisclaimsEvidence, passageContainsEvidenceDisclaimer, passageDisclaimsEvidence } from "./search_evidence.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { statisticalReferenceDimensions } from "./municipalities.mjs";
 import { clean, resultPublishedAt, hasIndependentEvidenceCapability, hasValidatedForestBalanceProjection } from "./retrieval_deduplication.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { validatedForestBalanceProjection, validatedSmiHarvestBalanceProjection } from "./indicators.mjs";
-function evidenceSourcePassages(document = {}) {
+function evidenceSourcePassages(document = {}, claimsOnly = false, includeNormalized = false) {
   const seen = new Set();
+  const passages = [];
   // Evidence is raw source prose only; search-engine excerpts and discovery
   // metadata never become claim-bearing passages.
-  return [document.content, document.summary, document.answer]
-    .filter(Boolean)
-    .flatMap(splitTextPassages)
-    .map(clean)
-    .filter((passage) => {
-      const key = normalize(passage);
-      if (!key || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  for (const field of [document.content, document.summary, document.answer]) {
+    if (!field) continue;
+    for (const raw of splitTextPassages(field)) {
+      const passage = clean(raw);
+      const text = normalize(passage);
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      if (claimsOnly && normalizedPassageDisclaimsEvidence(text)) continue;
+      passages.push(includeNormalized ? { passage, text } : passage);
+    }
+  }
+  return passages;
 }
 
-function claimBearingEvidenceSourcePassages(document = {}) {
-  return evidenceSourcePassages(document)
-    .filter((passage) => !passageDisclaimsEvidence(passage));
+function claimBearingEvidenceSourcePassages(document) {
+  return evidenceSourcePassages(document, true);
+}
+
+function normalizedClaimPassages(document) {
+  return evidenceSourcePassages(document, true, true);
 }
 
 // Fact-check planning: keep a disputed statement together with the source's
@@ -121,14 +128,15 @@ function factCheckEvidence(document = {}, query = "") {
   return { pairs, passages: pairs.flatMap((pair) => [pair.claim, ...pair.corrections]) };
 }
 
-function forestAreaPassageEvidence(passage = "") {
-  const raw = String(passage || "");
-  const text = normalize(raw);
-  const measurementValue = "(?:\\d{1,3}(?:[\\s\\u00A0]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?)";
-  const hasForestArea = /\b(?:metsamaa\w*|metsaga\s+kaetud|metsasus\w*|metsa\s+pindala|metsade\s+pindala)\b/iu.test(raw);
+const FOREST_AREA_REFERENCE = /\b(?:metsamaa\w*|metsaga\s+kaetud|metsasus\w*|metsa\s+pindala|metsade\s+pindala)\b/iu;
+const MEASUREMENT_VALUE = "(?:\\d{1,3}(?:[\\s\\u00A0]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?)";
+const HAS_MEASUREMENT = new RegExp(`\\b${MEASUREMENT_VALUE}\\s*(?:%|protsent(?:i|ides|ides?)?|ha\\b|hektar(?:it|i)?|miljonit?\\s+hektarit?|tuhat\\s+(?:ha\\b|hektarit?))`, "iu");
+const HAS_HECTARES = new RegExp(`\\b${MEASUREMENT_VALUE}\\s*(?:ha\\b|hektar(?:it|i)?|miljonit?\\s+hektarit?|tuhat\\s+(?:ha\\b|hektarit?))`, "iu");
+
+function forestAreaPassageEvidence(raw, text, hasForestArea = FOREST_AREA_REFERENCE.test(raw)) {
   const hasMetsamaaArea = /\b(?:metsamaa\w*|metsa\s+pindala|metsade\s+pindala)\b/iu.test(raw);
-  const hasMeasurement = new RegExp(`\\b${measurementValue}\\s*(?:%|protsent(?:i|ides|ides?)?|ha\\b|hektar(?:it|i)?|miljonit?\\s+hektarit?|tuhat\\s+(?:ha\\b|hektarit?))`, "iu").test(raw);
-  const hasHectares = new RegExp(`\\b${measurementValue}\\s*(?:ha\\b|hektar(?:it|i)?|miljonit?\\s+hektarit?|tuhat\\s+(?:ha\\b|hektarit?))`, "iu").test(raw);
+  const hasMeasurement = HAS_MEASUREMENT.test(raw);
+  const hasHectares = HAS_HECTARES.test(raw);
   const subsetMetric = /\b(?:elaniku\s+kohta|metsamaast|kaitse\s+all|rangelt\s+kait|mittemajandatav|majanduspiirang|okaspuu|lehtpuu|puistute\s+pindala)\b/iu.test(raw);
   const hasSmi = /\b(?:smi|statistilise\s+metsainvent)/iu.test(raw);
   const hasEstonia = /\beesti\w*\b/iu.test(text);
@@ -185,9 +193,9 @@ function areaMeasurementKey(value = "") {
   return match ? `${match[1].replace(/[\s\u00A0]/gu, "").replace(",", ".")}:${normalize(match[2])}` : "";
 }
 
-function forestAreaEvidence(document, year = "") {
-  const matches = claimBearingEvidenceSourcePassages(document)
-    .map((passage, index) => ({ passage, index, ...forestAreaPassageEvidence(passage) }))
+function forestAreaEvidence(document, year = "", passages = normalizedClaimPassages(document)) {
+  const matches = passages
+    .map(({ passage, text }, index) => ({ passage, index, ...forestAreaPassageEvidence(passage, text) }))
     .filter((candidate) => candidate.score > 0)
     .filter((candidate) => !year || (candidate.satisfies && containsEvidenceYear(candidate.passage, year)))
     .sort((left, right) => right.score - left.score || left.index - right.index);
@@ -211,29 +219,30 @@ function forestAreaEvidence(document, year = "") {
   };
 }
 
-function forestAreaOnlyEvidence(document, year = "") {
-  const matches = claimBearingEvidenceSourcePassages(document)
-    .map((passage, index) => ({ passage, index, ...forestAreaPassageEvidence(passage) }))
-    .filter((candidate) => candidate.satisfies)
-    .filter((candidate) => measurementPassagesContainRequestedYear([candidate.passage], year))
-    // A composite area-and-method answer must not inherit a neighboring stock
-    // or harvest observation merely because it appears in the same source.
-    .filter((candidate) => !/\b(?:tagavara\w*|raiemaht\w*|m[³3]\b|tihumeet\w*|kuupmeet\w*)/iu
-      .test(candidate.passage))
-    .sort((left, right) => right.score - left.score || left.index - right.index);
-  const best = matches[0] || null;
-  return {
-    satisfies: Boolean(best),
-    score: best?.score || 0,
-    passages: best ? [best.passage] : [],
-  };
+function forestAreaOnlyEvidence(document, year = "", passages) {
+  let bestPassage;
+  let bestScore = 0;
+  // A passage can only contain an area reference found in its source field.
+  // Avoid splitting unrelated catalogue bodies just to fail the first test.
+  if (passages || [document.content, document.summary, document.answer]
+    .some((value) => FOREST_AREA_REFERENCE.test(value || ""))) {
+    for (const { passage, text } of passages || normalizedClaimPassages(document)) {
+      if (!FOREST_AREA_REFERENCE.test(passage) || (year && !containsEvidenceYear(passage, year))) continue;
+      // Area evidence must not inherit a neighboring stock or harvest measure.
+      if (/\b(?:tagavara\w*|raiemaht\w*|m[³3]\b|tihumeet\w*|kuupmeet\w*)/iu.test(passage)) continue;
+      const match = forestAreaPassageEvidence(passage, text, true);
+      if (match.satisfies && match.score > bestScore) {
+        bestPassage = passage;
+        bestScore = match.score;
+      }
+    }
+  }
+  return { satisfies: Boolean(bestPassage), score: bestScore, passages: bestPassage ? [bestPassage] : [] };
 }
 
-function forestMeasurementMethodEvidence(document) {
-  const passages = claimBearingEvidenceSourcePassages(document);
+function forestMeasurementMethodEvidence(passages) {
   const matches = passages
-    .map((passage, index) => {
-      const text = normalize(passage);
+    .map(({ passage, text }, index) => {
       const hasSmi = /\b(?:smi|statistiline\s+metsainvent\w*)\b/u.test(text);
       const hasSampleStudy = /\bvalikuuring\w*\b/u.test(text);
       const hasSamplePlots = /\bproovitukk\w*\b/u.test(text);
@@ -256,12 +265,11 @@ function forestMeasurementMethodEvidence(document) {
     .filter((candidate) => candidate.satisfies)
     .sort((left, right) => right.score - left.score || left.index - right.index);
   const best = matches[0] || null;
-  const generalization = passages.find((passage) => {
-    const text = normalize(passage);
+  const generalization = passages.find(({ text }) => {
     return /\bstatistili\w*/u.test(text) && /\b(?:kogu\s+eesti|uleriigil\w*)\b/u.test(text)
       && /\buldistat\w*\s+hinnang\w*/u.test(text)
       && !/\bei\s+(?:koostata|anna|uldistata)\w*\b/u.test(text);
-  });
+  })?.passage;
   return {
     satisfies: Boolean(best && generalization),
     score: best && generalization ? best.score : 0,
@@ -270,15 +278,14 @@ function forestMeasurementMethodEvidence(document) {
 }
 
 function forestDepletionEvidence(document) {
-  const passages = claimBearingEvidenceSourcePassages(document);
-  const statusPassage = passages.find((passage) => {
-    const text = normalize(passage);
+  const passages = normalizedClaimPassages(document);
+  const statusPassage = passages.find(({ text }) => {
     const hasForestStock = /\b(?:kasvava\s+metsa\s+tagavara|metsa\s+(?:kogu)?tagavara|metsatagavara|metsavaru)\w*/u.test(text);
     const hasMeasuredDirection = /\b(?:stabiil\w*|pusi\w*|suuren\w*|vahen\w*|kahan\w*|lang\w*)\b/u.test(text);
     return hasForestStock && hasMeasuredDirection;
-  });
-  const area = forestAreaEvidence(document);
-  const context = overviewConditionEvidence(document);
+  })?.passage;
+  const area = forestAreaEvidence(document, "", passages);
+  const context = overviewConditionEvidence(passages);
   const roles = [
     statusPassage ? "status" : null,
     area.satisfies ? "area" : null,
@@ -415,22 +422,19 @@ export function currentListingEvidencePlan(value, query, documents = value?.item
   return plan;
 }
 
-function smiNationalEvidence(source) {
-  const passages = claimBearingEvidenceSourcePassages(source);
-  const smiName = "(?:smi|statistilise\\s+metsainvent)";
-  if (passages.some((raw) => new RegExp(`\\b${smiName}\\w*\\s+(?:ei\\s+ole|pole|ei\\s+sobi|ei\\s+anna|ei\\s+kirjelda|ei\\s+hinda)\\b`, "u")
-    .test(normalize(raw)))) return { satisfies: false, passages: [] };
-  const method = forestMeasurementMethodEvidence(source);
-  const scope = passages.find((raw) => {
-    const passage = normalize(raw);
-    const generalized = /\b(?:koostatakse|annab|kirjeldab|hindab|sobib)\b/u.test(passage)
-      && /\b(?:kogu\s+eesti|riigi\s+mets\w*)/u.test(passage)
-      && (/\buldistat\w*\s+hinnang\w*/u.test(passage)
-        || (/\bseisundi\w*/u.test(passage) && /\bmuutus\w*/u.test(passage)));
-    return generalized && !/\bei\s+(?:koostata|sobi|anna|kirjelda|hinda)\w*\b/u.test(passage);
-  });
-  const satisfies = method.satisfies && Boolean(scope);
-  return { satisfies, score: satisfies ? method.score : 0, passages: satisfies ? uniquePassages([...method.passages, scope]) : [] };
+function smiNationalEvidence(source, passages = normalizedClaimPassages(source)) {
+  if (passages.some(({ text }) => /\b(?:smi|statistilise\s+metsainvent)\w*\s+(?:ei\s+ole|pole|ei\s+sobi|ei\s+anna|ei\s+kirjelda|ei\s+hinda)\b/u
+    .test(text))) return { satisfies: false, passages: [] };
+  const scope = passages.find(({ text }) => {
+    const generalized = /\b(?:koostatakse|annab|kirjeldab|hindab|sobib)\b/u.test(text)
+      && /\b(?:kogu\s+eesti|riigi\s+mets\w*)/u.test(text)
+      && (/\buldistat\w*\s+hinnang\w*/u.test(text)
+        || (/\bseisundi\w*/u.test(text) && /\bmuutus\w*/u.test(text)));
+    return generalized && !/\bei\s+(?:koostata|sobi|anna|kirjelda|hinda)\w*\b/u.test(text);
+  })?.passage;
+  if (!scope) return { satisfies: false, score: 0, passages: [] };
+  const method = forestMeasurementMethodEvidence(passages);
+  return { satisfies: method.satisfies, score: method.score, passages: method.satisfies ? uniquePassages([...method.passages, scope]) : [] };
 }
 
 export function hasSmiNationalRole(source) {
@@ -448,99 +452,81 @@ function forestComparisonRolesEvidence(document) {
     passages: uniquePassages(roles.flatMap((role) => roleEvidence[role].passages), 6) };
 }
 
-function isSmiDefinitionPassage(passage) {
-  const text = normalize(passage);
+function isSmiDefinitionText(text) {
   return /\bstatistiline\s+metsainvent\w*\b/u.test(text) && /\bsmi\b/u.test(text)
     && /\bvalikuuring\w*\b/u.test(text) && /\bproovitukk\w*\b/u.test(text)
     && !/\b(?:ei\s+ole|pole)\b/u.test(text);
 }
 
-export function selectSmiDefinitionEvidence(source) {
-  const passages = claimBearingEvidenceSourcePassages(source);
-  const definition = passages.find(isSmiDefinitionPassage);
-  const national = smiNationalEvidence(source);
-  const scope = national.passages.find((passage) => !isSmiDefinitionPassage(passage));
-  const uncertainty = passages.find((passage) => /\bstatistili\w*\b/u.test(normalize(passage))
-    && /\bviga\b/u.test(normalize(passage)) && /\b(?:smi|hinnang\w*|naitaj\w*)\b/u.test(normalize(passage)));
+export function selectSmiDefinitionEvidence(source, passages = normalizedClaimPassages(source)) {
+  const definition = passages.find(({ text }) => isSmiDefinitionText(text))?.passage;
+  const national = smiNationalEvidence(source, passages);
+  const scope = national.passages.find((passage) => !isSmiDefinitionText(normalize(passage)));
+  const uncertainty = passages.find(({ text }) => /\bstatistili\w*\b/u.test(text)
+    && /\bviga\b/u.test(text) && /\b(?:smi|hinnang\w*|naitaj\w*)\b/u.test(text))?.passage;
   return { satisfies: Boolean(definition && national.satisfies),
     passages: uniquePassages([definition, scope, uncertainty].filter(Boolean), 3) };
 }
 
-function overviewMethodEvidence(document) {
-  const definition = selectSmiDefinitionEvidence(document);
-  const measurementMethod = forestMeasurementMethodEvidence(document);
-  const satisfies = definition.satisfies && measurementMethod.satisfies;
-  return { satisfies, passages: satisfies ? definition.passages : [] };
-}
+const OVERVIEW_CONDITION_DIMENSIONS = [/\bpindala\w*|metsamaa\w*/u, /\b(?:metsa)?tagavara\w*/u,
+  /\bvanus\w*|vanuselis\w*/u, /\bkahjust\w*/u, /\belurikk\w*|okoloogili\w*/u,
+  /\bkaits\w*/u, /\bkliima\w*|risk\w*/u];
 
-function overviewConditionEvidence(document) {
-  const passages = claimBearingEvidenceSourcePassages(document);
-  const dimensions = [/\bpindala\w*|metsamaa\w*/u, /\b(?:metsa)?tagavara\w*/u,
-    /\bvanus\w*|vanuselis\w*/u, /\bkahjust\w*/u, /\belurikk\w*|okoloogili\w*/u,
-    /\bkaits\w*/u, /\bkliima\w*|risk\w*/u];
-  const measuredStock = passages.find((raw) => {
-    const text = normalize(raw);
+function overviewConditionEvidence(passages) {
+  const measuredStock = passages.find(({ text }) => {
     return /\b(?:19|20)\d{2}\b/u.test(text) && /\bmetsamaa\s+pindala\b/u.test(text)
       && /\d[\s\S]{0,60}\bhektar\w*/u.test(text)
       && /\d[\s\S]{0,40}\b(?:m3|tihumeet\w*)[\s\S]{0,30}\bpuit\w*/u.test(text);
-  });
-  const stockChange = passages.find((raw) => {
-    const text = normalize(raw);
+  })?.passage;
+  const stockChange = passages.find(({ text }) => {
     return /\b(?:kogu|hektari)?tagavara\w*/u.test(text)
       && /\b(?:vahen\w*|suuren\w*|stabiil\w*|muutusi\s+pole\s+olnud)\b/u.test(text);
-  });
-  const composition = passages.find((raw) => {
-    const text = normalize(raw);
+  })?.passage;
+  const composition = passages.find(({ text }) => {
     return /\b(?:puist\w*|mets\w*)/u.test(text)
       && /\bliigili\w*\s+mitmekesis\w*/u.test(text)
       && /\b(?:suuren\w*|vahen\w*)/u.test(text)
       && !/\bei\s+(?:suurene|vahene)\w*/u.test(text);
-  });
-  const age = passages.find((raw) => {
-    const text = normalize(raw);
+  })?.passage;
+  const age = passages.find(({ text }) => {
     return /\bnoor\w*/u.test(text) && /\bvan\w*/u.test(text) && /\bmets\w*/u.test(text)
       && /\bpindala\w*/u.test(text) && /\b(?:suuren\w*|vahen\w*)/u.test(text)
       && !/\bei\s+(?:suurene|vahene)\w*/u.test(text);
-  });
+  })?.passage;
   if (measuredStock && stockChange && composition && age) {
     return { satisfies: true, passages: uniquePassages([measuredStock, stockChange, composition, age], 4) };
   }
-  const measured = passages.find((raw) => {
-    const text = normalize(raw);
+  const measured = passages.find(({ text }) => {
     return /\b(?:metsa)?tagavara\w*/u.test(text) && /\b(?:vahen\w*|kasvan\w*|suuren\w*)\b/u.test(text)
       && /\d/u.test(text) && !/\bei\s+(?:vahen|kasva|suuren)\w*\b/u.test(text);
-  });
-  const ecology = passages.find((raw) => {
-    const text = normalize(raw);
+  })?.passage;
+  const ecology = passages.find(({ text }) => {
     return /\bokoloogili\w*\s+seisund\w*/u.test(text) && /\b(?:looduslik\w*|elurikk\w*)/u.test(text)
       && /\b(?:majanduslik\w*|okosusteem\w*)/u.test(text)
       && !/\bei\s+(?:naita|kirjelda)\w*\b/u.test(text);
-  });
-  const pressures = passages.find((raw) => {
-    const text = normalize(raw);
+  })?.passage;
+  const pressures = passages.find(({ text }) => {
     return /\bmets\w*/u.test(text) && /\b(?:kliima\w*|kahjust\w*|poud\w*)/u.test(text)
       && /\b(?:vanuselis\w*|liigilis\w*)/u.test(text) && /\b(?:vahen\w*|mojut\w*|muutu\w*)/u.test(text)
       && !/\bei\s+(?:vahen|mojuta|muutu)\w*\b/u.test(text);
-  });
-  const witnesses = [measured, ecology, pressures].filter(Boolean);
+  })?.passage;
+  if (!measured || !ecology || !pressures) return { satisfies: false, passages: [] };
+  const witnesses = [measured, ecology, pressures];
   const text = normalize(witnesses.join(" "));
-  const satisfies = witnesses.length === 3 && dimensions.filter((pattern) => pattern.test(text)).length >= 3;
+  const satisfies = OVERVIEW_CONDITION_DIMENSIONS.filter((pattern) => pattern.test(text)).length >= 3;
   return { satisfies, passages: satisfies ? uniquePassages(witnesses) : [] };
 }
 
-function overviewRegistryEvidence(document) {
+function overviewRegistryEvidence(document, passages) {
   const register = forestRegisterEvidence(document);
   if (!register.satisfies) return { satisfies: false, passages: [] };
-  const passages = claimBearingEvidenceSourcePassages(document);
-  const intention = passages.find((raw) => {
-    const text = normalize(raw);
+  const intention = passages.find(({ text }) => {
     return /\bmetsateatis\w*\b/u.test(text)
       && /\b(?:ei\s+ole\s+koiki|ei\s+ole[\s\S]{0,60}realiseer\w*|ei\s+toenda[\s\S]{0,60}(?:tehtud|toimun\w*)|kavandatav\w*)\b/u.test(text);
-  });
-  const distribution = passages.find((raw) => {
-    const text = normalize(raw);
+  })?.passage;
+  const distribution = passages.find(({ text }) => {
     return /\bmetsaregis\w*/u.test(text) && /\b(?:metsaportaal\w*|geoserver\w*|wms|wfs)\b/u.test(text);
-  });
+  })?.passage;
   return { satisfies: true,
     passages: uniquePassages([...register.passages, intention, distribution].filter(Boolean), 5) };
 }
@@ -577,7 +563,10 @@ function measurementEdition(query, documents, now = Date.now()) {
 }
 
 function overviewEvidenceForDocument(document, edition = null) {
-  const measurement = forestAreaOnlyEvidence(document, edition ? String(edition.dataYear) : "");
+  // All roles check the same source prose; split, deduplicate and normalize
+  // it once without retaining extracted passages beyond this scoring call.
+  const passages = normalizedClaimPassages(document);
+  const measurement = forestAreaOnlyEvidence(document, edition ? String(edition.dataYear) : "", passages);
   const measurementPassage = measurement.passages.find((passage) => {
     const text = normalize(passage);
     return /\beesti\w*\b/u.test(text) && /\bmetsamaa\w*\b/u.test(text)
@@ -587,11 +576,12 @@ function overviewEvidenceForDocument(document, edition = null) {
       && (/\b(?:kogu\s+eesti|eesti)[\s\S]{0,100}\bpindala\w*\b/u.test(text)
         || (edition?.revised && /\bmetsamaa\s+pindala\b/u.test(text)));
   });
+  const method = selectSmiDefinitionEvidence(document, passages);
   const roleEvidence = {
     measurement: { satisfies: Boolean(measurementPassage), passages: measurementPassage ? [measurementPassage] : [] },
-    method: overviewMethodEvidence(document),
-    condition: overviewConditionEvidence(document),
-    registry: overviewRegistryEvidence(document),
+    method: { satisfies: method.satisfies, passages: method.satisfies ? method.passages : [] },
+    condition: overviewConditionEvidence(passages),
+    registry: overviewRegistryEvidence(document, passages),
   };
   const roles = FOREST_OVERVIEW_ROLES.filter((role) => roleEvidence[role].satisfies);
   return { satisfies: roles.length > 0, score: roles.length * 100, roles, roleEvidence,
@@ -616,13 +606,22 @@ function compareForestryFacts(left, right, sort = "relevance") {
 }
 
 function genericForestryEvidence(intent, document) {
-  const requiredIds = new Set(intent?.serviceDocumentIds || []);
+  const catalogue = intent?.serviceDocumentIds?.includes(document?.id);
   const groups = Array.isArray(intent?.evidenceGroups) ? intent.evidenceGroups : [];
-  if (!requiredIds.has(document?.id) || !groups.length) {
+  const lawGroupStart = intent?.lawEvidenceGroupStart ?? groups.length;
+  let lawBody = "";
+  if (!catalogue && lawGroupStart < groups.length && currentForestLawSectionMatches(document)
+    && sourceCanSupportPublicCitation(document).eligible) {
+    const copy = projectSourceCopy(document, { purpose: "evidence", strict: true, limit: SOURCE_EVIDENCE_BODY_CHARS });
+    lawBody = copy.fields.content || "";
+  }
+  if ((!catalogue && !lawBody) || !groups.length) {
     return { satisfies: false, score: 0, passages: [], roles: [], matchedGroupIndexes: [] };
   }
-  const passages = evidenceSourcePassages(document);
-  const normalizedGroups = groups.map((group) => (group || []).map(normalize).filter(Boolean));
+  const passages = catalogue ? evidenceSourcePassages(document) : splitTextPassages(lawBody);
+  const normalizedGroups = groups.map((group, index) => (
+    (index < lawGroupStart) === Boolean(catalogue) ? (group || []).map(normalize).filter(Boolean) : []
+  ));
   const passageMatches = passages.map((passage) => {
     const text = normalize(passage);
     const disclaimerOnly = passageDisclaimsEvidence(passage);

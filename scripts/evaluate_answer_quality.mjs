@@ -2,6 +2,8 @@ import { pathToFileURL } from "node:url";
 import { readSearchJob } from "../src/search_jobs.js";
 import { followUpRequestPayload, searchRequestPayload } from "../src/search_request.js";
 import { publicSourceWitnessKey } from "../server/source-identity.mjs";
+import { contextualRetrievalQuery } from "../server/retrieval_context.mjs";
+import { verifiedListingWitnesses } from "./evaluation_listing_witness.mjs";
 
 // Synthetic prompts, kept separate from the historical reviewer dataset.
 export const QUALITY_CASES = [
@@ -27,7 +29,7 @@ const fell = ["raiu", "raiut", "raiekäigus", "maha võt", "langet"];
 const notice = ["metsateat", "raieteat", "raiest teat"];
 const register = ["metsaregist", "registri", "registris"];
 
-function citedSections(result) {
+function citedSections(result, verifiedSources) {
   const sources = Array.isArray(result?.sources) ? result.sources : [];
   const visible = new Set((result?.searchResults?.items || []).map(publicSourceWitnessKey).filter(Boolean));
   const sections = [
@@ -42,7 +44,7 @@ function citedSections(result) {
       if (!Number.isInteger(ref) || ref < 1) return false;
       const source = sources.find((item) => Number(item.citation) === ref);
       const key = source && publicSourceWitnessKey(source);
-      return Boolean(key && visible.has(key));
+      return Boolean(key && (verifiedSources ? verifiedSources.has(source) : visible.has(key)));
     });
     if (!valid) invalidCitation = true;
     else if (typeof section.text === "string" && section.text.trim()) cited.push({ ...section, text: lower(section.text) });
@@ -93,8 +95,8 @@ function topicStatus(topic, sections) {
   throw new Error(`Unknown quality topic: ${topic}`);
 }
 
-export function assessAnswer(topics, result) {
-  const { cited, invalidCitation } = citedSections(result);
+export function assessAnswer(topics, result, verifiedSources) {
+  const { cited, invalidCitation } = citedSections(result, verifiedSources);
   const assessments = Object.fromEntries(topics.map((topic) => [topic, topicStatus(topic, cited)]));
   const values = Object.values(assessments);
   const status = invalidCitation || values.every((value) => value === "fail") ? "fail"
@@ -102,7 +104,7 @@ export function assessAnswer(topics, result) {
   return { status, topics: assessments, invalidCitation };
 }
 
-export function projectAnswer(result) {
+export function projectAnswer(result, verifiedSources) {
   const refs = new Set([
     ...(Array.isArray(result?.answer?.introCitations) ? result.answer.introCitations : []),
     ...(Array.isArray(result?.answer?.parts) ? result.answer.parts.flatMap((part) => Array.isArray(part.citations) ? part.citations : []) : []),
@@ -110,7 +112,8 @@ export function projectAnswer(result) {
   const visible = new Set((result?.searchResults?.items || []).map(publicSourceWitnessKey).filter(Boolean));
   const citations = (Array.isArray(result?.sources) ? result.sources : []).filter((source) => {
     const key = publicSourceWitnessKey(source);
-    return Number.isInteger(source.citation) && refs.has(source.citation) && key && visible.has(key);
+    return Number.isInteger(source.citation) && refs.has(source.citation) && key
+      && (verifiedSources ? verifiedSources.has(source) : visible.has(key));
   }).map((source) => ({ citation: source.citation, title: String(source.title || "").slice(0, 500), url: source.url }));
   return {
     intro: typeof result?.answer?.intro === "string" ? result.answer.intro : "",
@@ -163,22 +166,44 @@ async function main() {
           },
           onEvent: (entry) => { if (entry.type === "results") listing = entry.searchResults; },
         });
-        return { ...event.result, searchResults: event.result.searchResults || listing };
+        const result = { ...event.result, searchResults: event.result.searchResults || listing };
+        const refs = new Set([
+          ...(result.answer?.introCitations || []),
+          ...(result.answer?.parts || []).flatMap((part) => part.citations || []),
+        ]);
+        const query = payload.q || contextualRetrievalQuery(payload.root_query, payload.question, payload.previous_questions);
+        const witnesses = await verifiedListingWitnesses(
+          (result.sources || []).filter((source) => refs.has(source.citation)),
+          listing,
+          async (page) => {
+            const body = { ...searchRequestPayload(query, payload.filters, page, listing.pageSize), window_id: listing.windowId };
+            const response = await fetchImpl("/api/search/results", {
+              method: "POST", headers: { "content-type": "application/json" },
+              body: JSON.stringify(body), signal: AbortSignal.timeout(8_000),
+            });
+            if (!response.ok) throw new Error("listing_page_unavailable");
+            const build = response.headers.get("x-app-build");
+            if (build && /^[a-zA-Z0-9._]{1,100}$/u.test(build)) builds.add(build);
+            else missingBuild = true;
+            return response.json();
+          },
+        );
+        return { result, witnesses };
       };
-      let result = await readJob("search", searchRequestPayload(item.query));
+      let { result, witnesses } = await readJob("search", searchRequestPayload(item.query));
       if (item.followUp) {
-        const root = assessAnswer(["filing"], result);
+        const root = assessAnswer(["filing"], result, witnesses);
         if (root.status === "fail") throw Object.assign(new Error("root_answer_not_admissible"), { code: "root_answer_not_admissible" });
         const previousAnswer = [result.answer?.title, result.answer?.intro, ...(result.answer?.parts || []).map((part) => part.text)].filter(Boolean).join(" ");
         await new Promise((resolve) => setTimeout(resolve, 3_200));
-        result = await readJob("follow-up", followUpRequestPayload({
+        ({ result, witnesses } = await readJob("follow-up", followUpRequestPayload({
           rootQuery: result.query || item.query,
           question: item.followUp,
           previousAnswers: [previousAnswer],
-        }));
+        })));
       }
-      const evaluation = assessAnswer(item.topics, result);
-      rows.push({ id: item.id, split: item.split, elapsedMs: Date.now() - started, ...evaluation, ...(showAnswers ? { answer: projectAnswer(result) } : {}) });
+      const evaluation = assessAnswer(item.topics, result, witnesses);
+      rows.push({ id: item.id, split: item.split, elapsedMs: Date.now() - started, ...evaluation, ...(showAnswers ? { answer: projectAnswer(result, witnesses) } : {}) });
     } catch (error) {
       rows.push({ id: item.id, split: item.split, elapsedMs: Date.now() - started, status: "error", error: error.code || error.name });
     }

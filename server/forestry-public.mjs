@@ -367,6 +367,38 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     _forestryIntentKinds: ["municipality-forest-area", "old-forest-protection", "property-forest-data"],
   },
   {
+    id: "eelis-protected-boundary-layers",
+    title: "EELISe kaitsealade ja hoiualade kaardikihid",
+    organization: "Keskkonnaagentuur",
+    type: "Avalik kaarditeenus",
+    published: "jooksev",
+    url: "https://gsavalik.envir.ee/geoserver/eelis/ows?service=WMS&version=1.3.0&request=GetCapabilities",
+    actionUrl: "https://register.keskkonnaportaal.ee/register",
+    actionLabel: "Ava Keskkonnaportaali kaart",
+    tags: ["EELIS", "kaitsealad", "hoiualad", "piir", "kaart", "looduskaitse"],
+    summary: "EELISe avalikul kaardikihil Kaitsealad on kaitsealade välispiirid ja kaardikihil Hoiualad on hoiualade piirid.",
+    content: "EELISe avalikul kaardikihil Kaitsealad on kaitsealade välispiirid ja kaardikihil Hoiualad on hoiualade piirid. Keskkonnaportaali rakenduses Andmed ja kaart ava Kaardikihid, seejärel Looduse kaitse ja Kaitstavad loodusobjektid ning lülita sisse vajalik kiht: Kaitsealad või Hoiualad.",
+    locator: "WMS GetCapabilities: kr_kaitseala ja kr_hoiuala, kihtide kirjeldused ja kaardistiilid. CC BY 4.0: EELIS (Eesti looduse infosüsteem), Keskkonnaagentuur. Kaardikihtide asukoht kontrollitud rakenduses Andmed ja kaart.",
+    routeClasses: ["official_spatial_or_register"],
+    _catalogueReviewedAt: "2026-12-04T22:00:00.000Z",
+  },
+  {
+    id: "eelis-protected-area-designation-navigation",
+    title: "EELISe kaitstava ala dokumendid ja kaitse alla võtmise akt",
+    organization: "Keskkonnaagentuur",
+    type: "Avalik registri suunamisjuhis",
+    published: "jooksev",
+    url: "https://eelis.ee/ala/814310144",
+    actionUrl: "https://eelis.ee/artikkel/-1158249072",
+    actionLabel: "Otsi kaitstavat ala nime järgi",
+    tags: ["EELIS", "kaitstav ala", "kaitseala", "hoiuala", "kaitse tingimused", "Riigi Teataja"],
+    summary: "EELISe avalikust kaitstavate alade otsingust leiab ala nime järgi ja võib selle kirje kaudu jõuda Riigi Teatajas avaldatud kaitse alla võtmise aktini.",
+    content: "Otsi avalikus EELISe nimekirjas Kaitstavad alad ala nime järgi ja ava ala kirjes jaotis Dokumendid. Kui jaotises on link ala kaitse alla võtmise aktile, ava Riigi Teatajas kehtiv terviktekst. Näiteks Riksu ranniku hoiuala kirje viib hoiualade kaitse alla võtmise määruseni.",
+    locator: "EELISe Kaitstavad alad: nimeotsing. Riksu ranniku hoiuala, Dokumendid, Seotud dokument: „Hoiualade kaitse alla võtmine Saare maakonnas”, § 1 lg 1 p 54, RT I, 23.09.2026, 5, jõustunud 03.10.2026. EELIS (Eesti looduse infosüsteem), Keskkonnaagentuur, kontrollitud 05.12.2026.",
+    routeClasses: ["official_spatial_or_register"],
+    _catalogueReviewedAt: "2026-12-04T22:00:00.000Z",
+  },
+  {
     id: "forest-smi-2025-presentation",
     title: "Statistilise metsainventuuri 2025. aasta tulemused",
     organization: "Keskkonnaagentuur / Keskkonnaportaal",
@@ -641,6 +673,65 @@ function isForestDepletionIntent(text) {
   return bareShortQuestion || new RegExp(`(?:\\b${forest}(?:\\s+\\w+){0,3}\\s+${modal}(?:\\s+\\w+){0,3}\\s+otsa(?:\\s+saada)?\\b|\\b${forest}(?:\\s+\\w+){0,3}\\s+otsa\\s+${modal}\\b|\\b${modal}\\s+${forest}(?:\\s+\\w+){0,3}\\s+otsa(?:\\s+saada)?\\b|\\b${modal}\\s+eestis\\s+${forest}(?:\\s+\\w+){0,3}\\s+otsa(?:\\s+saada)?\\b|\\b${forest}(?:\\s+\\w+){0,3}\\s+(?:on\\s+)?(?:ara\\s+)?${disappearing}\\b|\\b${forest}(?:\\s+\\w+){0,3}\\s+${modal}(?:\\s+\\w+){0,3}\\s+(?:ara\\s+)?${disappearing}\\b|\\b(?:metsa|metsade)\\s+(?:kadum|havim)\\w*\\b|\\b(?:enam|varsti)\\s+(?:\\w+\\s+){0,2}metsa\\s+(?:ei\\s+ole|pole)\\b)`, "u").test(text);
 }
 
+const BEETLE_SUBJECT = /\b(?:(?:kuuse\s*)?koore)?urask\w*\b/u;
+const WIND_DAMAGE = /\b(?:tuulehei\w*|tormi\w*|lumemurr\w*|lumemurd\w*)\b/u;
+const INVENTORY_DATA = /\b(?:metsa\s*)?(?:inventeerimis|takseer(?:imis)?)andm\w*\b/u;
+const INDEPENDENT_QUESTION = /\s+(?:ja|ning)\s+(?=(?:kas|kuidas|kui|kus|kust|miks|mis|mida|millal|kellelt)\b)/u;
+
+function practicalQuestionParts(query) {
+  const raw = String(query || "").trim();
+  // An unrelated second question must not silently become part of this intent.
+  if (raw.includes("?") && raw.indexOf("?") !== raw.length - 1) return [];
+  const question = raw.split(/(?<=[.!])\s+/u).at(-1);
+  return normalize(question).split(INDEPENDENT_QUESTION);
+}
+
+function practicalBeetleIntent(query) {
+  const parts = practicalQuestionParts(query);
+  const question = parts[0];
+  if (parts.length !== 1 || !BEETLE_SUBJECT.test(question) || !WIND_DAMAGE.test(question)
+    || /\b(?:andm\w*|seiretulemus\w*|loendus\w*|tulemusi)\b/u.test(question)
+    || !/\b(?:miks|jalg\w*|tuvasta\w*|marka\w*)\b/u.test(question)) return null;
+  const intent = resolved("bark-beetle-guidance");
+  // A field check needs signs on a fallen tree. An explanation additionally
+  // needs published evidence for breeding in damaged material, not trap counts.
+  intent.evidenceGroups = [["näripuru"], ["lamaval tüvel", "lamavatel tüvedel"]];
+  if (/\bmiks\b/u.test(question)) {
+    // The existing topic page covers the broader risk after storm damage.
+    // It does not provide the separately requested breeding or spring detail.
+    intent.serviceDocumentIds.push("portal-et-teemad-mets-kuuse-kooreurask-3b2882");
+    intent.evidenceGroups.push(["arvukus kasvada"], ["tuuleheide", "tormimurd", "tormi"],
+      ["haude rajamiseks", "sigimisvõimalusi"]);
+    if (/\bkevad\w*\b/u.test(question)) intent.evidenceGroups.push(["lendlus", "asustamine"], ["algab kevadel"]);
+  }
+  return intent;
+}
+
+function practicalInventoryIntent(query, text, hasParcelScope) {
+  if (!INVENTORY_DATA.test(text) || !(hasParcelScope
+    || /\b(?:metsatuk\w*|parandu\w*|parisin|oma|minu|mu)\b/u.test(text))) return null;
+  const parts = practicalQuestionParts(query);
+  const [lookup, followup] = parts;
+  if (!lookup || parts.length > 2) return null;
+  // The target belongs to the lookup, not to an unrelated conditional aside.
+  const subject = lookup.split(/\bkui\b/u, 1)[0];
+  if (!INVENTORY_DATA.test(subject)
+    || !/\b(?:kust|kus|kuidas)\s+(?:(?:ma|saab|saan)\s+)?(?:vaa[dt]\w*|naen|naha|kontroll\w*|lei\w*|otsi\w*)\b/u.test(subject)) return null;
+  const needsNextStep = followup && /\b(?:teha|toimi\w*|tell\w*|korrald\w*|uuenda\w*)\b/u.test(followup)
+    && (/\b(?:inventeeri\w*|inventuur\w*|takseer\w*)\b/u.test(followup)
+      || (/\bandm\w*\b/u.test(followup) && /\b(?:pole|puudu\w*|ei ole|ei leia|aegun\w*)\b/u.test(followup)));
+  if (followup && !needsNextStep) return null;
+  const intent = resolved("property-forest-data");
+  if (needsNextStep) {
+    // The register can show existing data. The separate next step needs
+    // actual current law about forest inventory and who may perform it.
+    intent.lawEvidenceGroupStart = intent.evidenceGroups.length;
+    intent.evidenceGroups.push(["metsa inventeerimine", "metsa inventeeritakse"],
+      ["peab olema tegevusluba metsakorraldustööde tegemiseks"]);
+  }
+  return intent;
+}
+
 export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } = {}) {
   const text = normalize(query);
   if (!text) return null;
@@ -660,7 +751,7 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     || /\b(?:mets|puist)\w*(?:\s+\w+){0,2}\s+kasv\w*\s+juurde\b/u.test(text)
     || /\b(?:mets|puist)\w*\s+kasv\w*(?:\s+\w+){0,3}\s+juurde\b/u.test(text)
     || /\bkasvunaitaj\w*|kasvuhinnang\w*\b/u.test(text);
-  const hasProtection = /\b(?:kaitse\s+all|kaitstud|(?:loodus)?kaitseal\w*|kaitstava\w*|kaitsereziim\w*|kaitsevoond\w*|sihtkaitsevoond\w*|piiranguvoond\w*|natura)\b/u.test(text);
+  const hasProtection = /\b(?:kaitse\s+all|kaitstud|(?:loodus)?kaitseal\w*|kaitstava\w*|hoiuala\w*|pusielupaik\w*|kaitsereziim\w*|kaitsevoond\w*|sihtkaitsevoond\w*|piiranguvoond\w*|natura)\b/u.test(text);
   const mentionsSample = hasStem(tokens, ["valim", "proovitukk", "vaatlus"], true);
   const multilingualForestry = isForestryMultilingual();
   const geographyScope = classifyForestryGeographyScope(query, { forPrivacyCheck });
@@ -742,6 +833,11 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     && /\b(?:metsa\s+)?aastaraamat\w*\b/u.test(text)
     && /\b(?:millal|avalda\w*|ilmub|ilmuma|ajakava\w*|graafik\w*)\b/u.test(text)) {
     return resolved("forest-publication-cycle");
+  }
+  if (!forPrivacyCheck && !hasProtection && !hasNotice && !municipalityScope && !regionalScope
+    && !/\b(?:19|20)\d{2}\b/u.test(text) && BEETLE_SUBJECT.test(text) && WIND_DAMAGE.test(text)) {
+    const practical = practicalBeetleIntent(query);
+    if (practical) return practical;
   }
   if ((/\b(?:(?:kuuse\s*)?koore)?urask\w*\b/u.test(text) || /\bferomoonpuunis\w*\b/u.test(text))
     && /\b(?:andm\w*|seire\w*|tulemus\w*|püünis\w*)\b/u.test(text)) {
@@ -840,6 +936,27 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     && /\b(?:rai\w*|lagerai\w*|tohib\w*)\b/u.test(text)) {
     return resolved("pine-cutting-age");
   }
+  // A practical protected-site question needs a check of the actual
+  // restrictions, not the general forest-notice exception. The catalogue
+  // still has to supply the relevant permitted passages.
+  if (!forPrivacyCheck && hasProtection && (hasHarvest || hasNotice || /\bmetsarai\w*/u.test(text))
+    && /\b(?:kust|kus|kuhu|kellelt|kellega|kuidas|kontroll\w*|piirang\w*|nou|kusida)\b/u.test(text)) {
+    const intent = resolved("logging-in-protected-areas");
+    intent.serviceDocumentIds = ["forest-register-workflow", "forest-notice-guidance", "eelis-protected-boundary-layers",
+      "eelis-protected-area-designation-navigation"];
+    intent.evidenceGroups = [["ruumilisi kaitsepiiranguid"], ["Metsaregistri avalikus vaates"],
+      ["Keskkonnaamet kontrollib kavandatud tegevuse vastavust nõuetele"],
+      ["kaitsealade välispiirid", "hoiualade piirid"], ["rakenduses Andmed ja kaart"],
+      ["nime järgi ja ava ala kirjes jaotis Dokumendid"], ["kaitse alla võtmise aktile"]];
+    if (/\b(?:hoiuala|(?:loodus)?kaitseal|pusielupaik)\w*/u.test(text)) {
+      // The manager must be proved by the text of an in-force law, not by
+      // promoting a particular section number or a generic agency mention.
+      intent.lawEvidenceGroupStart = intent.evidenceGroups.length;
+      intent.evidenceGroups.push(["Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet"]);
+    }
+    intent.minimumSupportingDocuments = 1;
+    return intent;
+  }
   // A fee question names money. "Millal ei pea metsateatist esitama?" names
   // only the exception, so routing it to the fee route answered a question
   // nobody asked and buried the duty. Only explicit money wording keeps the
@@ -906,6 +1023,11 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     || (multilingualForestry && mentionsSample && /\bhow\b/u.test(text))
   );
   const hasParcelScope = /\b(?:kinnistu|katastriuksus|katastritunnus|maatuk|maauksus)\w*\b/u.test(text);
+  if (hasForest && !forPrivacyCheck && !hasNotice && !hasHarvest && !hasProtection && !hasSmi
+    && !municipalityScope && !regionalScope && !/\b(?:19|20)\d{2}\b/u.test(text)) {
+    const practical = practicalInventoryIntent(query, text, hasParcelScope);
+    if (practical) return practical;
+  }
   // Concrete parcel and named source-comparison requests are narrower than
   // the national amount-plus-method composite. Resolve them first so an area
   // phrase cannot substitute country-wide SMI evidence for the requested

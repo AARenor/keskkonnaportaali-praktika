@@ -1,11 +1,13 @@
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
-import { analyzeQueryIntent } from "./query_intent.mjs";
+import { lexicalSubjectTerms } from "./query_intent.mjs";
 import { specialistSubjectRoot, specialistSubjectVariants } from "./topic-keywords.mjs";
 import { cleanText } from "./corpus_document_parsing.mjs";
 const QUERY_STOPWORDS = new Set([
   "aga", "ei", "eesti", "eestis", "ehk", "et", "ja", "kas", "kui", "kuidas", "kus", "meie",
   "miks", "mis", "mida", "millal", "milline", "ning", "on", "oma", "palun", "praegu", "praegune", "praegused", "hetke", "hetkel",
   "selgita", "selgitage", "sooviksin", "teada", "mind", "huvitab",
+  "aru", "enne", "ise", "kust", "leida", "loeb", "oleks", "peab", "pean", "pärast",
+  "saab", "saada", "saaks", "saan", "tahaksin", "tuleks", "võimalik",
   "täna", "tana", "homme", "homne", "ülehomme", "ulehomme", "reaalajas", "see",
   "seda", "selle", "siis", "suur", "suured", "suurus", "uusim", "uusimad", "värske", "värsked", "või", "ule", "üle", "uks", "üks",
 ]);
@@ -26,7 +28,14 @@ const REVIEWED_QUERY_STEM_VARIANTS = new Map([
   ["uuend", ["uuend", "metsauuendu"]],
   ["mõju", ["mõju"]],
   ["majand", ["majand"]],
+  ["uuene", ["uuene", "uuend", "metsauuendu"]],
+  ["kuusk", ["kuusk", "kuuse"]],
+  ["mänd", ["mänd", "männi"]],
+  ["kask", ["kask", "kase"]],
 ]);
+// Match case endings of these nouns, not longer compounds such as
+// "metsamajandusprojekt". The database uses the simple text dictionary.
+const FOREST_COMPOUND_CASE = /^(metsaseadus|metsakahjustus|metsamajandus|metsauuendus)(?:t|ed|(?:e|te|i)(?:sse|st|s|le|lt|l|ks|ni|na|ta|ga)?)?$/u;
 const SEARCH_FILTER_SOURCES = new Set(["all", "trusted", "official", "reviewed", "supplementary", "other"]);
 
 export function normalizeCorpusQuery(value = "") {
@@ -38,7 +47,19 @@ function corpusTermRoot(term) {
   const subject = specialistSubjectRoot(term);
   if (subject) return subject;
   if (/^kasvuhoonegaas/iu.test(term)) return "kasvuhoonegaas";
-  if (/^mets/iu.test(term)) return "mets";
+  // The intent vocabulary already maps inflections of "mets" to "mets".
+  // A register, a notice and a forest owner must not all become the same noun.
+  if (/^metsastat/iu.test(term)) return "mets";
+  if (term === "metsaregister") return "metsaregist";
+  if (term.startsWith("metsa")) {
+    const base = FOREST_COMPOUND_CASE.exec(term)?.[1];
+    if (base) return REVIEWED_QUERY_STEM_FORMS.get(base) || base;
+  }
+  if (/^(?:metsa)?uuene/iu.test(term)) return "uuene";
+  if (/^istuta/iu.test(term)) return "istut";
+  if (/^(?:kuusk|kuuse|kuusi)$/u.test(term)) return "kuusk";
+  if (/^(?:mänd|männi|mändi|mände)$/u.test(term)) return "mänd";
+  if (/^(?:kask|kase|kaske|kaski)$/u.test(term)) return "kask";
   if (/^(?:rai|raie|raium|raiemaht)/iu.test(term)) return "rai";
   if (/^noor/iu.test(term)) return "noor";
   if (/^(?:vana|vanus|vanem)/iu.test(term)) return "vanus";
@@ -75,7 +96,7 @@ function corpusTermRoot(term) {
 }
 
 export function corpusRankingTerms(value = "") {
-  const canonicalTerms = analyzeQueryIntent(normalizeCorpusQuery(value)).terms
+  const canonicalTerms = lexicalSubjectTerms(normalizeCorpusQuery(value), QUERY_STOPWORDS)
     .flatMap((term) => term.match(/[0-9a-zõäöüšž]+/giu) || []);
   return [...new Set(canonicalTerms
     .filter((term) => term.length >= 2 && !QUERY_STOPWORDS.has(term))

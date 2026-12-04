@@ -42,6 +42,20 @@ test("history restores the selected page, answer, filters, and scroll without co
   assert.equal(history.restore(id).query, base.query);
 });
 
+test("history preserves page three and distinguishes it from page two", () => {
+  const history = createSearchHistory();
+  const id = history.createId();
+  history.create(id, {
+    ...base,
+    page: 3,
+    listing: { page: 3, pageSize: 12, windowId: "window-9", items: [{ id: "third-page" }] },
+  });
+  const restored = history.restore(id);
+  assert.equal(restored.page, 3);
+  assert.deepEqual(restored.listing.items, [{ id: "third-page" }]);
+  assert.notEqual(searchHistoryCacheKey({ ...base, page: 3 }), searchHistoryCacheKey(base));
+});
+
 test("cache identity includes query, filters, page, revisions, and policy version", () => {
   const original = searchHistoryCacheKey(base);
   const changes = [

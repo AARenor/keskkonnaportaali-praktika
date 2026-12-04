@@ -178,8 +178,9 @@ export function buildLlmRequest({
   const safeConversationContext = contextForProvider(conversationContext);
   const evidenceCitations = evidence.map((source) => source.citation)
     .filter((citation) => Number.isInteger(citation) && citation > 0);
-  const requiredIntroCitations = [...new Set(directIntroCitations)]
-    .filter((citation) => evidenceCitations.includes(citation));
+  const requiredIntroCitations = typeof directIntro === "string" && directIntro.trim()
+    ? [...new Set(directIntroCitations)].filter((citation) => evidenceCitations.includes(citation))
+    : [];
   // Follow-up retrieval expands an elliptical question into its accepted topic.
   // That canonical form drives intent and directives only. The provider still
   // sees the privacy-minimized follow-up as the question, and no inherited text
@@ -209,8 +210,8 @@ export function buildLlmRequest({
   const outputContract = {
     format: queryIntent.intent,
     intro: requiredIntroCitations.length ? directIntro : "",
-    intro_citations: requiredIntroCitations.length ? requiredIntroCitations : evidenceCitations.slice(0, 1),
-    intro_requirement: "Kasuta antud intro't otsese vastuse alusena, kui selle väide on tõendatud. Säilita mõõdetud objekt, aasta, väärtus, ühik ja tingimus. Lisa parts-väljades ainult eraldi vajalik selgitus.",
+    intro_citations: requiredIntroCitations,
+    intro_requirement: "Alusta ühest lausest, mis vastab küsimusele. Vali intro_citations selle lause sisu järgi. Kui ette on antud viidatud algus, säilita selle objekt, aasta, väärtus, ühik ja tingimus. Pane erinevat viidet vajav väide eraldi parts-ossa.",
     citation_fields: ["intro_citations", "parts.citations"],
     prose_fields: ["intro", "parts.text"],
     parts: "cited_synthesis",

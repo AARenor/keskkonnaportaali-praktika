@@ -7,7 +7,7 @@ import {
   hash,
   externalId,
 } from "./corpus_document_parsing.mjs";
-import { SOURCE_IDENTITY_VERSION, sourceResourceKey } from "./source-identity.mjs";
+import { SOURCE_IDENTITY_VERSION, sourceComparisonWitnessKey, sourceResourceKey } from "./source-identity.mjs";
 import {
   projectSourceText,
   sourcePolicyBinding,
@@ -311,7 +311,7 @@ function throwIfCorpusSearchClosed(signal, deadlineAt) {
     ? signal.reason
     : new DOMException("The corpus search window closed", "AbortError");
 }
-async function currentCorpusQueryRevision(queryOptions, generation) {
+async function currentCorpusQueryRevision(queryOptions, generation, candidateLimit) {
   const result = await databaseQuery(`
     SELECT id::TEXT AS id, status
     FROM practice_corpus_runs
@@ -326,7 +326,54 @@ async function currentCorpusQueryRevision(queryOptions, generation) {
     run.id || "0",
     run.status || "none",
     generation,
+    candidateLimit,
   ].join(":");
+}
+
+function summarizeCandidateWindow(rows, candidateLimit, matchedWindowCount) {
+  const identities = new Set();
+  const distinctRows = [];
+  const sources = new Map();
+  const categories = new Map();
+  const years = new Map();
+  let unknownIdentity = false;
+  const increment = (map, value) => map.set(value, (map.get(value) || 0) + 1);
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  for (const row of rows) {
+    const metadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+      ? row.metadata : {};
+    const reviewed = verifiedReviewedSeed(row, metadata);
+    const locator = reviewed && reviewed.metadata.evidence_policy !== "route-only"
+      ? reviewedSeedLocator(reviewed) : undefined;
+    const identity = sourceComparisonWitnessKey({ url: row.canonical_url, locator });
+    if (!identity) {
+      unknownIdentity = true;
+      continue;
+    }
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    distinctRows.push(row);
+    if (row.source_tier) increment(sources, row.source_tier);
+    if (row.category) increment(categories, row.category);
+    if (row.published_at) {
+      const date = new Date(row.published_at);
+      if (Number.isFinite(date.getTime()) && date <= today) increment(years, date.getUTCFullYear());
+    }
+  }
+  const byCount = (map) => [...map].map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value)));
+  return {
+    rows: distinctRows,
+    total: identities.size,
+    totalRelation: matchedWindowCount > candidateLimit || unknownIdentity ? "gte" : "eq",
+    facets: {
+      sources: byCount(sources),
+      categories: byCount(categories).slice(0, 18),
+      years: [...years].map(([value, count]) => ({ value, count }))
+        .sort((a, b) => b.value - a.value).slice(0, 12),
+    },
+  };
 }
 
 async function loadCorpusWindowRows(ids, filters, excludedUrls, queryOptions) {
@@ -569,18 +616,18 @@ export async function searchCorpus(query, {
     throwIfCorpusSearchClosed(signal, deadlineAt);
     const queryOptions = { signal, deadlineAt };
     const hasFilters = appliedFilters.source !== "all" || appliedFilters.category || appliedFilters.year || appliedFilters.sort !== "relevance";
-    if (preferSnapshot && !hasFilters && safePage <= 2) {
+    if (preferSnapshot && !hasFilters && safePage <= 3) {
       const snapshot = await snapshotResults(normalized, safePage, safePageSize, includeContent, queryOptions);
       if (snapshot) {
         const pageableTotal = snapshot.distinctTotal || snapshot.total;
         return {
           ...snapshot,
           totalRelation: "eq",
-          truncated: pageableTotal > safePageSize * 2,
+          truncated: pageableTotal > safePageSize * 3,
           queryRevision: `snapshot:${snapshot.updatedAt || "unknown"}`,
           windowId: hash(JSON.stringify([normalized, appliedFilters, snapshot.updatedAt])).slice(0, 24),
-          pageCount: Math.min(2, Math.ceil(pageableTotal / safePageSize)),
-          hasMore: safePage < Math.min(2, Math.ceil(pageableTotal / safePageSize)),
+          pageCount: Math.min(3, Math.ceil(pageableTotal / safePageSize)),
+          hasMore: safePage < Math.min(3, Math.ceil(pageableTotal / safePageSize)),
           facets: { sources: [], categories: [], years: [] },
           appliedFilters,
         };
@@ -608,7 +655,13 @@ export async function searchCorpus(query, {
     const orderClause = appliedFilters.sort === "newest"
       ? "relevance_bucket DESC, published_at DESC NULLS LAST, relevance DESC, id ASC"
       : "relevance DESC, published_at DESC NULLS LAST, id ASC";
-    const candidateLimit = LISTING_WINDOW_CANDIDATE_LIMIT;
+    // Keep the existing 128-row lexical head for ordinary pages. Measurements
+    // showed a smaller head lost relevant results before the weighted rerank.
+    // Larger requested pages get proportionate bounded headroom.
+    const candidateLimit = Math.min(
+      LISTING_WINDOW_CANDIDATE_LIMIT,
+      Math.max(128, Math.ceil(safePageSize * 3 * 1.28)),
+    );
     const parameters = [
       normalized,
       prefixQuery,
@@ -624,7 +677,7 @@ export async function searchCorpus(query, {
     ];
     let cacheGeneration = corpusListingWindows.generation();
     let cacheFreshness = corpusListingWindows.freshness();
-    let queryRevision = await currentCorpusQueryRevision(queryOptions, cacheGeneration);
+    let queryRevision = await currentCorpusQueryRevision(queryOptions, cacheGeneration, candidateLimit);
     const makeCacheKey = (revision) => listingWindowKey({
       query: normalized,
       filters: appliedFilters,
@@ -680,7 +733,7 @@ export async function searchCorpus(query, {
       // windows too, so retrieval cannot reuse an older full source object.
       cacheGeneration = corpusListingWindows.clear();
       cacheFreshness = corpusListingWindows.freshness();
-      queryRevision = await currentCorpusQueryRevision(queryOptions, cacheGeneration);
+      queryRevision = await currentCorpusQueryRevision(queryOptions, cacheGeneration, candidateLimit);
       cacheKey = makeCacheKey(queryRevision);
       windowId = corpusListingWindowId(cacheKey);
     }
@@ -690,91 +743,16 @@ export async function searchCorpus(query, {
       indexAllowedSql: corpusIndexPolicySql("document"),
       orderClause,
     });
-    const [resultState, facetState] = await Promise.allSettled([
-      databaseQuery(candidateSql, parameters, queryOptions),
-      databaseQuery(`
-      WITH parameters AS (
-        SELECT
-          websearch_to_tsquery('simple', public.unaccent($1)) AS web_query,
-          to_tsquery('simple', public.unaccent($2)) AS prefix_query,
-          to_tsquery('simple', public.unaccent($3)) AS any_prefix_query,
-          lower($1) AS raw_query
-      ), matched AS MATERIALIZED (
-        -- Count and facet work carries only metadata fields, never full document bodies.
-        -- The exact total is one aggregate row; ranking has its separate 128 ID cap.
-        SELECT document.source_tier, document.category, document.published_at, document.metadata
-        FROM practice_corpus_documents document, parameters
-        WHERE document.is_available = TRUE
-          AND COALESCE(document.metadata->>'robots_noindex', 'false') <> 'true'
-          AND (
-            document.source_key <> 'official-live-search'
-            OR document.last_seen_at >= NOW() - make_interval(hours => ${OFFICIAL_DISCOVERY_RETENTION_HOURS})
-          )
-          AND (
-            -- The safe navigation vector is readable for any migrated row. A row
-            -- that has not been migrated yet is matched by its title only, so its
-            -- old mixed vector can never affect matching; the copied-text vector
-            -- is read only while the permission that produced it still holds.
-            ((document.search_vector_policy = '${CORPUS_VECTOR_LAYOUT}')
-              AND (
-                document.search_vector @@ parameters.any_prefix_query
-                OR document.search_vector @@ parameters.web_query
-                OR (${corpusIndexPolicySql("document")}
-                  AND (
-                    document.search_vector_body @@ parameters.any_prefix_query
-                    OR document.search_vector_body @@ parameters.web_query
-                  ))
-              ))
-            OR lower(document.title) % parameters.raw_query
-            OR lower(document.title) LIKE '%' || parameters.raw_query || '%'
-          )
-      )
-      SELECT
-        -- Exact totals cover every filtered match but return only one aggregate value.
-        (SELECT COUNT(*)::INTEGER
-         FROM matched
-         WHERE (cardinality($4::TEXT[]) = 0 OR source_tier = ANY($4::TEXT[]))
-           AND ($5::TEXT IS NULL OR category = $5::TEXT)
-           AND ($6::INTEGER IS NULL OR EXTRACT(YEAR FROM published_at)::INTEGER = $6::INTEGER)
-           AND (
-             cardinality($7::TEXT[]) = 0
-             OR COALESCE(CASE
-               WHEN metadata->>'sourceIdentityVersion' = $8
-                 THEN metadata->>'sourceResourceKey'
-             END, '') <> ALL($7::TEXT[])
-           )) AS total,
-        COALESCE((SELECT jsonb_agg(to_jsonb(item)) FROM (
-          SELECT source_tier AS value, COUNT(*)::INTEGER AS count
-          FROM matched GROUP BY source_tier ORDER BY count DESC, source_tier ASC
-        ) item), '[]'::JSONB) AS sources,
-        COALESCE((SELECT jsonb_agg(to_jsonb(item)) FROM (
-          SELECT category AS value, COUNT(*)::INTEGER AS count
-          FROM matched WHERE category <> '' GROUP BY category ORDER BY count DESC, category ASC LIMIT 18
-        ) item), '[]'::JSONB) AS categories,
-        COALESCE((SELECT jsonb_agg(to_jsonb(item)) FROM (
-          SELECT EXTRACT(YEAR FROM published_at)::INTEGER AS value, COUNT(*)::INTEGER AS count
-          FROM matched
-          WHERE published_at IS NOT NULL AND published_at <= CURRENT_DATE
-          GROUP BY EXTRACT(YEAR FROM published_at) ORDER BY value DESC LIMIT 12
-        ) item), '[]'::JSONB) AS years
-    `, [normalized, prefixQuery, anyPrefixQuery, sourceTiers, appliedFilters.category || null, appliedFilters.year, safeExcludedUrls, SOURCE_IDENTITY_VERSION], queryOptions)]);
-    // Join both parallel database operations before the request-owned corpus
-    // work can settle and release its admission slot.
+    // The SQL ranks the established head and counts one extra filtered id.
+    // Totals and facets cover its bounded, distinct source identities instead
+    // of running a second full-match scan for an exact corpus-wide count.
+    const result = await databaseQuery(candidateSql, parameters, queryOptions);
     throwIfCorpusSearchClosed(signal, deadlineAt);
-    if (resultState.status === "rejected") throw resultState.reason;
-    if (facetState.status === "rejected") throw facetState.reason;
-    const result = resultState.value;
-    const facetResult = facetState.value;
-    const candidateRows = result?.rows || [];
-    const facetRow = facetResult?.rows?.[0] || {};
-    const countedTotal = Number(facetRow.total || 0);
-    const total = Math.max(countedTotal, candidateRows.length);
-    const totalRelation = countedTotal >= candidateRows.length ? "eq" : "gte";
-    const facets = {
-      sources: Array.isArray(facetRow.sources) ? facetRow.sources : [],
-      categories: Array.isArray(facetRow.categories) ? facetRow.categories : [],
-      years: Array.isArray(facetRow.years) ? facetRow.years : [],
-    };
+    const matchedRows = result?.rows || [];
+    const matchedWindowCount = Number(matchedRows[0]?.matched_window_count || 0);
+    const { rows: candidateRows, total, totalRelation, facets } = summarizeCandidateWindow(
+      matchedRows, candidateLimit, matchedWindowCount,
+    );
     const window = {
       ids: candidateRows.map((row) => String(row.id)),
       relevance: candidateRows.map((row) => Number(row.relevance || 0)),
@@ -783,8 +761,8 @@ export async function searchCorpus(query, {
       totalRelation,
       facets,
     };
-    // Exact totals come from the existing narrow aggregate query. Search rows
-    // remain capped separately and are never hydrated into JavaScript in bulk.
+    // Ranking and retained documents stay bounded, and the overflow witness
+    // prevents a capped count from being reported as exact.
     const storedWindow = corpusListingWindows.set(cacheKey, window, {
       expectedGeneration: cacheGeneration,
       expectedFreshness: cacheFreshness,
@@ -834,6 +812,8 @@ export async function searchCorpusEvidence(query, limit = 12, { filters = {} } =
   return {
     status: result.status,
     total: result.total,
+    totalRelation: result.totalRelation,
+    truncated: result.truncated,
     documents: result.items
       .filter((item) => ["official", "reviewed"].includes(item.sourceTier))
       .map((item) => ({

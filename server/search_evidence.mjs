@@ -3,6 +3,7 @@ import {
   AMBIGUOUS_ROOTS,
   GENERIC_QUERY_CONTEXT_TERMS,
   STOP_WORDS,
+  compileNormalizedRootMatcher,
   forestEvidenceIntent,
   isTopicDataOverviewQuery,
   normalize,
@@ -27,52 +28,63 @@ import {
 const AGENCY_SOURCE_PREFERENCE = 0.5;
 const AGENCY_COMPARABLE_SCORE_SHARE = 0.8;
 
-export function scoreDocument(document, query, { bridgeRoots = null } = {}) {
-  const normalizedQuery = normalize(query);
-  const words = bridgeRoots instanceof Set ? [...bridgeRoots] : queryTerms(query);
-  if (!words.length) return 0;
-
-  const fields = {
+export function normalizedScoreFields(document, tags = document.tags || []) {
+  return {
     title: normalize(document.title),
-    tags: normalize((document.tags || []).join(" ")),
+    tags: normalize(tags.join(" ")),
     summary: normalize(document.summary),
     excerpt: normalize(document.excerpt),
     content: normalize(document.content),
     organization: normalize(document.organization),
     answer: normalize(document.answer),
   };
+}
 
-  let score = 0;
-  if (normalizedQuery.length >= 5 && fields.title.includes(normalizedQuery)) score += 18;
-  if (normalizedQuery.length >= 5 && fields.tags.includes(normalizedQuery)) score += 12;
-  if (normalizedQuery.length >= 5 && fields.summary.includes(normalizedQuery)) score += 6;
-  if (normalizedQuery.length >= 5 && fields.excerpt.includes(normalizedQuery)) score += 5;
-  if (normalizedQuery.length >= 5 && fields.content.includes(normalizedQuery)) score += 3;
-  if (normalizedQuery.length >= 5 && fields.answer.includes(normalizedQuery)) score += 5;
-
-  for (const word of [...new Set(words)]) {
-    if (word.length < 2) continue;
-    if (textHasQueryRoot(fields.title, word)) score += 7;
-    if (textHasQueryRoot(fields.tags, word)) score += 5;
-    if (textHasQueryRoot(fields.summary, word)) score += 2;
-    if (textHasQueryRoot(fields.excerpt, word)) score += 2;
-    if (textHasQueryRoot(fields.content, word)) score += 1;
-    if (textHasQueryRoot(fields.organization, word)) score += 1;
-    if (textHasQueryRoot(fields.answer, word)) score += 3;
-  }
-
+export function prepareDocumentScoring(query, {
+  bridgeRoots = null, normalizedQuery = normalize(query), rootMatcher = compileNormalizedRootMatcher,
+} = {}) {
+  const words = bridgeRoots instanceof Set ? [...bridgeRoots] : queryTerms(query);
+  if (!words.length) return () => 0;
+  const matchers = [...new Set(words)].filter((word) => word.length >= 2).map(rootMatcher);
+  const phrase = normalizedQuery.length >= 5 ? normalizedQuery : "";
   const namedForestRegisterOverview = words.includes("metsaregister")
     && !words.some((word) => [
       "smi", "kataster", "kinnistu", "metsateatis", "raie", "juurdekasv", "vordlus",
       "wms", "wfs", "geojson", "ruumikiht",
     ].includes(word));
-  if (namedForestRegisterOverview) {
-    if (document.id === "metsaregister") score += 40;
-    else if (document.id === "forest-register-workflow") score += 30;
-    else if (document.id === "official-geoserver") score += 24;
-  }
 
-  return score;
+  return (document, fields = normalizedScoreFields(document)) => {
+    let score = 0;
+    if (phrase) {
+      if (fields.title.includes(phrase)) score += 18;
+      if (fields.tags.includes(phrase)) score += 12;
+      if (fields.summary.includes(phrase)) score += 6;
+      if (fields.excerpt.includes(phrase)) score += 5;
+      if (fields.content.includes(phrase)) score += 3;
+      if (fields.answer.includes(phrase)) score += 5;
+    }
+
+    for (const matches of matchers) {
+      if (matches(fields.title)) score += 7;
+      if (matches(fields.tags)) score += 5;
+      if (matches(fields.summary)) score += 2;
+      if (matches(fields.excerpt)) score += 2;
+      if (matches(fields.content)) score += 1;
+      if (matches(fields.organization)) score += 1;
+      if (matches(fields.answer)) score += 3;
+    }
+
+    if (namedForestRegisterOverview) {
+      if (document.id === "metsaregister") score += 40;
+      else if (document.id === "forest-register-workflow") score += 30;
+      else if (document.id === "official-geoserver") score += 24;
+    }
+    return score;
+  };
+}
+
+export function scoreDocument(document, query, { bridgeRoots = null } = {}) {
+  return prepareDocumentScoring(query, { bridgeRoots })(document);
 }
 
 export function documentRoots(document) {
@@ -110,7 +122,10 @@ export function passageContainsEvidenceDisclaimer(passage) {
 }
 
 export function passageDisclaimsEvidence(passage) {
-  const text = normalize(passage);
+  return normalizedPassageDisclaimsEvidence(normalize(passage));
+}
+
+export function normalizedPassageDisclaimsEvidence(text) {
   const disclaimerIndex = text.search(EVIDENCE_DISCLAIMER_PATTERN);
   if (disclaimerIndex < 0) return false;
   const affirmativePrefix = text.slice(0, disclaimerIndex);

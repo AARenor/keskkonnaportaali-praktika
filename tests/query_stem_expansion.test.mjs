@@ -47,6 +47,47 @@ test("a metsauuendus fixture is queryable from uuendati", () => {
   assert.equal(prefixQueryMatches("uuendati", "Metsatulekahju toimub."), false);
 });
 
+test("a conversational lead-in does not crowd the requested practice out of corpus discovery", () => {
+  const query = "Pärast lageraiet on lank ise võssa läinud. Kuidas aru saada, kas see loeb metsa uuenemiseks või pean istutama?";
+  const roots = corpusQueryTerms(query);
+  for (const titleWord of ["uuenemine", "istutamise"]) {
+    assert.ok(roots.some((term) => titleWord.startsWith(term)), `missing search witness for ${titleWord}`);
+  }
+  assert.ok(roots.some((term) => "lageraie".startsWith(term)), "the situation described before the question is retained");
+});
+
+test("registry and notice searches do not match arbitrary forest titles", () => {
+  for (const [query, title] of [
+    ["metsaregistrist", "Metsaregistri kasutusjuhend"],
+    ["metsateatise", "Metsateatise esitamine"],
+  ]) {
+    assert.ok(prefixQueryMatches(query, title));
+    assert.equal(prefixQueryMatches(query, "Metsanduse aastaraamat"), false);
+  }
+});
+
+test("inflected forest compounds find their own titles without matching unrelated forest pages", () => {
+  for (const [subject, title] of [
+    ["metsaseaduse", "Metsaseadus"],
+    ["metsakahjustusi", "Metsakahjustuste seire"],
+    ["metsauuenduse", "Metsauuendus"],
+    ["metsamajandust", "Metsamajanduse andmed"],
+  ]) {
+    assert.ok(prefixQueryMatches(subject, title), subject);
+    assert.equal(prefixQueryMatches(subject, "Metsateatis ja metsaregister"), false, subject);
+  }
+  assert.equal(prefixQueryMatches("metsamajandusprojekti", "Metsamajanduse andmed"), false);
+});
+
+test("a question about tree species can find the other grammatical case in a source title", () => {
+  for (const [query, title] of [
+    ["kuusk", "Kuuse kasvukohad"], ["männi", "Mänd kasvukohal"], ["kask", "Kase tunnused"],
+  ]) {
+    assert.ok(prefixQueryMatches(query, title), query);
+    assert.equal(prefixQueryMatches(query, "Metsade ülevaade"), false);
+  }
+});
+
 test("impact and management queries use only their reviewed stems", () => {
   assert.deepEqual(corpusQueryTerms("mõjutab"), ["mõju"]);
   assert.deepEqual(corpusQueryTerms("mõju"), ["mõju"]);

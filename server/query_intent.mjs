@@ -166,15 +166,23 @@ function hasQuantitativeFrame(query, words) {
     || /\b(?:palju\w*|kui\s+suur\w*)\b/u.test(query);
 }
 
-function termsFor(words) {
+function termsFor(words, ignoredWords) {
   const terms = [];
   for (const word of words) {
-    if (QUESTION_WORDS.has(word) || PERMISSION_WORDS.has(word)) continue;
+    if (QUESTION_WORDS.has(word) || PERMISSION_WORDS.has(word) || ignoredWords?.has(word)) continue;
     const term = canonicalTerm(word);
     if (!terms.includes(term)) terms.push(term);
     if (terms.length === MAX_TERMS) break;
   }
   return terms;
+}
+
+// SQL discovery can ignore conversational words before they consume a subject
+// slot. The original wording still reaches intent, privacy and answer checks.
+export function lexicalSubjectTerms(query, ignoredWords) {
+  const text = stripAnswerStyleHints(normalizeQuery(query));
+  const subject = namedDefinitionSubject(text);
+  return subject ? [subject] : termsFor(text.match(/[\p{L}\p{N}']+/gu) || [], ignoredWords);
 }
 
 function definitionClauseSubject(clause) {

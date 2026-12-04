@@ -1,9 +1,10 @@
 import { acceptedClaim } from "./delivered-outcome.mjs";
 import { evidencePackMatchesSources } from "./evidence-pack.mjs";
-import { answersAskedDuration, hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
+import { answersAskedDuration, asksForDuration, asksForPreciseQuantity, hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
 import { DOMAIN_ROOTS, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { answersAskedHectares, namesAskedAreaKind, namesDefinitionTerm, statesAskedAge, statesAskedTime } from "./answer_coverage.mjs";
 import { comparisonSubjectCoverage } from "./comparison_query.mjs";
+import { splitIndependentQuestions } from "./compound_questions.mjs";
 import {
   MAX_ANSWER_INTRO_CHARS,
   MAX_ANSWER_PART_CHARS,
@@ -32,6 +33,7 @@ import {
   rebindGroundedCitations,
   rejectionWithText,
   reviewTraceEnabled,
+  tokensShareStem,
   validCitations,
 } from "./llm_claim_grounding.mjs";
 
@@ -76,7 +78,7 @@ const QUESTION_FORM_ROOTS = new Set([
   "millal", "mitu", "kaua", "pikalt", "kiiresti", "tegema", "olema", "olla", "pean", "peab", "aja", "ajaks",
   // Words that set the scene ("leidsin oma metsast", "eelmine omanik oli juba")
   // or ask for a choice ("milliseid valida"), not the subject being asked about.
-  "eelmine", "veel", "juba", "nuud", "seal", "oma", "leidsin", "ostsin", "milliseid", "valida",
+  "eelmine", "veel", "juba", "nuud", "seal", "oma", "leidsin", "ostsin", "milliseid", "millist", "missuguseid", "missugust", "valida",
   "joua", "jouan", "jouab",
   "jatta", "jatma", "votta", "maha", "minna", "tulla", "jaab", "jaada", "kirjas", "vaatama", "korda", "enne",
   // Who is asking and how much ("mul", "minu", "paar puud"), and the asking
@@ -87,6 +89,14 @@ const QUESTION_FORM_ROOTS = new Set([
   "definitsioon", "moiste", "tahendus", "tahendab",
   "koige", "levinu", "levinum",
 ]);
+
+// In an open cause/effect question "võib" expresses possibility, not legal
+// permission. Other modal questions keep the existing permission checks.
+export function isCausalModalQuestion(query) {
+  const text = normalize(query);
+  return /^mis\s+voib\b/u.test(text)
+    && /\b(?:pohjust|mojuta|vahenda|suurenda|tekita|soodusta|ohusta)\w*/u.test(text);
+}
 
 export function joinListLead(payload) {
   const intro = String(payload?.intro || "").trim();
@@ -108,6 +118,20 @@ const SAYS_SOURCES_DO_NOT_ANSWER = /\b(?:(?:esitatud|antud|need|kaasa\s+antud)\s
 function answerHasRoot(answer, root) {
   if (textHasQueryRoot(answer, root)) return true;
   if (root === "parast" && /\b(?:jarel|jargselt)\b/u.test(answer)) return true;
+  if (/^(?:info|teav)/u.test(root) && /\bandm\w*/u.test(answer)) return true;
+  if (/^pohjust/u.test(root) && /\b(?:tingitud|tulen\w*)\b/u.test(answer)) return true;
+  // A causal effect such as drying or death describes damage without needing
+  // to repeat the verb used in the question.
+  if (/^kahjust/u.test(root)
+    && /\b(?:pohjust|tekita|kaasne)\w*/u.test(answer)
+    && /\b(?:kuiv|sure|hukku|havi|vigast|kahjust)\w*/u.test(answer)) return true;
+  // An expiry can be stated as a period of validity from a named starting
+  // event. The start and duration are both required; a start date alone is
+  // not an expiry date.
+  if (/^aeguv/u.test(root)
+    && /\b(?:kehtib|kehtivad)\b/u.test(answer)
+    && /\b(?:alates|parast)\b/u.test(answer)
+    && /\b(?:\d+|uks|uhe|kaks|kolm|neli|viis|kuus|seitse|kaheksa|uheksa|kumme)\s+(?:aasta|kuu|paev|nadal)\w*\b/u.test(answer)) return true;
   // SMI states forest age and stock per "puistu" (forest stand).
   if (root === "mets" && /\bpuistu\p{L}*/u.test(answer)) return true;
   // "pesitsusperiood", "pesitsusrahu" and "pesitsemise aeg" name the same season.
@@ -126,6 +150,17 @@ function answerHasRoot(answer, root) {
   if (root.length < 7) return false;
   const prefix = root.slice(0, Math.max(5, root.length - 3));
   return new RegExp(`\\b${prefix}\\p{L}*`, "u").test(answer);
+}
+
+function answerHasQuestionRoot(answer, root, query) {
+  if (root !== "mets" || textHasQueryRoot(query, root)) return answerHasRoot(answer, root);
+  // Retrieval adds the broad forest root for species and stand words. It is
+  // context, not a word the answer must literally contain. Keep the actual
+  // word that produced it, so a generic forest fact cannot answer a species
+  // question.
+  return normalize(query).split(/\s+/u)
+    .filter((word) => word.length >= 3 && queryTerms(word).includes(root))
+    .some((word) => answerHasRoot(answer, word));
 }
 
 function askedEstonianPlace(query) {
@@ -180,13 +215,31 @@ export function assertAnswerAddressesQuery(text, query, label, options) {
 }
 
 const COMPARISON_CONCLUSION = /\b(?:vahe|peamine\s+erinevus|erinev\w*|erinevalt|erineb|erinevad|vorreldes|rohkem|vahem|tugevam\w*|suurem\w*|vaiksem\w*|parem\w*|halvem\w*)\b/u;
+// A definition of a data collection is not an answer to a request for the
+// kinds of information it contains. The detail must come from the grounded
+// answer, not the question or an ordinary label for a collection.
+const INFORMATION_KIND_QUESTION = /\b(?:milliseid|millist|mis|missuguseid|missugust)\s+(?:andm\w*|teav\w*|info\w*)\b/u;
+const GENERIC_INFORMATION_TOKEN = /^(?:andm|teav|info|registr|andmebaas|andmekogu|sisald|kogut|kogub|sailit|salvest|koond|avalik|ametlik|riiklik|riigi|eesti|asuv|kohta)/u;
+function answersInformationKind(text, query) {
+  if (!INFORMATION_KIND_QUESTION.test(normalize(query))) return true;
+  const requested = claimTokens(normalize(query));
+  return claimTokens(normalize(text)).some((token) => !GENERIC_INFORMATION_TOKEN.test(token)
+    && !requested.some((word) => tokensShareStem(token, word)));
+}
+
 
 function answerCoverageResult(text, query, label = "answer", { synthesis = false, allowPartialComparison = false } = {}) {
   const answerIntent = forestEvidenceIntent(query);
-  const roots = queryTerms(query).filter((root) => !QUESTION_FORM_ROOTS.has(root)).slice(0, 6);
+  const causalModal = isCausalModalQuestion(query);
+  const roots = queryTerms(query)
+    .filter((root) => !QUESTION_FORM_ROOTS.has(root) && !(causalModal && root === "lubatavus"))
+    .slice(0, 6);
   if (!roots.length) return true;
   const answer = normalize(text);
   const asked = normalize(query);
+  if (!answersInformationKind(text, query)) {
+    throw new Error(`LLM ${label} does not name the requested information`);
+  }
   // "Tõend ei ütle …", "evidence ei käsitle …": the model reports that its
   // sources do not answer. That is a no-answer, not an answer, even when the
   // rest of the text is grounded, so it never reaches the reader.
@@ -336,14 +389,14 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
       return impact.missing;
     }
   }
-  const matched = roots.filter((root) => answerHasRoot(answer, root));
+  const matched = roots.filter((root) => answerHasQuestionRoot(answer, root, query));
   // A synthesis explains the asked aspect instead of repeating its wording:
   // "metsaraie mõju loodusele" may answer with raie, metsade seisund and
   // elupaigad. The primary subject must still be named, and at least half of
   // the remaining roots must appear, so an answer about another topic fails.
   if (synthesis) {
     const primary = [...roots].sort((left, right) => right.length - left.length)[0];
-    if (primary && !answerHasRoot(answer, primary)) {
+    if (primary && !answerHasQuestionRoot(answer, primary, query)) {
       failCheck(rejectionWithText(
         `LLM ${label} does not name the question's subject (${primary})`,
         `missing subject root: ${primary}`,
@@ -361,6 +414,30 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
   }
   return true;
 }
+function independentQuestionCoverage(text, query) {
+  const questions = splitIndependentQuestions(query);
+  if (!questions) return null;
+  const missing = questions.flatMap((question, index) => {
+    try {
+      answerCoverageResult(text, question);
+      return [];
+    } catch {
+      return [`nr ${index + 1}`];
+    }
+  });
+  if (!missing.length) return true;
+  // Never use a partial response to sidestep a missing amount, date, duration
+  // or legal permission. Each independent clause still crosses the full check.
+  if (missing.length === questions.length || asksForPreciseQuantity(query)
+    || asksForDuration(query) || /\b(?:19|20)\d{2}\b/u.test(normalize(query))
+    || /\b(?:tohib|tohi|voib|voivad|lubat\w*|keelat\w*)\b/u.test(normalize(query))) {
+    throw new Error("LLM answer does not answer the requested intent");
+  }
+  return missing.length === 1
+    ? `Selles vastuses jäi lahtiseks küsimuse osa ${missing[0]}.`
+    : `Selles vastuses jäid lahtiseks küsimuse osad ${missing.join(", ")}.`;
+}
+
 
 function answerPartAddressesQuery(part, query) {
   const roots = queryTerms(query).slice(0, 6);
@@ -508,6 +585,7 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   const payload = isProcedure ? rawPayload : joinListLead(rawPayload);
   const validationContext = groundingValidationContext(evidencePack);
   const suppliedParts = Array.isArray(payload?.parts) ? payload.parts : [];
+  const joinedFirstPart = payload !== rawPayload && Array.isArray(rawPayload?.parts) ? rawPayload.parts[0] : null;
   const suppliedIntro = String(payload?.intro || draft.answer.intro || "");
   const suppliedAnswerLength = [suppliedIntro, ...suppliedParts.map((part) => String(part?.text || ""))]
     .filter(Boolean)
@@ -529,10 +607,9 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     cleanGeneratedText(payload?.intro || draft.answer.intro || "", MAX_ANSWER_INTRO_CHARS),
     evidencePack,
   );
-  const proposedText = [proposedIntro, ...(Array.isArray(payload?.parts) ? payload.parts : []).map((part) => String(part?.text || ""))].join("\n");
-  if (glossaryAvoidHits(proposedText, evidencePack?.entries).length) {
-    throw new Error("LLM used a forestry term the glossary marks as a mistranslation");
-  }
+  let introPreflightError = glossaryAvoidHits(proposedIntro, evidencePack?.entries).length
+    ? new Error("LLM used a forestry term the glossary marks as a mistranslation")
+    : null;
   const protectedIntro = protectedDirectIntro(draft, query, sourceCount);
   // A directly extracted, year-specific measurement is the shortest answer to
   // the user's question. Keep it as the lead even when the model prefers a
@@ -541,7 +618,7 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   const effectiveIntroCitations = protectedIntro?.citations
     || (introCitations.length ? introCitations : draft.answer.introCitations || []);
   if (proposedIntro !== String(draft.answer.intro || "").trim() && !introCitations.length) {
-    throw new Error("LLM changed the introduction without citations");
+    introPreflightError ||= new Error("LLM changed the introduction without citations");
   }
   // The law in force is the rule itself, so a lead taken from a current law
   // section may replace another matched page; its wording is still checked
@@ -556,23 +633,26 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     introCitations,
     citesLawSection,
   })) {
-    throw rejectionWithText("LLM introduction bypasses the directly matched current source", proposedIntro);
+    introPreflightError ||= rejectionWithText("LLM introduction bypasses the directly matched current source", proposedIntro);
   }
   if (protectedIntro && proposedIntro !== String(draft.answer.intro || "").trim()) {
-    // The final answer keeps the deterministic current measurement verbatim,
-    // but the model's proposed lead must still be safe before any of its
-    // additional parts are accepted. Equivalent reordering of the same
-    // entity/year/value/unit tuples is allowed; a new or swapped number is not.
-    assertClaimGrounding(
-      proposedIntro,
-      introCitations,
-      draft,
-      "proposed introduction",
-      query,
-      validationContext,
-    );
+    // Keep the trusted measurement as the lead. An unsupported model lead is
+    // discarded; independently grounded model parts may still contribute.
+    try {
+      assertClaimGrounding(
+        proposedIntro,
+        introCitations,
+        draft,
+        "proposed introduction",
+        query,
+        validationContext,
+      );
+    } catch (error) {
+      if (error?.code === "LLM_GROUNDING_WORK_LIMIT") throw error;
+      introPreflightError ||= error;
+    }
   }
-  const parts = suppliedParts
+  const parts = [...(joinedFirstPart ? [joinedFirstPart] : []), ...suppliedParts]
     .slice(0, 5)
     .map((part, index) => {
       const suppliedCitations = validCitations(part?.citations, sourceCount);
@@ -587,15 +667,17 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
         title: cleanGeneratedText(reviewedTitle || (index === 0 ? "Põhivastus" : "Oluline täpsustus"), 120),
         text: closedEvidenceLine(cleanGeneratedText(part?.text || "", MAX_ANSWER_PART_CHARS), evidencePack),
         citations,
+        joinedFallback: Boolean(joinedFirstPart) && index === 0,
       };
     })
-    .filter((part) => part.text && part.citations.length);
+    .filter((part) => part.text && part.citations.length && !glossaryAvoidHits(part.text, evidencePack?.entries).length);
   if (!parts.length && !introCitations.length) throw new Error("LLM answer has no grounded claims");
 
   let groundedIntro = false;
   let groundedIntroCitations = [];
   let introError;
   try {
+    if (introPreflightError && !protectedIntro) throw introPreflightError;
     groundedIntroCitations = rebindGroundedCitations(
       evaluatedIntro,
       effectiveIntroCitations,
@@ -637,7 +719,22 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
     }
     return null;
   };
-  const groundedParts = parts.flatMap((part) => {
+  // A bad lead does not invalidate another complete, independently supported
+  // sentence. Do not recover fragments cut at a semicolon, or infer missing
+  // citations from another field. The normal grounding and relevance checks
+  // still run on each recovered sentence.
+  const recoveredIntro = (!groundedIntro || introPreflightError) && introCitations.length
+    ? splitTextPassages(proposedIntro)
+      .filter((text) => text !== proposedIntro && hasCompleteSentenceEnding(text)
+        && !glossaryAvoidHits(text, evidencePack?.entries).length)
+      .map((text) => ({ title: "Põhivastus", text, citations: introCitations }))
+    : [];
+  const candidates = [
+    ...recoveredIntro,
+    ...parts.filter((part) => !part.joinedFallback || !groundedIntro)
+      .map(({ joinedFallback: _joinedFallback, ...part }) => part),
+  ].slice(0, 5);
+  const groundedParts = candidates.flatMap((part) => {
     try {
       const citations = rebindGroundedCitations(part.text, part.citations, draft, "part", query, evidencePack, validationContext);
       if (citations.length) return [{ ...part, citations }];
@@ -705,10 +802,12 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   // A measured lead need not repeat a method that its retained part explains;
   // rejected fields, headings and notes cannot supply the missing facet.
   const synthesis = draft?.evidence?.answerIntent === "multi-source-synthesis";
-  const coverage = answerCoverageResult([finalIntro, ...finalParts.map((part) => part.text)].join(" "), query, "answer", {
-    synthesis,
-    allowPartialComparison: synthesis,
-  });
+  const answerText = [finalIntro, ...finalParts.map((part) => part.text)].join(" ");
+  const coverage = independentQuestionCoverage(answerText, query)
+    ?? answerCoverageResult(answerText, query, "answer", {
+      synthesis,
+      allowPartialComparison: synthesis,
+    });
   if ([finalIntro, ...finalParts.map((part) => part.text)].filter(Boolean).join("\n").length > MAX_ANSWER_TOTAL_CHARS) {
     throw new Error("LLM final answer exceeds the configured character limit");
   }

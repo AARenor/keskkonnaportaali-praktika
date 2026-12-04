@@ -241,7 +241,7 @@ function attachPublicationCopyExpiry(value, sources = [], cited = new Set()) {
 // digest, a metadata bag or an internal pack.
 const PUBLIC_LINK_FIELDS = Object.freeze([
   "id", "citation", "title", "organization", "type", "published", "updated",
-  "dataYear", "dataAsOf", "url", "locator", "actionUrl", "actionLabel", "tags", "sourceTier",
+  "dataYear", "dataAsOf", "url", "locator", "actionUrl", "actionLabel", "tags", "sourceTier", "publicationYear",
 ]);
 
 function publicLinkOnly(value) {
@@ -251,6 +251,10 @@ function publicLinkOnly(value) {
     const field = value[key];
     if (key === "citation") {
       if (Number.isInteger(field) && field > 0) link.citation = field;
+      continue;
+    }
+    if (key === "publicationYear") {
+      if (Number.isInteger(field) && field >= 1 && field <= 9999) link.publicationYear = field;
       continue;
     }
     if (key === "tags") {

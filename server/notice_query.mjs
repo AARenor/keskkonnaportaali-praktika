@@ -97,6 +97,26 @@ const REPORT_QUESTION_WORDS = new Set([
   "teada", "anda", "andma", "annan", "esitan", "esitame", "esitada", "esitama", "esitatakse",
   "teha", "palun",
 ]);
+// A complete owner statement and a fully consumed filing question can be
+// projected without carrying the speaker's identity into public searches.
+export function ownerNoticeQuestionCandidate(query) {
+  if (typeof query !== "string" || query.length > 180) return null;
+  const text = query.toLocaleLowerCase("et").normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  const parts = text.trim().split(/\.\s*/u);
+  if (parts.length !== 2) return null;
+  const owner = /^(?:(?:ma|mina)\s+)?olen\s+(?:metsaomanik|omanik)$/u;
+  const filingStatement = /^(?:(?:ma|mina)\s+)?olen\s+(?:metsaomanik|omanik)\s+(?:ja|ning)\s+(?:soovin|tahan)\s+(?:esitada|esitama)\s+metsateatis(?:e|t)$/u;
+  if (filingStatement.test(parts[0])
+    && /^kuidas\s+(?:(?:ma|mina)\s+)?(?:seda|selle)\s+(?:teen|teha|esitan|esitada)\?$/u.test(parts[1])) {
+    return "Kuidas esitada metsateatist?";
+  }
+  if (owner.test(parts[0])
+    && /^kuidas\s+(?:(?:ma|mina)\s+)?(?:esitan|esitada|esitame)\s+metsateatis(?:e|t)\s+(?:ja|ning)\s+kui\s+kaua\s+(?:seda|selle)\s+(?:menetletakse|menetlemine\s+kestab)\?$/u.test(parts[1])) {
+    return "Kuidas esitada metsateatist ja kui kaua selle menetlemine kestab?";
+  }
+  return null;
+}
+
 
 export function volunteeredNoticeFilingCandidate(query) {
   if (typeof query !== "string" || query.length > 180) return null;

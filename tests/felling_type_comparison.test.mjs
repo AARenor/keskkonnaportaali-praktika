@@ -131,6 +131,27 @@ test("natural three way felling comparisons promote the current statute and expl
   }
 });
 
+test("a stand-care comparison in an ordinary scenario uses the current visible law", async () => {
+  const query = "Noores puistus kuused ja kased kasvavad lähestikku. Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib noore metsa hooldamiseks?";
+  const response = await search(query, [raied]);
+  const text = claims(response).map((claim) => claim.text).join(" ");
+  assert.match(text, /valgustusraie/iu);
+  assert.match(text, /harvendusraie/iu);
+  assert.match(text, /valgus/iu);
+  assert.match(text, /tiheduse ja koosseisu/iu);
+  assert.match(text, /8.sentimeetrilise/iu);
+  assert.match(response.clarification, /puistu.*rinnasdiameet/iu);
+  assert.doesNotMatch(text, /sinu metsas.*(?:tohib|lubatud)/iu);
+  citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+});
+
+test("a stand-care comparison cannot use a law whose source withholds its text", async () => {
+  const query = "Noores puistus kuused ja kased kasvavad lähestikku. Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib noore metsa hooldamiseks?";
+  const response = await search(query, [withCopyDirective(raied, "nosnippet")]);
+  assert.deepEqual(response.answer.introCitations || [], []);
+  assert.deepEqual(response.answer.parts || [], []);
+});
+
 test("felling comparisons with restrictions or recommendations do not use the plain taxonomy answer", () => {
   for (const query of [
     "Kas lageraie läheb uuendusraie alla ja millised piirangud kehtivad harvendusraiele?",

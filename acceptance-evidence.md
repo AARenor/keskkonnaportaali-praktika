@@ -1,6 +1,14 @@
 # Vastuvõtutõendite register
 
-See fail seob projekti tootmisvalmiduse väited korduvkäivitatavate testide, runtime'i konfiguratsiooni ja koodiga. Avalikud testpäringud on fikseeritud näited ega sisalda kasutajaandmeid. Iga ajalooline jaotis nimetab mõõdetud commit'i; uuemad juurutatud parandused on kirjas 14.09.2026 jaotises faili lõpus. Masinloetavad toorlogid (`output/goal-mu0vgmly/`, gitignore'itud, reprodutseeritavad samade käskudega) täiendavad siinseid tabeleid, mitte ei asenda neid.
+See register seob mõõtmise kindla koodiversiooni ja kontrolliga. Avalikud testpäringud on sünteetilised ega sisalda kasutajaandmeid. Vaata kõigepealt kuupäeva ja versiooni: kohalik test, ajalooline tulemus ja praegu avalikus veebis töötav versioon ei ole sama tõend.
+
+## Metsanduse otsingu üleandmiskontroll, 04.12.2026
+
+Lähteversioon oli `09be9a8c5ecdf51ae59972734d442de70e9554a7`. [Juurutuse kinnitus](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47420044912) ja avalik `/api/health/container-readiness` näitasid sama versiooni.
+
+Arenduseks eraldatud kuuest tavalisest metsaküsimusest ei saanud ükski täielikku vastust. Ühe anonüümse metsaomaniku üldine küsimus peatati ekslikult enne otsingut. Mõnel teisel juhul oli kasulik ametlik allikas juba loendis, kuid vastuses selle sisu ei kasutatud. Seitsmes, tõendita kontrollküsimus jäi õigesti vastuseta. Need seitse katset ei mõõda kõigi kasutajate vastuste osakaalu.
+
+Eraldi brauserikatses tagastas poolelioleva töö oleku päring HTTP 502. Sama töö eelmine ja järgmine olekupäring said HTTP 200 ning töö lõpetas. Seega ei näita lõpliku vastuse ilmumine, et võrgutõrget polnud. Vastuvõtul loetakse HTTP vead, valmis vastused ja rakenduse enda ajalõpud eraldi.
 
 ## Allikakeskne vastuse kvaliteet ja cache-prefiks 22.10.2026
 

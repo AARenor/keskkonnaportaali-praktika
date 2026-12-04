@@ -2126,6 +2126,7 @@ h3 {
 
 .source-legend li {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
   max-width: 100%;
@@ -2170,6 +2171,28 @@ h3 {
 }
 
 .source-legend__date { font-weight: 400; }
+
+.source-legend__page {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #315f73;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.source-legend__page:focus-visible {
+  outline: 2px solid #315f73;
+  outline-offset: 2px;
+}
+
+.source-legend__page:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 
 .answer-note {
   max-width: 780px;

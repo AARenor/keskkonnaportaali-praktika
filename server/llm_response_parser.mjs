@@ -9,6 +9,12 @@ export function parseLlmJson(content) {
   try {
     return JSON.parse(candidate);
   } catch {
-    return JSON.parse(jsonrepair(candidate));
+    try {
+      return JSON.parse(jsonrepair(candidate));
+    } catch {
+      // The parser's own error may quote provider text and does not have the
+      // stable classification used by the bounded model fallback chain.
+      throw new Error("LLM response returned invalid JSON");
+    }
   }
 }

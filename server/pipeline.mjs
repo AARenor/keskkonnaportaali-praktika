@@ -1,8 +1,11 @@
 import { currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, currentLawRegenerationClaims, forestLawVersionStamp } from "./law-texts.mjs";
 import { asksOnlyForestAmount, withForestContextChart } from "./forest-series.mjs";
 import { composeHarvestShareResponse } from "./harvest-share.mjs";
-import { composeProtectedNoticeFollowUp } from "./protected_notice_followup.mjs";
-import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
+import { composeProtectedNoticeFollowUp, protectedLandGuidance } from "./protected_notice_followup.mjs";
+import { composeForestMapFollowUp } from "./forest_map_followup.mjs";
+import { naturalRegenerationGuidance, shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
+import { exactSourceDurationFallback } from "./exact_source_duration_fallback.mjs";
+import { practicalForestryGuidance } from "./practical_forestry_guidance.mjs";
 import { withLandUseShareChart } from "./land-use-share.mjs";
 import { readSearchCache, recordSearch } from "./database.mjs";
 import { answerCadastreQuestion } from "./cadastre.mjs";
@@ -11,7 +14,7 @@ import {
   hydrateOfficialDocuments,
 } from "./integrations.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
-import { assertAnswerAddressesQuery } from "./llm_answer_validation.mjs";
+import { assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources } from "./evidence-pack.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -54,9 +57,10 @@ import {
 } from "./retrieval_ranking.mjs";
 import { resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { prepareRankedSearchResults } from "./retrieval.mjs";
-import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isForestNoticeFilingPassage, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
+import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { noticeFilingCandidate, volunteeredNoticePersonalPreamble } from "./notice_query.mjs";
+import { hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import {
   assessSearchQuery,
   isForestRelatedQuery,
@@ -84,14 +88,14 @@ import {
   queryTerms,
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
-import { answersAskedDuration, asksForDuration, asksForImpact, assessEvidence, multiSourceSynthesisDocuments, plainPurposeComparisonSubjects, rankedSetCoversSubject, splitTextPassages } from "./search_evidence.mjs";
+import { answersAskedDuration, asksForDuration, asksForImpact, asksForPreciseQuantity, assessEvidence, multiSourceSynthesisDocuments, passageDisclaimsEvidence, plainPurposeComparisonSubjects, rankedSetCoversSubject, splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { queryNeedsFreshness } from "./corpus_query.mjs";
 import { configuredAnswerBudgetMs } from "./request-budget.mjs";
 import { analyzeQueryIntent, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { buildIntentAnswer } from "./answer_templates.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
-import { asksForFellingComparisonPurpose, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
+import { asksForFellingComparisonPurpose, comparisonSubjectCoverage, comparisonSubjects, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { readSearchAnswerCache, createSearchAnswerCacheRevision, prepareSearchAnswerCacheResponse, writeSearchAnswerCache } from "./search_cache_stage.mjs";
 import { searchUsageTelemetry } from "./search_usage_projection.mjs";
@@ -171,7 +175,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v119-grounded-forestry-replay";
+export const SEARCH_RESPONSE_REVISION = "answer-v120-forestry-grounding-three-pages";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -179,7 +183,6 @@ const SOURCE_EXTRACT_EYEBROWS = new Set(["Allikapõhine kokkuvõte", "Allikapõh
 // Check codes that say the answer did not answer what was asked, as opposed to
 // citation, wording or grounding failures.
 const INTENT_REJECTION = /does-not-(?:answer-the-requested-intent|give-the-amount|give-the-hectares|speak-about-the-place)|says-its-sources-do-not-answer|^asked-concept-missing$|^definition-lead-missing$/u;
-const REVIEWED_RETRIEVAL_PATTERN = /^(?:official-service-directory|reviewed-)/u;
 const QUERY_BOUND_ADAPTER_RETRIEVALS = new Set([
   "official-structured-climate-daily",
   "official-structured-eelis-natura",
@@ -191,7 +194,7 @@ const QUERY_BOUND_ADAPTER_RETRIEVALS = new Set([
   "official-tableau-csv",
 ]);
 
-function conventionalEvidenceDocumentsFromListing(listing) {
+function conventionalEvidenceDocumentsFromListing(listing, query = "") {
   // Typed adapter rows are valid only for the exact query that their composer
   // revalidates. If that composer declines the row, do not recycle it as
   // ordinary lexical evidence for a neighboring legal, temporal or geographic
@@ -202,7 +205,7 @@ function conventionalEvidenceDocumentsFromListing(listing) {
     items: (listing?.evidenceCandidates || listing?.items || [])
       .filter((document) => !QUERY_BOUND_ADAPTER_RETRIEVALS.has(document.retrieval)),
   };
-  return evidenceDocumentsFromListing(conventionalListing);
+  return evidenceDocumentsFromListing(conventionalListing, { query });
 }
 
 function rankPortalDocuments(query, documents, options = {}) {
@@ -349,6 +352,8 @@ function compoundTemplatePlan(query) {
 
 function readablePurpose(description) {
   const [opening, item] = description.witnessSpans || [];
+  const lighting = String(item || "").match(/^(.*?)\s+\(valgustusraie\)$/iu);
+  if (opening === "Hooldusraiet tehakse" && lighting) return `Valgustusraiet tehakse ${lighting[1]}.`;
   const thinning = String(item || "").match(/^(.*?)\s+ning\s+lähitulevikus väljalangevate puude puidu kasutamise võimaldamiseks\s+\((harvendusraie)\)$/iu);
   if (opening !== "Hooldusraiet tehakse" || !thinning) return description.text;
   const subject = thinning[2].charAt(0).toLocaleUpperCase("et") + thinning[2].slice(1);
@@ -541,6 +546,95 @@ function rememberValidatedCompoundAnswer(result, query) {
   return result;
 }
 
+// Practical guidance consists only of independently admitted, current source
+// spans. Each claim retains its own role witness; a missing or clipped witness
+// leaves that part unanswered rather than borrowing another source's text.
+function composePracticalGuidance(query, retrievalQuery, documents, guidance, total) {
+  if (!guidance?.claims?.length) return null;
+  const sourceFor = (claim) => documents.find((source) => source.id === claim.sourceId && source.url === claim.sourceUrl);
+  const sources = [...new Set(guidance.claims.map(sourceFor).filter(Boolean))];
+  if (!sources.length) return null;
+  const draft = composeSearchResponse(query, sources, {
+    answerable: false,
+    evidenceKind: "reviewed-practical-guidance",
+    total,
+  });
+  const draftSource = (claim) => draft.sources.find((source) => source.id === claim.sourceId && source.url === claim.sourceUrl);
+  const witnesses = Object.fromEntries(guidance.claims.flatMap((claim) => {
+    const witness = lawDescriptionWitness(claim, draftSource(claim));
+    return witness ? [[claim.kind, witness]] : [];
+  }));
+  let pack = buildEvidencePack({
+    sources: draft.sources,
+    query: retrievalQuery,
+    plan: { requiredRoles: Object.keys(witnesses), roleWitnesses: witnesses, requiredOnly: true },
+  });
+  if (!pack.complete && Object.keys(pack.roleWitnesses).length) {
+    pack = buildEvidencePack({
+      sources: draft.sources,
+      query: retrievalQuery,
+      plan: { requiredRoles: Object.keys(pack.roleWitnesses), roleWitnesses: pack.roleWitnesses, requiredOnly: true },
+    });
+  }
+  if (!evidencePackMatchesSources(pack, draft.sources)) return null;
+  const claims = guidance.claims.flatMap((claim) => {
+    const source = draftSource(claim);
+    const witness = pack.roleWitnesses[claim.kind];
+    return source && witness && claimHasVisibleWitness(claim.text, witness.passages, claim.text, retrievalQuery)
+      ? [{ ...claim, citations: [source.citation] }] : [];
+  });
+  if (!claims.length) return null;
+  const missing = [...new Set([
+    ...(guidance.missing || []),
+    ...(claims.length < guidance.claims.length ? ["osa allika teabest ei ole kontrollitava väljavõttega kaetud"] : []),
+  ])];
+  // Advice is not a source quotation. Keep it separate from factual claims and
+  // only show it while its own independently witnessed fact remains present.
+  const suggestions = (Array.isArray(guidance.suggestions) ? guidance.suggestions : [])
+    .flatMap((suggestion) => {
+      const claim = claims.find((item) => item.kind === suggestion?.claimKind);
+      const text = String(suggestion?.text || "").trim();
+      return claim && text ? [{ text, claimText: claim.text, citation: claim.citations[0] }] : [];
+    })
+    .slice(0, 3);
+  const note = suggestions.map((suggestion) => suggestion.text).join(" ");
+  const [intro, ...parts] = claims;
+  const result = attachEvidenceExcerpts({
+    ...draft,
+    answer: {
+      eyebrow: missing.length ? "Osaline vastus" : "Allikapõhine vastus",
+      title: draft.answer.title,
+      intro: intro.text,
+      introCitations: intro.citations,
+      parts: parts.map(({ text, citations }) => ({ title: "", text, citations })),
+      note,
+      format: "compound",
+    },
+    clarification: missing.length ? `Leitud allikad ei kata: ${missing.join(", ")}.` : null,
+    evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true, sourceEvidencePack: pack, practicalSuggestions: suggestions },
+  }, retrievalQuery, pack);
+  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : null;
+}
+
+export function retainWitnessedSuggestions(draft, query) {
+  const suggestions = draft?.evidence?.practicalSuggestions;
+  if (!Array.isArray(suggestions) || !suggestions.length) return draft;
+  const original = suggestions.map((suggestion) => suggestion.text).join(" ");
+  const answer = draft.answer || {};
+  const fields = [
+    { text: answer.intro, citations: answer.introCitations || [] },
+    ...(answer.parts || []),
+  ];
+  const kept = suggestions.filter((suggestion) => {
+    const source = (draft.sources || []).find((item) => item.citation === suggestion.citation);
+    return fields.some((field) => field.text === suggestion.claimText && field.citations?.includes(suggestion.citation))
+      && source && sourceCanSupportPublicCitation(source, { now: Date.now() }).eligible
+      && claimHasVisibleWitness(suggestion.claimText, [source.evidenceExcerpt || ""], suggestion.claimText, query);
+  }).map((suggestion) => suggestion.text).join(" ");
+  if (kept === original) return draft;
+  return { ...draft, answer: { ...answer, note: String(answer.note || "").replace(original, kept).trim() } };
+}
+
 function fellingComparisonGap(subjects, supportedKinds, asksPurpose) {
   const missing = [];
   const includes = (type) => subjects.includes(type);
@@ -552,6 +646,13 @@ function fellingComparisonGap(subjects, supportedKinds, asksPurpose) {
   if ((asksPurpose || (includes("uuendusraie") && includes("harvendusraie"))) && !shown("renewal-purpose")) {
     missing.push(includes("uuendusraie") || shown("renewal-family") ? "uuendusraie eesmärki" : "lageraie eesmärki");
   }
+  if (includes("valgustusraie") && (!shown("lighting-family") || !shown("lighting-purpose"))) {
+    missing.push(shown("lighting-family") ? "valgustusraie eesmärki"
+      : shown("lighting-purpose") ? "valgustusraie liigitust" : "valgustusraiet");
+  }
+  if (includes("valgustusraie") && includes("harvendusraie") && !shown("maintenance-boundary")) {
+    missing.push("puistu keskmise rinnasdiameetri piire");
+  }
   if (includes("harvendusraie") && (!shown("thinning-family") || !shown("thinning-purpose"))) {
     missing.push(shown("thinning-family") ? "harvendusraie eesmärki"
       : shown("thinning-purpose") ? "harvendusraie liigitust" : "harvendusraiet");
@@ -561,7 +662,21 @@ function fellingComparisonGap(subjects, supportedKinds, asksPurpose) {
   return `Leitud allikad ei selgita ${detail}.`;
 }
 
-function composeFellingTypeComparison(query, retrievalQuery, subjects, listing) {
+// A narrative may precede an explicit comparison. Only the comparison clause
+// is routed to the reviewed taxonomy; a later independent question remains a
+// visible limitation rather than being answered by the taxonomy alone.
+function contextualFellingComparison(query) {
+  const sentences = String(query || "").trim().split(/(?<=[.!?])\s+/u).filter(Boolean);
+  if (sentences.length > 3 || sentences.slice(0, -1).some((sentence) => sentence.includes("?"))) return null;
+  const final = sentences.at(-1) || "";
+  const boundary = /\s+(?:ja|ning)\s+(?=kumb\b)/iu.exec(final);
+  const comparison = boundary ? final.slice(0, boundary.index) : final;
+  const subjects = plainFellingTypeComparisonSubjects(comparison);
+  return subjects.length >= 2 && (sentences.length > 1 || boundary)
+    ? { subjects, contextual: true } : null;
+}
+
+function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, { contextual = false } = {}) {
   const asksPurpose = asksForFellingComparisonPurpose(query);
   // The classification and each purpose must come from the same sources
   // that the listing handed to the reader, not the hidden candidate pool.
@@ -604,7 +719,16 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing) 
       : [];
   });
   if (!claims.length) return draft;
-  const [intro, ...parts] = claims;
+  const supportedKinds = new Set(claims.map(({ kind }) => kind));
+  const contextGap = contextual
+    ? supportedKinds.has("maintenance-boundary")
+      ? "Konkreetse puistu sobivuse hindamiseks on vaja selle keskmist rinnasdiameetrit; kirjeldus üksi ei määra raieliiki."
+      : "Konkreetse puistu sobivust ei saa ainult nende mõistete võrdluse põhjal otsustada."
+    : "";
+  const displayedClaims = supportedKinds.has("maintenance-boundary")
+    ? claims.filter(({ kind }) => kind !== "lighting-family" && kind !== "thinning-family")
+    : claims;
+  const [intro, ...parts] = displayedClaims;
   const result = attachEvidenceExcerpts({
     ...draft,
     answer: {
@@ -616,7 +740,7 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing) 
       note: "",
       format: "compound",
     },
-    clarification: fellingComparisonGap(subjects, new Set(claims.map(({ kind }) => kind)), asksPurpose),
+    clarification: [fellingComparisonGap(subjects, supportedKinds, asksPurpose), contextGap].filter(Boolean).join(" ") || null,
     evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true },
   }, retrievalQuery, pack);
   return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : draft;
@@ -676,6 +800,30 @@ function composeRegenerationLawFallback(query, retrievalQuery, listing, { now = 
 }
 
 
+// A model may use a current visible passage that independently passes the
+// question coverage checks, even when the stricter extract selector misses it.
+// Admission never publishes the passage or skips model claim validation.
+function descriptiveModelCandidate(query, documents) {
+  const terms = queryTerms(query);
+  if (asksForPreciseQuantity(query) || asksForDuration(query)
+    || splitIndependentQuestions(query) || comparisonSubjects(query).length
+    || queryNeedsFreshness(query) || /\b(?:19|20)\d{2}\b/u.test(normalize(query))
+    || (!isCausalModalQuestion(query) && /\b(?:tohib|tohi|voib|voivad|lubat\w*|keelat\w*)\b/u.test(normalize(query)))) return null;
+  if (!terms.some((term) => term.length >= 5 && !["andmed", "keskkond", "seire", "mets"].includes(term))) return null;
+  return documents.find((document) => document?.sourceTier === "official"
+    && document.evidencePolicy !== "route-only" && document._answerEvidenceEligible !== false
+    && !document._lawSection && !document._focusedLawTerm && !document._focusedLawTopic
+    && !/riigiteataja\.ee/iu.test(String(document.url || ""))
+    && [document.summary, document.content].filter(Boolean).flatMap(splitTextPassages).some((passage) => {
+      if (passage.length < 35 || passageDisclaimsEvidence(passage)) return false;
+      try {
+        return assertAnswerAddressesQuery(passage, query);
+      } catch {
+        return false;
+      }
+    })) || null;
+}
+
 /** Internal draft builder. Its source admission metadata remains private. */
 export async function createPortalDraft(query, {
   deadlineAt,
@@ -698,13 +846,24 @@ export async function createPortalDraft(query, {
   });
   const templateQuery = noticeFilingCandidate(query) || query;
   const fellingTypes = plainFellingTypeComparisonSubjects(templateQuery);
-  if (fellingTypes.length && assessSearchQuery(templateQuery).kind === "answerable") {
-    return composeFellingTypeComparison(query, retrievalQuery, fellingTypes, listing);
+  const contextualComparison = fellingTypes.length ? null : contextualFellingComparison(templateQuery);
+  const comparedFellingTypes = fellingTypes.length ? fellingTypes : contextualComparison?.subjects || [];
+  if (comparedFellingTypes.length && assessSearchQuery(templateQuery).kind === "answerable") {
+    return composeFellingTypeComparison(query, retrievalQuery, comparedFellingTypes, listing, {
+      contextual: Boolean(contextualComparison),
+    });
   }
   const intentClassification = analyzeQueryIntent(templateQuery);
   const compoundPlan = compoundTemplatePlan(templateQuery);
-  const candidates = conventionalEvidenceDocumentsFromListing(listing)
+  const candidates = conventionalEvidenceDocumentsFromListing(listing, retrievalQuery)
     .filter((document) => !isPermissionFocusedLawCandidate(document, intentClassification.intent));
+  const practicalGuidance = naturalRegenerationGuidance(retrievalQuery, candidates)
+    || protectedLandGuidance(retrievalQuery, candidates)
+    || practicalForestryGuidance(retrievalQuery, candidates);
+  const practicalAnswer = composePracticalGuidance(
+    query, retrievalQuery, candidates, practicalGuidance, Number(listing.total || candidates.length),
+  );
+  if (practicalAnswer) return practicalAnswer;
   // Route-only federated cards stay visible as discovery results but cannot
   // become answer evidence. Hydrate only independently eligible sources so a
   // search never spends six page requests on cards discarded immediately.
@@ -750,7 +909,7 @@ export async function createPortalDraft(query, {
   // a future malformed duplicate must never replace evidence from another URL.
   // Re-associate hydration only with the same canonical HTTPS resource.
   const hydrated = reassociateHydratedDocuments(answerCandidates, hydratedTop);
-  const eligibleHydrated = evidenceDocumentsFromListing({ items: hydrated });
+  const eligibleHydrated = evidenceDocumentsFromListing({ items: hydrated }, { query: retrievalQuery });
   const currentPlan = retainedPlan && currentListingEvidencePlan(listing, retrievalQuery, eligibleHydrated, sort);
   const reranked = currentPlan ? eligibleHydrated : rankPortalDocuments(retrievalQuery, eligibleHydrated, rankingOptions);
   const forestBalance = composeForestHarvestBalanceAnswer(retrievalQuery, reranked, query);
@@ -848,6 +1007,22 @@ export async function createPortalDraft(query, {
     quality.supportingDocumentIds = synthesisDocuments.map((document) => document.id);
     quality.answerIntent = "multi-source-synthesis";
   }
+  // Keep the existing strict plans authoritative. A general descriptive
+  // candidate only enables generation from one actual on-topic passage; it
+  // does not become a copied fallback or bypass claim and citation checks.
+  const mayUseCausalPassage = isCausalModalQuestion(retrievalQuery)
+    && plannedEvidence?.strong === false && plannedEvidence.requiresStrictScopeEvidence !== true
+    && !plannedEvidence.missingEvidenceRequirements?.length;
+  const modelOnlyCandidate = !quality.answerable && (!plannedEvidence || mayUseCausalPassage) && !forestBalance
+    && !compoundPlan && !missingSpeciesWitness
+    ? descriptiveModelCandidate(retrievalQuery, reranked)
+    : null;
+  if (modelOnlyCandidate) {
+    quality.answerable = true;
+    quality.modelOnly = true;
+    quality.directDocumentId = modelOnlyCandidate.id;
+  }
+
 
   // Does the ranked set actually carry the question's subject? This decides
   // whether the answer may claim to have found "related official results" or
@@ -857,7 +1032,7 @@ export async function createPortalDraft(query, {
     || quality.answerable
     || rankedSetCoversSubject(query, [
       ...reranked,
-      ...conventionalEvidenceDocumentsFromListing(listing),
+      ...conventionalEvidenceDocumentsFromListing(listing, retrievalQuery),
     ]);
   const intentTemplateDocuments = selectIntentTemplateDocuments(templateQuery, intentClassification, reranked, compoundPlan);
   const allPlannedAnswerDocuments = answerEvidenceDocuments(reranked, plannedEvidence, forestBalance);
@@ -875,7 +1050,8 @@ export async function createPortalDraft(query, {
     ? (listing?.items || []).filter((document) => document?.id === "forest-overview").slice(0, 1)
     : [];
   const seenAnswerDocuments = new Set();
-  const evidenceAnswerDocuments = synthesisDocuments.length ? synthesisDocuments : plannedAnswerDocuments;
+  const evidenceAnswerDocuments = synthesisDocuments.length
+    ? synthesisDocuments : modelOnlyCandidate ? [modelOnlyCandidate] : plannedAnswerDocuments;
   const answerDocuments = (compoundPlan
     ? [...intentTemplateDocuments, ...compositeNavigationDocuments, ...evidenceAnswerDocuments]
     : [...compositeNavigationDocuments, ...evidenceAnswerDocuments, ...intentTemplateDocuments])
@@ -913,6 +1089,9 @@ export async function createPortalDraft(query, {
     quality,
     total: Number(listing.total || reranked.length),
   });
+  if (modelOnlyCandidate) {
+    draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] };
+  }
   if (quality.broad && !forestBalance) {
     // A qualitative answer must still say something verifiable when the model
     // is unavailable. Use the most query-relevant passage from the same
@@ -977,13 +1156,8 @@ export async function createPortalDraft(query, {
     ? directEvidenceExtract(retrievalQuery, direct, plannedEvidence)
     : "";
   const directMissesQuery = Boolean(directExtract) && !extractAnswersQuery(retrievalQuery, directExtract);
-  // Reviewed catalogue pages may embed one forest-notice sentence beside the
-  // data the user actually asks for. A passage that fails the query check must
-  // not be published just because its source was reviewed.
-  const unrelatedNoticePassage = directMissesQuery
-    && isForestNoticeFilingPassage(directExtract)
-    && intentClassification.topic !== "forest_notice"
-    && !/\b(?:metsateatis|raieteatis)\w*/iu.test(retrievalQuery);
+  // A passage that fails the original question cannot become a raw answer,
+  // even when its catalogue entry is reviewed. The model may still use it.
   const sourceClaimPairs = !forestBalance
     ? composeSourceClaimPairs(query, plannedEvidence, draft.sources)
     : null;
@@ -1020,8 +1194,7 @@ export async function createPortalDraft(query, {
     if (!answerCardAnswersQuery(draft, retrievalQuery)) {
       draft.evidence.offTargetIntro = officialForestryFallback.intro;
     }
-  } else if (directMissesQuery && !plannedEvidence?.strong
-    && (!REVIEWED_RETRIEVAL_PATTERN.test(direct.retrieval || "") || unrelatedNoticePassage)) {
+  } else if (directMissesQuery && !plannedEvidence?.strong) {
     // The model may still answer from these sources. Without it, say there is
     // no answer rather than presenting a passage that does not answer.
     draft.answer.eyebrow = NO_ANSWER_EYEBROW;
@@ -1043,7 +1216,7 @@ export async function createPortalDraft(query, {
     draft.clarification = null;
   }
   const definitionRoots = queryTerms(retrievalQuery);
-  let packPlan = plannedEvidence;
+  let packPlan = modelOnlyCandidate ? null : plannedEvidence;
   if (draft.evidence.answerable && draft.sources.length === 1
     && definitionRoots.length && definitionRoots.every((root) => root === "smi")) {
     const source = draft.sources[0];
@@ -1223,7 +1396,8 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
 }
 
 export function releaseAcceptedOffTargetIntro(draft, query) {
-  if (draft?.evidence?.offTargetIntro && answerCardAnswersQuery(draft, query)) {
+  if (draft?.evidence?.offTargetIntro && answerCardAnswersQuery(draft, query)
+    && (draft.evidence.syntheticFallback || cardAnswersQueryWords(query, answerCardText(draft)))) {
     delete draft.evidence.offTargetIntro;
   }
   return draft;
@@ -1382,6 +1556,9 @@ async function searchWithinBudget(cleanQuery, {
   }) || composeProtectedNoticeFollowUp(cleanQuery, conversationContext, searchResults?.items, {
     total: searchResults?.total,
     now: startedAt,
+  }) || composeForestMapFollowUp(cleanQuery, conversationContext, searchResults?.evidenceCandidates || searchResults?.items, {
+    total: searchResults?.total,
+    now: startedAt,
   }) || composeTopicDataOverviewResponse(retrievalQuery, searchResults?.items, {
     total: searchResults?.total,
     publicQuery: cleanQuery,
@@ -1404,7 +1581,7 @@ async function searchWithinBudget(cleanQuery, {
     if (searchResults && !draftSourcesBelongToListing(draft, searchResults)) {
       const filteredDocuments = rankPortalDocuments(
         retrievalQuery,
-        conventionalEvidenceDocumentsFromListing(searchResults),
+        conventionalEvidenceDocumentsFromListing(searchResults, retrievalQuery),
         { sort: filters.sort, now: startedAt },
       );
       draft = composeSearchResponse(cleanQuery, filteredDocuments, {
@@ -1435,7 +1612,7 @@ async function searchWithinBudget(cleanQuery, {
   if (!draftMatchesListingAndFilters(draft, searchResults, filters)) {
     const filteredDocuments = rankPortalDocuments(
       retrievalQuery,
-      conventionalEvidenceDocumentsFromListing(searchResults)
+      conventionalEvidenceDocumentsFromListing(searchResults, retrievalQuery)
         .filter((document) => resultMatchesFilters(document, filters)),
       { sort: filters.sort, now: startedAt },
     );
@@ -1460,12 +1637,15 @@ async function searchWithinBudget(cleanQuery, {
       ? finalizeVisibleAnswerWitnesses(draft, retrievalQuery, draft.evidence.sourceEvidencePack)
       : attachEvidenceExcerpts(draft, retrievalQuery, draft.evidence.sourceEvidencePack);
   }
-  // The earlier filing question supplies the subject of this continuation;
-  // it is not a request to repeat the filing procedure. This exception is
-  // limited to the source-bound composer after visible claims were checked.
-  const relevanceQuery = draft.evidence?.kind === "protected-notice-followup"
+  // A verified continuation answers the current question, not every word in
+  // its inherited retrieval context. Its source pack and visible witnesses
+  // must still pass before the narrower relevance check is used.
+  const protectedContinuation = draft.evidence?.kind === "protected-notice-followup"
+    && draft.sources?.some((source) => source.id === "forest-register-workflow");
+  const mapContinuation = draft.evidence?.kind === "official-map-followup"
+    && isContinuationFollowUp(cleanQuery);
+  const relevanceQuery = (protectedContinuation || mapContinuation)
     && draft.evidence.sourceEvidencePack?.complete === true
-    && draft.sources?.some((source) => source.id === "forest-register-workflow")
     && answerClaimsHaveVisibleWitnesses(draft)
     ? cleanQuery : retrievalQuery;
   draft = withoutOffTargetAnswer(draft, relevanceQuery);
@@ -1511,7 +1691,7 @@ async function searchWithinBudget(cleanQuery, {
     && llmAttemptCeilingMs >= 500
     && !citesRawLawSection(draft);
   if (modelStarted && typeof onModelStart === "function") onModelStart();
-  const llmResult = modelStarted
+  let llmResult = modelStarted
     ? await generateAnswer(cleanQuery, modelStartingDraft(draft), {
       timeoutMs: llmAttemptCeilingMs,
       signal,
@@ -1539,10 +1719,25 @@ async function searchWithinBudget(cleanQuery, {
       evidence: deterministicDraft.evidence,
       answer: structuredClone(llmResult.answer),
     }, retrievalQuery, evidencePack));
-    const checkVisible = (candidate) => !answerClaimsHaveVisibleWitnesses(candidate) ? "visible-witness-missing"
-      : !answerCardAnswersQuery(candidate, retrievalQuery, { deterministicEvidence: false }) ? "asked-concept-missing"
-        : noticeAnswerWithoutNoticeIntent(cleanQuery, answerCardText(candidate)) ? "unrelated-notice-in-answer"
-          : repeatsOffTargetLead(draft, answerCardText(candidate)) ? "repeats-off-target-lead" : "";
+    const checkVisible = (candidate) => {
+      if (!answerClaimsHaveVisibleWitnesses(candidate)) return "visible-witness-missing";
+      if (!answerCardAnswersQuery(candidate, retrievalQuery, { deterministicEvidence: false })) return "asked-concept-missing";
+      const text = answerCardText(candidate);
+      if (noticeAnswerWithoutNoticeIntent(cleanQuery, text)) return "unrelated-notice-in-answer";
+      if (!repeatsOffTargetLead(draft, text)) return "";
+      if (draft.evidence.answerIntent === "multi-source-synthesis") {
+        // A substantive statement about one subject is incomplete on its own.
+        // It can remain once the rebound answer also covers the other subjects.
+        const [lead] = splitTextPassages(draft.evidence.offTargetIntro);
+        const partial = comparisonSubjectCoverage(retrievalQuery, [lead]);
+        if (partial.missing.length && partial.missing.length < partial.subjects.length) {
+          const statements = [candidate.answer.intro, ...candidate.answer.parts.map((part) => part.text)]
+            .flatMap(splitTextPassages);
+          if (!comparisonSubjectCoverage(retrievalQuery, statements).missing.length) return "";
+        }
+      }
+      return "repeats-off-target-lead";
+    };
     visibleCheck = checkVisible(modelDraft);
     // One cited source can carry a forest-notice filing sentence beside the
     // facts the reader asked for. Drop only that sentence and re-check what
@@ -1571,6 +1766,29 @@ async function searchWithinBudget(cleanQuery, {
     draft = visibleRejected ? withoutRawLawSection(deterministicDraft) : modelDraft;
   } else {
     draft = withoutRawLawSection(deterministicDraft);
+  }
+  if (modelStarted && (!llmResult.answer || visibleRejected) && draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
+    const candidate = exactSourceDurationFallback(retrievalQuery, deterministicDraft, evidencePack);
+    if (candidate && draftMatchesListingAndFilters(candidate, searchResults, filters)) {
+      const checked = finalizeVisibleAnswerWitnesses(candidate, retrievalQuery, evidencePack);
+      let answersQuestion = false;
+      try {
+        answersQuestion = assertAnswerAddressesQuery(answerCardText(checked), retrievalQuery);
+      } catch {
+        answersQuestion = false;
+      }
+      if (checked.answer?.intro === candidate.answer.intro && answersQuestion
+        && answerCardAnswersQuery(checked, retrievalQuery) && answerClaimsHaveVisibleWitnesses(checked)) {
+        draft = checked;
+        deterministicDraft = checked;
+        llmResult = {
+          ...llmResult,
+          answer: null,
+          acceptedClaims: [],
+          attempt: { ...llmResult.attempt, status: "degraded", reason: visibleRejected ? "visible-rejected" : llmResult.attempt?.reason || "local-rejected" },
+        };
+      }
+    }
   }
   if (draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
     const regeneration = composeRegenerationLawFallback(cleanQuery, retrievalQuery, searchResults, { now: startedAt });
@@ -1619,6 +1837,8 @@ async function searchWithinBudget(cleanQuery, {
   draft.related = reviewedRelatedQuestions(draft.related, 6);
   draft.generatedAt = new Date().toISOString();
   draft = withForestContextChart(withLandUseShareChart(draft, retrievalQuery, searchResults?.items, { now: startedAt }), retrievalQuery, searchResults?.items, { now: startedAt });
+  draft = retainWitnessedSuggestions(draft, retrievalQuery);
+  deterministicDraft = retainWitnessedSuggestions(deterministicDraft, retrievalQuery);
   const publishedResponse = publicResponse(draft, { now: startedAt });
   const deterministicResponse = publicResponse(deterministicDraft, { now: startedAt });
   const durationMs = Date.now() - startedAt;
@@ -1793,7 +2013,7 @@ export function searchTimeoutFallback(cleanQuery, {
     }
     const visible = rankPortalDocuments(
       assessmentQuery,
-      conventionalEvidenceDocumentsFromListing(searchResults)
+      conventionalEvidenceDocumentsFromListing(searchResults, assessmentQuery)
         .filter((document) => resultMatchesFilters(document, filters)),
       { sort: filters.sort, now: startedAt },
     );
@@ -1811,7 +2031,7 @@ export function searchTimeoutFallback(cleanQuery, {
   const ranked = searchResults?.items?.length
     ? rankPortalDocuments(
       assessmentQuery,
-      conventionalEvidenceDocumentsFromListing(searchResults)
+      conventionalEvidenceDocumentsFromListing(searchResults, assessmentQuery)
         .filter((document) => resultMatchesFilters(document, filters)),
       { sort: filters.sort, now: startedAt },
     )
@@ -2002,7 +2222,15 @@ export async function searchEnvironmentLive(query, options = {}) {
   if (!queryInput.ok) {
     return publicResponse(composeScopeResponse(queryInput.ok ? queryInput.query : "", directAssessment), { now: startedAt });
   }
-  const cleanQuery = queryInput.query;
+  const originalCleanQuery = queryInput.query;
+  const ownerNarrative = hasVolunteeredOwnerAdvicePreamble(originalCleanQuery);
+  const cleanQuery = ownerNarrative ? minimizePublicProviderQuery(originalCleanQuery) : originalCleanQuery;
+  if (!cleanQuery) {
+    const response = directAssessment.kind === "out-of-scope"
+      ? composeScopeResponse(originalCleanQuery, directAssessment)
+      : composeNoAnswerResponse(originalCleanQuery);
+    return publicResponse(response, { now: startedAt });
+  }
   // Matching and privacy always use the security canonical form. Only the
   // caller's own public response may echo ordinary, bounded human spelling.
   const displayQuery = typeof query === "string" && !/[\p{C}]/u.test(query)
@@ -2013,8 +2241,10 @@ export async function searchEnvironmentLive(query, options = {}) {
     && response?.query === cleanQuery
     ? { ...response, query: displayQuery }
     : response;
-  const assessmentInput = canonicalizePublicSearchQuery(options.assessmentQuery ?? cleanQuery);
-  const retrievalInput = canonicalizePublicSearchQuery(options.retrievalQuery ?? cleanQuery);
+  const projectOwnerNarrative = (value) => hasVolunteeredOwnerAdvicePreamble(value)
+    ? minimizePublicProviderQuery(value) : value;
+  const assessmentInput = canonicalizePublicSearchQuery(projectOwnerNarrative(options.assessmentQuery ?? cleanQuery));
+  const retrievalInput = canonicalizePublicSearchQuery(projectOwnerNarrative(options.retrievalQuery ?? cleanQuery));
   if (!assessmentInput.ok || !retrievalInput.ok) {
     const rejectedValue = !assessmentInput.ok ? options.assessmentQuery : options.retrievalQuery;
     return publicResponse(composeScopeResponse("", assessSearchQuery(rejectedValue)), { now: startedAt });
@@ -2026,7 +2256,7 @@ export async function searchEnvironmentLive(query, options = {}) {
     && !(options.allowSafeEllipticalFollowUp === true
       && isContinuationFollowUp(cleanQuery)
       && isForestRelatedQuery(assessmentInput.query))) {
-    return publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt });
+    return echoDisplayQuery(publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt }));
   }
   const validatedEllipticalFollowUp = options.allowSafeEllipticalFollowUp === true
     && directAssessment.kind === "out-of-scope"
@@ -2041,14 +2271,14 @@ export async function searchEnvironmentLive(query, options = {}) {
     // adapter answers it first, and otherwise the clarification stands.
     && ["answerable", "needs-clarification"].includes(contextualAssessment.kind);
   if (directAssessment.kind === "out-of-scope" && !validatedEllipticalFollowUp) {
-    return publicResponse(composeScopeResponse(cleanQuery, directAssessment), { now: startedAt });
+    return echoDisplayQuery(publicResponse(composeScopeResponse(cleanQuery, directAssessment), { now: startedAt }));
   }
   const filingCandidate = noticeFilingCandidate(cleanQuery);
   const safeRetrievalQuery = retrievalInput.query === cleanQuery && filingCandidate ? filingCandidate : retrievalInput.query;
   const contextInput = canonicalizePublicSearchQuery(options.conversationContext || "", {
     maximumLength: 1_400,
   });
-  const safeConversationContext = contextInput.ok ? contextInput.query : "";
+  const safeConversationContext = contextInput.ok ? projectOwnerNarrative(contextInput.query) : "";
   const canonicalFallbackOptions = {
     ...options,
     assessmentQuery: assessmentInput.query,
@@ -2131,7 +2361,7 @@ export async function searchEnvironmentLive(query, options = {}) {
     llmClientKey: options.llmClientKey || "unknown",
     useCache: options.useCache !== false,
     // The reply echoes the owner's wording. Keep it out of shared caches and history.
-    retainRequest: !filingCandidate && !volunteeredNoticePersonalPreamble(cleanQuery),
+    retainRequest: !filingCandidate && !volunteeredNoticePersonalPreamble(originalCleanQuery) && !ownerNarrative,
     onDraft: captureGroundedDraft,
     onPrivateDraft: capturePrivateDraft,
     onModelStart: () => {

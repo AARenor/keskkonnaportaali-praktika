@@ -1,7 +1,8 @@
 import { parseBoundedSearchInteger } from "./retrieval_listing.mjs";
+import { LISTING_WINDOW_MAX_PAGES } from "./listing_window.mjs";
 
 const DEFAULT_SEARCH_PAGE_SIZE = 12;
-const MAXIMUM_SEARCH_PAGE = 500;
+const MAXIMUM_SEARCH_PAGE = LISTING_WINDOW_MAX_PAGES;
 const MAXIMUM_SEARCH_PAGE_SIZE = 50;
 const WINDOW_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
 const PAGE_ERROR = "Lehekülg ja lehe suurus peavad olema lubatud täisarvud.";
@@ -31,8 +32,8 @@ export function parseSearchPagination(request, { includeWindowId = false } = {})
   if (!includeWindowId) return { ok: true, page, pageSize };
   const parsedWindow = parseWindowId(request);
   if (!parsedWindow.ok) return parsedWindow;
-  if (parsedWindow.windowId && page !== 2) {
-    return { ok: false, error: "Otsinguakna tunnus kehtib ainult teisel lehel." };
+  if (parsedWindow.windowId && page === 1) {
+    return { ok: false, error: "Otsinguakna tunnus kehtib ainult teisel ja kolmandal lehel." };
   }
   return { ok: true, page, pageSize, ...(parsedWindow.windowId ? { windowId: parsedWindow.windowId } : {}) };
 }

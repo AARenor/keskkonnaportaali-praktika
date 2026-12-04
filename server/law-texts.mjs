@@ -226,6 +226,18 @@ export function currentForestLawDocuments({ now = Date.now() } = {}) {
   });
 }
 
+// A law witness used outside the named legal shortcuts still has to be the
+// exact section registered by today's in-force feed, not a cached heading.
+export function currentForestLawSectionMatches(document, { now = Date.now() } = {}) {
+  if (document?._lawSection !== true || !document._lawVersionId) return false;
+  for (const state of lawState.values()) {
+    if (state.versionId !== document._lawVersionId || !usable(state, now)) continue;
+    return state.documents.some((candidate) => candidate.id === document.id
+      && candidate.url === document.url && candidate.content === document.content);
+  }
+  return false;
+}
+
 // Join the already-running check, not the network. The request keeps its
 // own wait budget and can leave without canceling the shared startup work.
 export function waitForPendingForestLaw(query, { timeoutMs, signal } = {}) {
@@ -447,12 +459,15 @@ function visibleFellingLawSection(documents, now, anchor = "para28") {
 function fellingPurposeDescription(type, section) {
   if (!section) return null;
   const renewal = type === "uuendusraie";
+  const lighting = type === "valgustusraie";
   const purpose = section.paragraph(renewal ? 6 : 7);
   const witnessSpans = renewal
     ? [/^Uuendusraiet tehakse, et võimaldada metsa uuendamist või uuenemist\./iu.exec(purpose)?.[0]]
     : [
       /^Hooldusraiet tehakse(?=:)/iu.exec(purpose)?.[0],
-      /(?:^|;\s*)2\)\s*([^;.]+\(harvendusraie\))(?=;|\.|$)/iu.exec(purpose)?.[1],
+      lighting
+        ? /(?:^|[:;]\s*)1\)\s*([^;.]+\(valgustusraie\))(?=;|\.|$)/iu.exec(purpose)?.[1]
+        : /(?:^|;\s*)2\)\s*([^;.]+\(harvendusraie\))(?=;|\.|$)/iu.exec(purpose)?.[1],
     ];
   const text = renewal ? witnessSpans[0] : `${witnessSpans.join(" ")}.`;
   return section.description(text, witnessSpans);
@@ -462,7 +477,8 @@ function fellingPurposeDescription(type, section) {
 // The thinning point needs both the shared opening and the numbered item.
 export function currentLawPurposeDescription(topic, visibleEvidenceDocuments = [], { now = Date.now() } = {}) {
   const form = plainWord(topic).trim();
-  const prefix = form.startsWith("uuendus") ? "uuendus" : form.startsWith("harvendus") ? "harvendus" : "";
+  const prefix = form.startsWith("uuendus") ? "uuendus"
+    : form.startsWith("valgustus") ? "valgustus" : form.startsWith("harvendus") ? "harvendus" : "";
   if (!prefix || !REVIEWED_FORMS_BY_ROOT.get("raie")?.has(form.slice(prefix.length))) return null;
   return fellingPurposeDescription(`${prefix}raie`, visibleFellingLawSection(visibleEvidenceDocuments, now));
 }
@@ -476,6 +492,7 @@ const MAINTENANCE_FELLING_ITEM = /^2\) hooldusraie, mille hulka kuuluvad valgust
 export function currentLawFellingTypeComparisonClaims(subjects, visibleEvidenceDocuments, { now = Date.now() } = {}) {
   const clearcut = subjects.includes("lageraie");
   const renewal = subjects.includes("uuendusraie");
+  const lighting = subjects.includes("valgustusraie");
   const thinning = subjects.includes("harvendusraie");
   const section = visibleFellingLawSection(visibleEvidenceDocuments, now);
   const classification = section?.paragraph(4) || "";
@@ -491,6 +508,23 @@ export function currentLawFellingTypeComparisonClaims(subjects, visibleEvidenceD
   add("renewal-family", family);
   if (clearcut && !family) add("clearcut-activity", currentLawActivityDescription("lageraie", visibleEvidenceDocuments, { now }));
   if (renewal || (family && thinning)) add("renewal-purpose", fellingPurposeDescription("uuendusraie", section));
+  if (lighting && thinning) {
+    const maintenanceItem = classification.split(";", 2)[1]?.trim() || "";
+    const limits = /valgustusraie (kuni \d{1,3}-sentimeetrilise keskmise rinnasdiameetriga puistus), harvendusraie (\d{1,3}-sentimeetrilise ja suurema keskmise rinnasdiameetriga puistus)/iu.exec(maintenanceItem);
+    if (MAINTENANCE_FELLING_ITEM.test(maintenanceItem) && limits) {
+      add("maintenance-boundary", section.description(
+        `Valgustusraie on hooldusraie ${limits[1]}; harvendusraie on hooldusraie ${limits[2]}.`,
+        [maintenanceItem],
+      ));
+    }
+  }
+  if (lighting) {
+    const maintenanceItem = classification.split(";", 2)[1]?.trim() || "";
+    if (MAINTENANCE_FELLING_ITEM.test(maintenanceItem)) {
+      add("lighting-family", section.description("Valgustusraie on hooldusraie.", [maintenanceItem]));
+    }
+    add("lighting-purpose", fellingPurposeDescription("valgustusraie", section));
+  }
   if (thinning) {
     // Keep the entire numbered item, including its scope qualifiers, as the
     // witness. A mention in the neighboring items cannot prove membership.

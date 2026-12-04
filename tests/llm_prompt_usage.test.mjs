@@ -149,6 +149,21 @@ test("one source may support concise cited synthesis and sources need distinct c
   assert.match(twoSources.outputContract.source_rule, /mitu allikat|eri allikad/iu);
 });
 
+test("the model sees an intro citation only when it belongs to a supplied claim", () => {
+  const query = "Kust leian metsa inventeerimise andmed?";
+  const intro = "Metsa inventeerimise andmed leiab metsaregistrist.";
+  const evidence = [
+    { citation: 1, title: "Raied", content: "Metsateatis kirjeldab kavandatavat raiet." },
+    { citation: 2, title: "Metsaregister", content: intro },
+  ];
+  const contract = (fields) => JSON.parse(buildLlmRequest({
+    selectedModel, query, evidence, ...fields,
+  }).body.input[1].content[0].text).outputContract;
+  assert.deepEqual(contract({}).intro_citations, []);
+  assert.deepEqual(contract({ directIntro: intro, directIntroCitations: [2] }).intro_citations, [2]);
+  assert.deepEqual(contract({ directIntro: "", directIntroCitations: [2] }).intro_citations, []);
+});
+
 test("procedure intent requests individually cited ordered steps", () => {
   const body = buildLlmRequest({
     selectedModel,

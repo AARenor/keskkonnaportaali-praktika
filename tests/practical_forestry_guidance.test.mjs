@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { FOREST_LAWS, refreshForestLaws, resetForestLawsForTests } from "../server/law-texts.mjs";
+import { practicalForestryGuidance } from "../server/practical_forestry_guidance.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
+
+const BEETLE_QUERY = "Miks peaksin värskeid tuuleheiteid kevadel kooreüraski pärast jälgima?";
+const PARCEL_QUERY = "Metsandusteema: metsatükk. Kust vaatan, kas selle kohta on kehtivad metsa inventeerimisandmed, ja mida teha, kui andmeid pole?";
+const REGISTRY = "Metsaregistri avalikus vaates saab otsida maaüksust, vaadata metsaeraldiste inventeerimisandmeid ja metsateatisi; ametkondlik vaade sisaldab menetlemiseks rohkem infot.";
+const INVENTORY = "Metsa korraldamine koosneb järgmistest toimingutest (edaspidi metsakorraldustööd): 1) metsa inventeerimine; 2) metsamajanduslike tööde planeerimine.";
+const METHOD = "Metsa inventeeritakse ülepinnalise takseerimisega katastri- või majandamisüksuste kaupa või statistilise valikmeetodiga.";
+const LICENSE = "Isikul või riigitulundusasutusel peab olema tegevusluba metsakorraldustööde tegemiseks (edaspidi tegevusluba).";
+const STORM = "Tervetes puistutes on ta vähearvukas, kuid tormi, tule või põua poolt kahjustatud metsas võib tema arvukus kasvada väga suureks.";
+
+function guideSources() {
+  return officialServiceCatalogueDocuments().filter(({ id }) => [
+    "bark-beetle-guidance", "portal-et-teemad-mets-kuuse-kooreurask-3b2882", "forest-register-workflow",
+  ].includes(id));
+}
+
+test("storm and fallen trunk guidance exposes exact independent witnesses and leaves spring flight timing unanswered", () => {
+  const sources = guideSources();
+  const result = practicalForestryGuidance(BEETLE_QUERY, sources);
+  assert.deepEqual(result.claims.map(({ kind }) => kind), ["storm-beetle-risk", "fallen-spruce-check"]);
+  const [risk, observation] = result.claims;
+  assert.equal(risk.text, STORM);
+  assert.ok(risk.witnessSpans.some((span) => span.includes("Kuuse-kooreürask (Ips typographus)")));
+  assert.match(observation.text, /näripuru, mis lamaval tüvel koguneb/u);
+  for (const claim of result.claims) {
+    const source = sources.find((document) => document.id === claim.sourceId && document.url === claim.sourceUrl);
+    assert.ok(claim.witnessSpans.every((span) => source.content.includes(span)));
+  }
+  assert.deepEqual(result.missing, ["värske tormikahjustusega kuuse roll sigimises", "kevadise lendluse algus"]);
+  assert.equal(practicalForestryGuidance("Kuidas jälgida kooreüraski seire andmeid pärast tormi?", sources), null);
+});
+
+test("an inventory lookup is partial without active law, even when a heading and unverified copy match", () => {
+  const sources = guideSources();
+  const unverified = {
+    ...sources.find(({ id }) => id === "forest-register-workflow"),
+    id: "old-statutory-copy",
+    title: "Praegu kehtiv metsa inventeerimise tegevusluba",
+    content: LICENSE,
+    _lawSection: true,
+    _lawVersionId: "112052026020",
+  };
+  const result = practicalForestryGuidance(PARCEL_QUERY, [...sources, unverified]);
+  assert.deepEqual(result.claims.map(({ text }) => text), [REGISTRY]);
+  assert.deepEqual(result.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
+});
+
+test("current visible law supplies the explicit licence only with the same section bodies", async () => {
+  const now = Date.now();
+  const section = (number, heading, content) => `<paragrahv id="para${number}"><kuvatavNr>§ ${number}.</kuvatavNr><paragrahvPealkiri>${heading}</paragrahvPealkiri><tavatekst>${content}</tavatekst></paragrahv>`;
+  // Only the law transport is replaced. Production verifies and parses every
+  // response, and the producer must recognize the resulting current records.
+  const lawBody = `(2) ${INVENTORY.slice(0, -1)}; (41) ${METHOD}`;
+  const xml = `<oigusakt>${section(11, "Metsa korraldamine", lawBody)}${section(12, "Metsakorraldustööde tegija loakohustus", LICENSE)}${section(13, "Inventeerimise metoodika", METHOD)}</oigusakt>`;
+  const thresholds = FOREST_LAWS.map(({ minimumSections }) => minimumSections);
+  FOREST_LAWS.forEach((law) => { law.minimumSections = 2; });
+  try {
+    assert.equal(await refreshForestLaws({ now, fetchImpl: async (target) => {
+      const path = new URL(target).pathname;
+      if (path.endsWith("/blob-xml")) return new Response(xml, { headers: { "content-type": "application/xml" } });
+      if (path.endsWith("/redaktsioonid")) return Response.json({ kehtivRedaktsioon: path.split("/").at(-2) });
+      const law = FOREST_LAWS.find(({ actId }) => path.endsWith(`/${actId}`));
+      return Response.json({
+        kehtivId: law.actId,
+        grupiId: law.actId,
+        aktiParameetrid: { pealkiri: law.title, kehtivuseAlgus: "2026-07-01" },
+      });
+    } }), true);
+    const sources = officialServiceCatalogueDocuments().filter(({ id }) => [
+      "forest-register-workflow", "law-metsaseadus-para11", "law-metsaseadus-para12", "law-metsaseadus-para13",
+    ].includes(id));
+    const guidance = practicalForestryGuidance(PARCEL_QUERY, sources, { now });
+    assert.deepEqual(guidance.claims.map(({ text }) => text), [REGISTRY, INVENTORY, LICENSE]);
+    assert.deepEqual(guidance.missing, []);
+    const methodOnly = sources.filter(({ id }) => id !== "law-metsaseadus-para11");
+    const insufficient = practicalForestryGuidance(PARCEL_QUERY, methodOnly, { now });
+    assert.deepEqual(insufficient.claims.map(({ text }) => text), [REGISTRY]);
+    assert.deepEqual(insufficient.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
+    const mismatched = sources.map((source) => source.id === "law-metsaseadus-para12"
+      ? { ...source, content: `${source.content} Muudetud ärakiri.` }
+      : source);
+    assert.ok(practicalForestryGuidance(PARCEL_QUERY, mismatched, { now }).missing.length);
+    assert.ok(practicalForestryGuidance(PARCEL_QUERY, sources, { now: now + 86_400_001 }).missing.length);
+  } finally {
+    resetForestLawsForTests();
+    FOREST_LAWS.forEach((law, index) => { law.minimumSections = thresholds[index]; });
+  }
+});

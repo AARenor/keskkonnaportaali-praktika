@@ -12,6 +12,7 @@ import { answerClaimsHaveVisibleWitnesses } from "./search_answer_evidence.mjs";
 import { currentLawRegenerationExcerptMatches } from "./law-texts.mjs";
 import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
 import { admittedAnswerSourceProof } from "./search_public_response.mjs";
+import { isForestMapContinuation } from "./forest_map_followup.mjs";
 
 
 export function finalizeFollowUpResult({ question, checkQuery = question, result, previousAnswers = [], listing } = {}) {
@@ -51,8 +52,20 @@ export function finalizeFollowUpResult({ question, checkQuery = question, result
   );
   const supportedRegeneration = Boolean(citedRegenerationSource && scopedPartial)
     && answerClaimsHaveVisibleWitnesses(result);
+  const mapProof = admittedAnswerSourceProof(result);
+  const citedMapSource = mapProof && (result?.sources || []).some((source) => (
+    (source.url === "https://keskkonnaportaal.ee/et/avaandmed/geoserver"
+      || source.url === "https://keskkonnaportaal.ee/et/eelise-andmestikud"
+      || source.url === "https://gsavalik.envir.ee/geoserver/eelis/ows?service=WMS&version=1.3.0&request=GetCapabilities")
+    && mapProof.some((entry) => entry.citation === source.citation && entry.id === source.id && entry.url === source.url)
+    && [result.answer?.introCitations || [], ...(result.answer?.parts || []).map((part) => part.citations || [])]
+      .some((citations) => citations.includes(source.citation))
+  ));
+  const supportedMapContinuation = Boolean(citedMapSource)
+    && isForestMapContinuation(question, checkQuery)
+    && answerClaimsHaveVisibleWitnesses(result);
   const answersQuestion = elliptical || continuationCovered || supportedProtectedContinuation || supportedRegeneration
-    || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);
+    || supportedMapContinuation || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);
   if (!answersQuestion) return noAnswer();
   if (!repeatsEarlierAnswer(answerText, previousAnswers, {
     title: result?.answer?.title,

@@ -1,6 +1,6 @@
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { assessSearchQuery } from "./search_query_assessment.mjs";
-import { containsPrivatePersonLookup } from "./search_query_privacy.mjs";
+import { containsPrivatePersonLookup, hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
@@ -30,7 +30,10 @@ export function contextualRetrievalQuery(rootQuery, question, previousQuestions 
   const safeFragment = (value) => {
     const input = canonicalizePublicSearchQuery(value);
     const fragment = input.ok ? input.query : "";
-    return fragment && !contextAssessmentIsBlocked(assessSearchQuery(fragment)) ? fragment : "";
+    if (!fragment || contextAssessmentIsBlocked(assessSearchQuery(fragment))) return "";
+    return hasVolunteeredOwnerAdvicePreamble(value) || hasVolunteeredOwnerAdvicePreamble(fragment)
+      ? minimizePublicProviderQuery(value)
+      : fragment;
   };
   if (blockedFollowUpAssessment(rootQuery, question, previousQuestions)) return "";
   const safeRoot = safeFragment(rootQuery);

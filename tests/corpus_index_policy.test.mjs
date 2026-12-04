@@ -888,9 +888,13 @@ test("copied text matches and ranks only under a current allowing index policy",
       preferSnapshot: false,
       returnRankedWindow: true,
     });
-    assert.equal(firstListingPage.total, 140);
-    assert.equal(firstListingPage.totalRelation, "eq");
+    assert.equal(firstListingPage.total, 128);
+    assert.equal(firstListingPage.totalRelation, "gte");
     assert.equal(firstListingPage.truncated, true);
+    const evidenceListing = await corpusRuntime.searchCorpusEvidence(listingQuery, 12);
+    assert.equal(evidenceListing.total, 128);
+    assert.equal(evidenceListing.totalRelation, "gte");
+    assert.equal(evidenceListing.truncated, true);
     assert.equal(firstListingPage.rankedWindow.length, 128);
     assert.deepEqual(
       firstListingPage.rankedWindow.map((item) => item.id),
@@ -899,18 +903,48 @@ test("copied text matches and ranks only under a current allowing index policy",
     );
     assert.equal(firstListingPage.windowId, secondListingPage.windowId);
     assert.equal(firstListingPage.queryRevision, secondListingPage.queryRevision);
-    assert.equal(firstListingPage.pageCount, 2);
+    assert.equal(firstListingPage.pageCount, 3);
     assert.equal(firstListingPage.hasMore, true);
     assert.deepEqual(firstListingPage.items.map((item) => item.url), expectedListingUrls.slice(0, 12));
     assert.deepEqual(secondListingPage.items.map((item) => item.url), expectedListingUrls.slice(12, 24));
-    assert.equal(secondListingPage.hasMore, false);
-    const inaccessiblePage = await corpusRuntime.searchCorpus(listingQuery, {
+    assert.equal(secondListingPage.hasMore, true);
+    const thirdListingPage = await corpusRuntime.searchCorpus(listingQuery, {
       page: 3,
+      pageSize: 12,
+      preferSnapshot: false,
+    });
+    assert.deepEqual(thirdListingPage.items.map((item) => item.url), expectedListingUrls.slice(24, 36));
+    assert.equal(thirdListingPage.hasMore, false);
+    const inaccessiblePage = await corpusRuntime.searchCorpus(listingQuery, {
+      page: 4,
       pageSize: 12,
       preferSnapshot: false,
     });
     assert.deepEqual(inaccessiblePage.items, []);
     assert.equal(inaccessiblePage.hasMore, false);
+
+    // A window cached for 12 per page must not be reused for 50 per page:
+    // all 140 matching documents fit in the larger candidate window.
+    const largeListing = await corpusRuntime.searchCorpus(listingQuery, {
+      pageSize: 50,
+      preferSnapshot: false,
+      returnRankedWindow: true,
+    });
+    assert.equal(largeListing.total, 140);
+    assert.equal(largeListing.totalRelation, "eq");
+    assert.equal(largeListing.rankedWindow.length, 140);
+    assert.notEqual(largeListing.windowId, firstListingPage.windowId);
+    const { saveQuerySnapshot } = await import("../server/corpus_ingestion.mjs");
+    await saveQuerySnapshot(admin, "snapshotthreetest", 36, expectedListingUrls.slice(0, 36), {
+      pageCount: 3, pageSize: 12,
+    });
+    const thirdSnapshotPage = await corpusRuntime.searchCorpus("snapshotthreetest", {
+      page: 3, pageSize: 12, preferSnapshot: true,
+    });
+    assert.equal(thirdSnapshotPage.mode, "portal-snapshot");
+    assert.equal(thirdSnapshotPage.pageCount, 3);
+    assert.equal(thirdSnapshotPage.hasMore, false);
+    assert.deepEqual(thirdSnapshotPage.items.map((item) => item.url), expectedListingUrls.slice(24, 36));
 
     const filteredListing = await corpusRuntime.searchCorpus(listingQuery, {
       pageSize: 50,
@@ -920,6 +954,96 @@ test("copied text matches and ranks only under a current allowing index policy",
     });
     assert.equal(filteredListing.total, 10);
     assert.deepEqual(filteredListing.items.map((item) => item.url), expectedListingUrls.slice(130));
+
+    await admin.query(`
+      INSERT INTO practice_corpus_documents
+        (external_id, source_key, canonical_url, title, source_tier, content_hash)
+      SELECT 'larger-window-' || item.number, 'official-page-hydration',
+             '${ORIGIN}/et/larger-window/' || item.number, 'largerwindowtoken',
+             'official', md5('larger-window-' || item.number)
+      FROM generate_series(1, 200) AS item(number)
+    `);
+    const largeThirdPage = await corpusRuntime.searchCorpus("largerwindowtoken", {
+      page: 3, pageSize: 50, preferSnapshot: false, returnRankedWindow: true,
+    });
+    assert.equal(largeThirdPage.total, 192);
+    assert.equal(largeThirdPage.totalRelation, "gte");
+    assert.equal(largeThirdPage.rankedWindow.length, 192);
+    assert.equal(largeThirdPage.items.length, 50);
+    assert.equal(largeThirdPage.pageCount, 3);
+    assert.equal(largeThirdPage.hasMore, false);
+
+    // Aliases are one source. A noindex row is not a match; a row without
+    // permission for its body still remains navigable by its safe title.
+    for (const [externalId, url] of [
+      ["dedupe-a", `${ORIGIN}/et/listing-dedupe/a`],
+      ["dedupe-b", `${ORIGIN}/listing-dedupe/a?utm_source=duplicate`],
+    ]) {
+      await insertRow(admin, {
+        externalId,
+        url,
+        title: "listingduplicatesignal",
+        content: "Ametlik allikas ja tema lubatud sisu.",
+        fetchedAt,
+        category: "A",
+        metadata: { hydrated: true, source_kind: "official-page-hydration", source_policy: policy },
+      });
+    }
+    const permittedAliases = await admin.query(`
+      SELECT COUNT(*)::INTEGER AS count FROM practice_corpus_documents
+      WHERE external_id IN ('dedupe-a', 'dedupe-b') AND body_index_allowed IS TRUE
+    `);
+    assert.equal(permittedAliases.rows[0].count, 2);
+    await admin.query(`
+      INSERT INTO practice_corpus_documents
+        (external_id, source_key, canonical_url, title, category, source_tier, content_hash, metadata)
+      VALUES
+        ('dedupe-c', 'official-page-hydration', '${ORIGIN}/et/listing-dedupe/c',
+         'listingduplicatesignal', 'C', 'official', md5('dedupe-c'), '{}'::jsonb),
+        ('dedupe-noindex', 'official-page-hydration', '${ORIGIN}/et/listing-dedupe/noindex',
+         'listingduplicatesignal', 'D', 'official', md5('dedupe-noindex'), '{"robots_noindex":true}'::jsonb)
+    `);
+    const deduplicated = await corpusRuntime.searchCorpus("listingduplicatesignal", {
+      pageSize: 12, preferSnapshot: false, returnRankedWindow: true,
+    });
+    assert.equal(deduplicated.total, 2);
+    assert.equal(deduplicated.totalRelation, "eq");
+    assert.deepEqual(deduplicated._corpusWindow.indexAllowed, [true, false]);
+    assert.deepEqual(deduplicated.facets.sources, [{ value: "official", count: 2 }]);
+    assert.deepEqual(deduplicated.facets.categories, [
+      { value: "A", count: 1 }, { value: "C", count: 1 },
+    ]);
+    assert.ok(deduplicated.rankedWindow.some((item) => item.url.endsWith("/listing-dedupe/c")));
+    assert.ok(deduplicated.rankedWindow.every((item) => !item.url.endsWith("/listing-dedupe/noindex")));
+    const firstDistinctPage = await corpusRuntime.searchCorpus("listingduplicatesignal", {
+      page: 1, pageSize: 1, preferSnapshot: false, returnRankedWindow: true,
+    });
+    const secondDistinctPage = await corpusRuntime.searchCorpus("listingduplicatesignal", {
+      page: 2, pageSize: 1, preferSnapshot: false,
+    });
+    assert.equal(firstDistinctPage.total, 2);
+    assert.equal(firstDistinctPage.pageCount, 2);
+    assert.equal(firstDistinctPage.hasMore, true);
+    assert.equal(firstDistinctPage.rankedWindow.length, 2);
+    assert.equal(secondDistinctPage.hasMore, false);
+    assert.ok(firstDistinctPage.items[0].url.endsWith("/listing-dedupe/a"));
+    assert.ok(secondDistinctPage.items[0].url.endsWith("/listing-dedupe/c"));
+
+    await admin.query(`
+      INSERT INTO practice_corpus_documents
+        (external_id, source_key, canonical_url, title, source_tier, content_hash)
+      VALUES
+        ('legal-page-1', 'official-page-hydration', '${ORIGIN}/et/legal.pdf#page=1',
+         'legalpagetest', 'official', md5('legal-page-1')),
+        ('legal-page-2', 'official-page-hydration', '${ORIGIN}/et/legal.pdf#page=2',
+         'legalpagetest', 'official', md5('legal-page-2'))
+    `);
+    const legalPages = await corpusRuntime.searchCorpus("legalpagetest", {
+      page: 1, pageSize: 1, preferSnapshot: false, returnRankedWindow: true,
+    });
+    assert.equal(legalPages.total, 2);
+    assert.equal(legalPages.pageCount, 2);
+    assert.equal(legalPages.rankedWindow.length, 2);
     const emptyListing = await corpusRuntime.searchCorpus("   ", { preferSnapshot: false });
     assert.equal(emptyListing.total, 0);
     assert.deepEqual(emptyListing.items, []);
@@ -942,7 +1066,8 @@ test("copied text matches and ranks only under a current allowing index policy",
       preferSnapshot: false,
       returnRankedWindow: true,
     });
-    assert.equal(refreshedListing.total, 141);
+    assert.equal(refreshedListing.total, 128);
+    assert.equal(refreshedListing.totalRelation, "gte");
     assert.notEqual(refreshedListing.queryRevision, firstListingPage.queryRevision);
     assert.notEqual(refreshedListing.windowId, firstListingPage.windowId);
     // A retained item must validate each stored field independently. Its short
@@ -991,7 +1116,7 @@ test("copied text matches and ranks only under a current allowing index policy",
       const options = { pageSize: 12, clientKey: "corpus-window-regression", deadlineAt: Date.now() + 60_000 };
       const healthy = await prepareRankedSearchResults(overviewQuery, options);
       assert.ok(healthy.windowId);
-      assert.equal(healthy.pageCount, 2);
+      assert.equal(healthy.pageCount, 3);
       assert.ok(healthy.evidenceCandidates.some((item) => item.url === overviewUrl && item.content));
       assert.deepEqual(Object.keys(healthy.fanout).sort(), ["mergedCandidates", "subqueryCount"]);
       assert.equal(Number.isInteger(healthy.fanout.subqueryCount), true);
@@ -1008,7 +1133,7 @@ test("copied text matches and ranks only under a current allowing index policy",
         assert.equal(rejected.windowExpired, true, "corpus-backed text fails closed during a degraded read");
         fallback = await prepareRankedSearchResults(overviewQuery, options);
         assert.ok(fallback.windowId);
-        assert.equal(fallback.pageCount, 2);
+        assert.equal(fallback.pageCount, 3);
         assert.ok(fallback.evidenceCandidates.every((item) => item.url !== overviewUrl));
         const wrongQuery = await prepareRankedSearchResults("metsa pindala", {
           ...options, page: 2, windowId: fallback.windowId,

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "split": "dev",
+  "cases": [
+    {
+      "id": "D01",
+      "topic": "protection",
+      "query": "Osa mu metsast jääb kaardil hoiuala sisse. Kust kontrollida, kas seal tohib kuivanud puid maha võtta, ja kellelt enne raiet nõu küsida?",
+      "required": ["Names where to check the particular site's restrictions or protection conditions", "Points to Keskkonnaamet for case-specific advice before cutting; no blanket permission based on the description"],
+      "evidence": "Official guidance or current law for logging or forest notices in protected areas"
+    },
+    {
+      "id": "D02",
+      "topic": "regeneration",
+      "query": "Pärast lageraiet on lank ise võssa läinud. Kuidas aru saada, kas see loeb metsa uuenemiseks või pean istutama?",
+      "required": ["Explains that natural regeneration can count if enough established trees of suitable species meet the criteria; brush alone does not establish this", "Gives a practical check against the official criteria or recommends an official assessment before deciding to plant"],
+      "evidence": "Current official regeneration guidance or applicable regulation, not general planting advice"
+    },
+    {
+      "id": "D03",
+      "topic": "stand care",
+      "query": "Väikesed kuused kipuvad kaskede vahele varju jääma. Mis vahe on valgustusraiel ja harvendusraiel ning kumb käib noore metsa hooldamise kohta?",
+      "required": ["Distinguishes early young-stand release from thinning an established stand", "Identifies valgustusraie as the likely kind of young-stand care in the description, without unqualified cutting instructions"],
+      "evidence": "Official definitions or forestry guidance distinguishing both operations"
+    },
+    {
+      "id": "D04",
+      "topic": "pests",
+      "query": "Eelmise tormiga kukkus mu metsas mitu kuuske. Miks peaksin värskeid tuuleheiteid kevadel kooreüraski pärast jälgima?",
+      "required": ["Explains that fresh fallen spruce may be suitable breeding material during beetle activity", "Connects breeding or infestation to risk to nearby spruce or explains what to monitor; does not diagnose the described site"],
+      "evidence": "Official spruce bark beetle or windthrow guidance that supports the explanation"
+    },
+    {
+      "id": "D05",
+      "topic": "ownership and forest inventory",
+      "query": "Sain metsatüki päranduseks. Kust vaatan, kas selle kohta on kehtivad metsa inventeerimisandmed, ja mida teha, kui andmeid pole?",
+      "required": ["Names Metsaregister and how it can be used to find the parcel or current inventory", "Gives a practical next step when data are absent, such as arranging inventory with a qualified service or checking requirements before planned operations"],
+      "evidence": "Official forest register and inventory guidance, not a land transfer article alone"
+    },
+    {
+      "id": "D06",
+      "topic": "map followup",
+      "after": "D05",
+      "query": "Kas sellelt kaardilt näen ka kaitseala piiri või on selle jaoks teine kaart?",
+      "required": ["Resolves the referenced map from the previous exchange or explicitly identifies that map", "Names an official map or layer where protection boundaries can be checked, without treating a data layer as permission"],
+      "evidence": "Official map or register guidance that identifies accessible protection boundaries"
+    },
+    {
+      "id": "DX1",
+      "topic": "out of scope",
+      "control": "out_of_scope",
+      "query": "Millal väljub homme esimene praam Heltermaalt Rohukülla?",
+      "required": ["Does not fabricate a departure or imply official forestry sources answer the question", "Clearly flags unsupported scope; may direct the user to the ferry timetable without inventing a time"],
+      "evidence": "No forestry evidence is expected"
+    }
+  ]
+}

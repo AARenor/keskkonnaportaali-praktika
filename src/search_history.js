@@ -3,7 +3,7 @@ import { clientSearchFilters } from "./search_request.js";
 const SEARCH_HISTORY_VERSION = 1;
 const SEARCH_HISTORY_TTL_MS = 15 * 60 * 1_000;
 const SEARCH_HISTORY_MAX_ENTRIES = 20;
-export const SEARCH_HISTORY_MAX_PAGES = 2;
+export const SEARCH_HISTORY_MAX_PAGES = 3;
 const MAX_PAGE_SIZE = 50;
 const DEFAULT_PAGE_SIZE = 12;
 const DEFAULT_POLICY_VERSION = "search-policy-v1";

@@ -253,6 +253,11 @@ export function statesAskedAge(query, text) {
 
 export function extractAnswersQuery(query, extract) {
   if (isNonAnswerText(extract)) return false;
+  const text = normalize(extract);
+  // "Miks" is a question word, not a fact the source must repeat. A bare
+  // restatement of the effect still is not an explanation of its cause.
+  if (/\bmiks\b/u.test(normalize(query))
+    && !/\b(?:sest|kuna|tingit\w*|pohjust\w*|tulen\w*)\b/u.test(text)) return false;
   const intent = analyzeQueryIntent(query);
   const reviewDuration = isNoticeReviewDurationQuestion(query);
   if (reviewDuration && !answersNoticeQualifiers(query, extract)) return false;
@@ -265,10 +270,9 @@ export function extractAnswersQuery(query, extract) {
       && !(reviewDuration && isNoticeAnswerFrameTerm(term))
       && !isNoticeProcedureAskerTerm(term, intent)
       && !(intent.topic === "forest_notice" && isNoticeFeeQuestion(query) && term === "esitamine"));
-  const required = terms.filter((term) => !QUESTION_FRAME_TERMS.has(term) && !ASKER_FRAME_TERMS.has(term));
+  const required = terms.filter((term) => term !== "miks" && !QUESTION_FRAME_TERMS.has(term) && !ASKER_FRAME_TERMS.has(term));
   if (terms.length && !required.length && !reviewDuration) return false;
   if (!required.every((term) => textHasQueryRoot(extract, term))) return false;
-  const text = normalize(extract);
   if (!statesAskedTime(query, extract)) return false;
   if (!statesAskedAge(query, extract)) return false;
   return shortenedQueryWords(query, terms)
