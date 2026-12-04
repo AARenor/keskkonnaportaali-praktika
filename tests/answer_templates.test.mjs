@@ -175,7 +175,7 @@ test("filing guidance cites the decision and waiting period after the submission
   assert.ok(permission);
   assert.ok(answer.parts.indexOf(permission) > answer.parts.findIndex((part) => part.step === 4));
   assert.match(permission.text, /10 päeva pärast raiet lubavat otsust/u);
-  assert.match(permission.text, /24 kuu jooksul metsateatise metsaregistris registreerimisest/u);
+  assert.doesNotMatch(permission.text, /24 kuu/u);
   assert.deepEqual(permission.citations, [3]);
   assert.ok(claimHasVisibleWitness(permission.text, [noticeGuidance.content]));
 });
@@ -196,7 +196,7 @@ test("filing guidance also uses the current agency page wording when visible", (
     sources: [source],
   });
   const permission = answer.parts.find((part) => part.role === "condition");
-  assert.equal(permission?.text, passage);
+  assert.equal(permission?.text, "Raietöödega võib alustada 10 päeva möödumisel raiet lubavast otsusest.");
   assert.deepEqual(permission?.citations, [3]);
 });
 

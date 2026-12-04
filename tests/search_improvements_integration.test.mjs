@@ -607,13 +607,18 @@ test("a reviewed metsateatis guide gives all four deterministic filing steps", a
   });
 
   assert.equal(result.answer.format, "procedure");
-  assert.deepEqual(result.answer.parts.map((part) => part.step), [1, 2, 3, 4]);
-  assert.deepEqual(result.answer.parts.map((part) => part.text), [
+  const steps = result.answer.parts.filter((part) => part.role === "step");
+  assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4]);
+  assert.deepEqual(steps.map((part) => part.text), [
     "Ava metsaregister.",
     "Logi sisse ID-kaardi, Mobiil-ID või Smart-IDga.",
     "Vali oma kinnistu.",
     "Täida metsateatise vorm ja esita see.",
   ]);
+  const decision = result.answer.parts.find((part) => part.role === "condition");
+  assert.match(decision?.text || "", /10 päeva pärast raiet lubavat otsust/u);
+  assert.equal(decision?.step, undefined);
+  assert.deepEqual(decision?.citations, [1]);
   for (const part of result.answer.parts) {
     assert.deepEqual(part.citations, [1]);
   }
