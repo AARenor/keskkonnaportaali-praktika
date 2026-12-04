@@ -1,5 +1,6 @@
 import { isReviewedEstonianMunicipalityIdentity, reviewedEstonianForestryMunicipalityScope } from "./municipalities.mjs";
 import { PERSON_CONTEXT_STOPWORD_PATTERN, normalize } from "./search_query_terms.mjs";
+import { isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
 import {
   ANY_CASE_CONNECTOR_NAMED_PERSON_PRIVATE_ASSET_PATTERN,
   ANY_CASE_ESTONIAN_FOREST_TRANSFER_TO_NAMED_PERSON_PATTERN,
@@ -89,6 +90,9 @@ function hasEarlyNamedPersonSensitiveAssociation(value) {
     ANY_CASE_NAMED_PERSON_APPOSITIVE_ASSET_ROLE_PATTERN,
     ANY_CASE_NAMED_PERSON_PRIVATE_ASSET_ROLE_PATTERN,
     ANY_CASE_FOREST_ASSET_GIVEN_TO_NAMED_PERSON_PATTERN,
+    ANY_CASE_NAMED_FOREST_ACQUISITION_PATTERN,
+    ANY_CASE_NAMED_FOREST_SELLER_PATTERN,
+    ANY_CASE_NAMED_FOREST_TRANSACTION_PATTERN,
   ]) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
@@ -97,6 +101,9 @@ function hasEarlyNamedPersonSensitiveAssociation(value) {
       // only this match; all other associations in the original query remain.
       if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN
         && /^(?:(?:Ma|ma|Mina|mina)\s+olen|(?:Kuhu|kuhu)\s+saab)\s+metsaomanik$/u.test(match[0])) continue;
+      if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN && nameParts.length === 2
+        && /^(?:ostsin|ostsime|soetasin|soetasime|pärisin|parisin|sain)$/iu.test(nameParts[0])
+        && /^(?:endale|enesele|iseendale)$/iu.test(nameParts[1])) continue;
       if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN
         && nameParts.some((part) => /^(?:county\w*|maakon\w*)$/iu.test(part))) continue;
       // The optional third token is intentionally permissive so three-part
@@ -106,6 +113,12 @@ function hasEarlyNamedPersonSensitiveAssociation(value) {
       // “Anna” is an Estonian request verb. Explicit organization designators,
       // reviewed municipalities and ecological/common-noun pairs stay public.
       if (!namePartsContainPersonPair(nameParts, match[0])) continue;
+      if ([ANY_CASE_NAMED_FOREST_ACQUISITION_PATTERN, ANY_CASE_NAMED_FOREST_SELLER_PATTERN, ANY_CASE_NAMED_FOREST_TRANSACTION_PATTERN].includes(pattern)
+        && !nameParts.some((part, index) => {
+          const next = nameParts[index + 1];
+          return next && ((isSuspiciousIdentityFragment(part) && isSuspiciousIdentityFragment(next))
+            || (/^\p{Lu}\p{Ll}/u.test(part) && /^\p{Lu}\p{Ll}/u.test(next)));
+        })) continue;
       if (pattern === ANY_CASE_FOREST_TRANSFER_TO_NAMED_PERSON_PATTERN
         || pattern === ANY_CASE_ESTONIAN_FOREST_TRANSFER_TO_NAMED_PERSON_PATTERN) {
         const relationWindow = text.slice(
@@ -269,6 +282,21 @@ const ANY_CASE_NAMED_PERSON_PRIVATE_ASSET_ROLE_PATTERN = new RegExp(
 );
 const ANY_CASE_FOREST_ASSET_GIVEN_TO_NAMED_PERSON_PATTERN = new RegExp(
   String.raw`(?<!\p{L})${PRIVATE_FOREST_ASSOCIATION_ASSET_SOURCE}\s+anti\s+${CAPTURED_ANY_CASE_PERSON_NAME_SOURCE}(?!\p{L})`,
+  "giu",
+);
+
+// A named buyer or seller tied to a forest transaction is private even when
+// a separate public filing question follows it.
+const ANY_CASE_NAMED_FOREST_ACQUISITION_PATTERN = new RegExp(
+  String.raw`(?<!\p{L})(?:ostsin|ostsime|ostis|soetasin|soetasime|soetas|pärisin|parisin)\s+${CAPTURED_ANY_CASE_PERSON_NAME_SOURCE}\s+(?:metsa|metsamaa|metsat(?:ü|u)k|kinnistu|maa)\p{L}*(?!\p{L})`,
+  "giu",
+);
+const ANY_CASE_NAMED_FOREST_SELLER_PATTERN = new RegExp(
+  String.raw`(?<!\p{L})(?:ostsin|ostsime|ostis|soetasin|soetasime|soetas)\s+(?:metsa|metsamaa|metsat(?:ü|u)k|kinnistu|maa)\p{L}*\s+(${ENGLISH_PERSON_TOKEN_SOURCE})\s+([\p{L}'’.-]{1,39}lt)(?!\p{L})`,
+  "giu",
+);
+const ANY_CASE_NAMED_FOREST_TRANSACTION_PATTERN = new RegExp(
+  String.raw`(?<!\p{L})${CAPTURED_ANY_CASE_PERSON_NAME_SOURCE}\s+(?:müüs|muus|ostis|soetas|päris|paris)\s+(?:(?:mulle|meile|oma)\s+)?(?:metsa|metsamaa|metsat(?:ü|u)k|kinnistu|maa)\p{L}*(?!\p{L})`,
   "giu",
 );
 const NAMED_PERSON_ASSOCIATION_ORGANIZATION_DESIGNATOR_PATTERN = /^(?:agenc(?:y|ies)|association\w*|authority|board|business|city|commission|committee|company|corporation|council|department|foundation|government|institute|institution|llc|ltd|ministry|municipalit\w*|nonprofit|office|organization|organisation|service|team|trust|university|amet\w*|asutus\w*|büroo\w*|buroo\w*|linnavalitsus\w*|ministeerium\w*|omavalitsus\w*|osakond\w*|selts\w*|teenistus\w*|vallavalitsus\w*|ühing\w*|uhing\w*)$/iu;

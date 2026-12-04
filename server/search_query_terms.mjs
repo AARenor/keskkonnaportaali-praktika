@@ -377,6 +377,7 @@ export function topicRoot(word) {
   if (word.startsWith("puist")) return "mets";
   if (word.startsWith("saaresurm")) return "saaresurm";
   if (word.startsWith("lagerai")) return "raie";
+  if (word.startsWith("raiekup")) return "raiekupsus";
   if (word.startsWith("metsateatis") || word.startsWith("raieteatis")) return "mets";
   if (word.startsWith("kuusk") || word.startsWith("kuuse") || word.startsWith("kuusik")) return "mets";
   if (word.startsWith("manni") || word.startsWith("mannik")) return "mets";
@@ -1188,7 +1189,7 @@ export function textHasQueryRoot(value, root) {
 }
 export const DOMAIN_ROOTS = new Set([
   "urask", "feromoon", "puunispuu", "juurepess", "samblik", "sammal", "toidukadu", "toidujaatmed", "smi",
-  "mets", "raie", "juurdekasv", "metsaandmed", "metsaregister", "kliima", "ilm", "prognoos", "hoiatus", "temperatuur", "sademed", "tuul",
+  "mets", "raie", "raiekupsus", "juurdekasv", "metsaandmed", "metsaregister", "kliima", "ilm", "prognoos", "hoiatus", "temperatuur", "sademed", "tuul",
   "vesi", "veevott", "jarv", "jogi", "meri", "laanemeri", "pohjavesi", "puurkaev", "jaaolud", "ohk", "ohukvaliteet", "saaste", "heide", "kasvuhoonegaas",
   "jaat", "jaatmekaitluskoht", "prugi", "rehv", "polet", "ringmajandus", "ringlussevott", "loodus", "looduskaitse", "elurikkus", "elupaik",
   "kaitseala", "natura", "liik", "seire", "loodusvaatlus", "eutrofeerumine", "keskkond", "keskkonnaportaal", "keskkonnaluba", "menetlus", "piirang", "lubatavus",
@@ -1247,7 +1248,7 @@ export const AMBIGUOUS_ROOTS = new Set([
 export const DOMAIN_FAMILY_BY_ROOT = new Map([
   ["urask", "forest"], ["feromoon", "forest"], ["puunispuu", "forest"], ["juurepess", "forest"], ["smi", "forest"],
   ["samblik", "nature"], ["sammal", "nature"], ["toidukadu", "waste"], ["toidujaatmed", "waste"],
-  ["mets", "forest"], ["raie", "forest"], ["juurdekasv", "forest"], ["metsaregister", "forest"],
+  ["mets", "forest"], ["raie", "forest"], ["raiekupsus", "forest"], ["juurdekasv", "forest"], ["metsaregister", "forest"],
   ["kliima", "climate"], ["ilm", "weather"], ["temperatuur", "weather"], ["sademed", "weather"],
   ["vesi", "water"], ["jarv", "water"], ["jogi", "water"], ["meri", "water"], ["laanemeri", "water"],
   ["water", "water"], ["sea", "water"], ["ocean", "water"], ["river", "water"], ["lake", "water"],

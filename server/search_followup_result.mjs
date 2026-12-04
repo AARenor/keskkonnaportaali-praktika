@@ -7,6 +7,8 @@ import {
 import { composeNoAnswerResponse, NO_ANSWER_EYEBROW } from "./search_response.mjs";
 import { publicUsageTelemetry } from "./search_usage_projection.mjs";
 import { isContinuationFollowUp, isSafeEllipticalFollowUp } from "./retrieval_context.mjs";
+import { isGenericProtectedNoticeFollowUp } from "./protected_notice_followup.mjs";
+import { answerClaimsHaveVisibleWitnesses } from "./search_answer_evidence.mjs";
 
 
 export function finalizeFollowUpResult({ question, checkQuery = question, result, previousAnswers = [], listing } = {}) {
@@ -23,7 +25,21 @@ export function finalizeFollowUpResult({ question, checkQuery = question, result
   const elliptical = isSafeEllipticalFollowUp(question);
   const citedText = [answerText, ...(result?.sources || []).map((source) => source?.evidenceExcerpt)].filter(Boolean).join(" ");
   const continuationCovered = isContinuationFollowUp(question) && continuationTermsCovered(question, citedText);
-  const answersQuestion = elliptical || continuationCovered || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);
+  const protectedSource = (result?.sources || []).find((source) => (
+    source.id === "forest-register-workflow"
+    && source.url === "https://www.keskkonnaamet.ee/kasiraamat-kohaliku-omavalitsuse-keskkonnaspetsialistile/kuidas-tootab-metsaregister"
+    && result.answer?.introCitations?.includes(source.citation)
+    && (result.answer?.parts || []).some((part) => part.citations?.includes(source.citation)
+      && /kaitstava ala|kaitseal/iu.test(part.text)
+      && /käsitsi/iu.test(part.text)
+      && /tingimust/iu.test(part.text)
+      && /keelami/iu.test(part.text))
+  ));
+  const supportedProtectedContinuation = Boolean(protectedSource)
+    && isGenericProtectedNoticeFollowUp(question, checkQuery)
+    && answerClaimsHaveVisibleWitnesses(result);
+  const answersQuestion = elliptical || continuationCovered || supportedProtectedContinuation
+    || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);
   if (!answersQuestion) return noAnswer();
   if (!repeatsEarlierAnswer(answerText, previousAnswers, {
     title: result?.answer?.title,

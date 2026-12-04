@@ -374,7 +374,8 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     published: "18.08.2026",
     url: "https://keskkonnaportaal.ee/sites/default/files/Teemad/Mets/SMI%20tulemused%202025/SMI%202025%20ettekanne.pdf",
     tags: ["mets", "SMI", "proovitükid", "metoodika", "tagavara", "juurdekasv", "raiemaht", "puuliigid", "vanusjaotus"],
-    summary: "SMI 2025 aastahinnang põhineb ligikaudu 28 000 proovitükil ja viie mõõtmisaasta andmetel; üks proovitükk esindab keskmiselt 156,2 hektarit. SMI 2025 järgi moodustasid mänd 29% ja kuusk 19% metsamaa pindalast enamuspuuliigi alusel.",
+    summary: "SMI 2025 aastahinnang põhineb ligikaudu 28 000 proovitükil ja viie mõõtmisaasta andmetel; üks proovitükk esindab keskmiselt 156,2 hektarit.",
+    answer: "SMI 2025 järgi moodustasid mänd 29% ja kuusk 19% metsamaa pindalast enamuspuuliigi alusel.",
     content: "SMI 2025 aastahinnang koondab ligikaudu 28 000 proovitükki ja viie aasta mõõtmised ning üks proovitükk esindab keskmiselt 156,2 hektarit. Valikuuringu tulemused üldistatakse kogu Eestile ning hinnangutega kaasneb valimist tulenev statistiline viga. 2025. aastal muudeti puude kõrguse, tagavara, alla 8 cm puude mahu, juurdekasvu, suremuse ja netojuurdekasvu arvutusmetoodikat; esitlus hoiatab, et seetõttu muutuvad kõik mahuhinnangud ja eri metoodikaga avaldatud arve ei tohi käsitleda täiesti võrreldavana. Uue metoodikaga oli metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% Eesti pindalast ning kasvava metsa tagavara 466 miljonit m³. Metsamaast oli 20,2% mittemajandatav, 10,4% majanduspiiranguga ja 69,4% majandusmets. Enamuspuuliigi järgi moodustasid mänd 29%, kuusk 19% ja kask 30% metsamaa pindalast. Nii noorte kui ka vanade metsade pindala suurenes, puistute keskmine vanus oli 55 aastat ning 2025. aasta raiemahu eksperthinnang 11,0 miljonit m³.",
     locator: "SMI 2025 tulemuste esitlus: valimi maht ja üldistamine, metoodikamuutus, pindala, tagavara, majanduskategooriad, puuliigid, vanusjaotus ja raiemaht.",
     _publishedAt: "2026-08-18",
@@ -488,6 +489,21 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     _publishedAt: "2024-05-31",
     _catalogueReviewedAt: "2026-10-18T00:00:00.000Z",
     _forestryIntentKinds: ["forest-management-guide", "forest-inventory-method"],
+  },
+  {
+    id: "forest-growth-stage-maturity",
+    title: "Metsa korraldamise juhend, lisa 3: Arenguklassid",
+    organization: "Riigi Teataja / Keskkonnaminister",
+    type: "Õigusakti lisa",
+    published: "31.05.2024",
+    url: "https://www.riigiteataja.ee/aktilisa/1310/5202/4011/KKM_16012009_m2_Lisa3.pdf",
+    tags: ["mets", "puistu", "küps mets", "raieküps mets", "raieküpsus", "arenguklass", "küpsusvanus"],
+    summary: "Metsa arengujärguna tähendab raieküpsus, et selle puistu puud on keskmiselt jõudnud neile arvestatud küpsusvanuseni.",
+    content: "Metsa arengujärguna tähendab raieküpsus, et selle puistu puud on keskmiselt jõudnud neile arvestatud küpsusvanuseni. Metsa korraldamise juhendis on küps mets puistu, mille kaalutud keskmine vanus on võrdne kaalutud keskmise küpsusvanusega või sellest suurem. Selles arenguklassis määrab küpsuse vanus, mitte puude läbimõõt. Arenguklass ei anna iseenesest raieluba.",
+    locator: "Lisa 3, lk 1, rida Y („Küps mets“). Sõnastus alates 01.01.2025, RT I, 31.05.2024, 11 (131052024011). Kontrollitud 04.12.2026.",
+    _publishedAt: "2024-05-31",
+    _catalogueReviewedAt: "2026-12-04T00:00:00.000Z",
+    _forestryIntentKinds: ["forest-felling-maturity"],
   },
   {
     id: "fao-fra-terms-2025",
@@ -675,6 +691,20 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
   }
 
   if (hasForest && isForestFactCheckIntent(text)) return resolved("forest-fact-check");
+  const asksMatureStage = /\braiekup\w*\b/u.test(text)
+    || (/\b(?:kups|kupse\w*|kupsus\w*)\b/u.test(text) && hasStem(tokens, ["mets", "puist"]));
+  if (asksMatureStage && !municipalityScope && !regionalScope && !hasProtection
+    && !/\b(?:(?:19|20)\d{2}|raieluba\w*|kinnist\w*|katastr\w*|luba\w*|keela\w*|tohi\w*|voin|voib)\b/u.test(text)) {
+    const asksWhen = tokens.includes("millal");
+    const aspect = asksWhen ? null : analyzeQueryIntent(query).intent;
+    // The time word must govern the stand becoming mature, not an action
+    // someone wants to take in a stand already described as mature.
+    const asksWhenMature = /^(?:palun )?millal (?:(?:loetakse|peetakse|liigitatakse) (?:mets|metsa|puistu|puistut)|(?:mets|puistu) (?:saab|muutub)|(?:saab|muutub) (?:mets|puistu)) (?:raie)?kupseks$/u.test(text)
+      || /^(?:palun )?millal (?:(?:mets|puistu) jouab|jouab (?:mets|puistu)) (?:raie)?kupsus(?:eni|ikka)$/u.test(text);
+    if (asksWhen ? asksWhenMature : aspect === "definition" || aspect === "criteria") {
+      return resolved("forest-felling-maturity");
+    }
+  }
   if (/\bpuidubilans\w*\b/u.test(text)) return resolved("wood-balance-definition");
   if (/^(?:(?:mis\s+on|palun\s+selgita)\s+)?(?:metsa\s+aastaraamat\w*|metsaaastaraamat\w*)$/u.test(text)) return resolved("forest-yearbook-definition");
   if (/\blulucf\b/u.test(text)) return resolved("lulucf-definition");

@@ -105,16 +105,20 @@ test("the public answer can cite each subject from two separate current sources"
   const query = "Mis vahe on lageraiel ja turberaiel?";
   const items = [clearcut, shelterwood];
   const startedAt = Date.now();
+  let modelCalls = 0;
+  let validated;
   const response = await searchEnvironmentLive(query, {
     startedAt,
-    deadlineAt: startedAt + 5_000,
+    // This checks citation delivery, not the separate deadline contract.
+    deadlineAt: startedAt + 30_000,
     searchResults: { total: 2, page: 1, pageSize: 12, items, evidenceCandidates: items },
     useCache: false,
     recordSearch: async () => ({ status: "disabled" }),
     generateAnswer: async (actualQuery, draft, { evidencePack }) => {
+      modelCalls += 1;
       const clearCitation = draft.sources.find((source) => source.id === clearcut.id)?.citation;
       const shelterCitation = draft.sources.find((source) => source.id === shelterwood.id)?.citation;
-      const validated = validateGroundedAnswer({
+      validated = validateGroundedAnswer({
         intro: "Lageraie korral raiutakse raielangil puud üldjuhul ühe raiejärguga.",
         intro_citations: [clearCitation],
         parts: [{
@@ -123,7 +127,6 @@ test("the public answer can cite each subject from two separate current sources"
           citations: [shelterCitation],
         }],
       }, draft, actualQuery, evidencePack);
-      assert.ok(validated.answer, validated.rejectionDetail || validated.rejectionReason);
       return {
         answer: validated.answer,
         acceptedClaims: validated.acceptedClaims,
@@ -131,6 +134,11 @@ test("the public answer can cite each subject from two separate current sources"
       };
     },
   });
+  assert.equal(modelCalls, 1, "the answer generator must run");
+  assert.ok(validated?.answer, validated?.rejectionDetail || validated?.rejectionReason || "answer validation did not complete");
+  assert.equal(validated.acceptedClaims.length, 2);
+  assert.ok(validated.acceptedClaims.some((claim) => claim.sourceBindings.some((binding) => binding.witnessKey === clearcut.url)));
+  assert.ok(validated.acceptedClaims.some((claim) => claim.sourceBindings.some((binding) => binding.witnessKey === shelterwood.url)));
   assert.notEqual(response.answer.eyebrow, "Vastust ei leitud");
   assert.match(response.answer.intro, /Lageraie/u);
   assert.ok(response.answer.parts.some((part) => /Turberaie/u.test(part.text)));

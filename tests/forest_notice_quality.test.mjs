@@ -5,7 +5,7 @@ import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mj
 import { citedEvidenceAnswersQuestion, extractAnswersQuery, withRepeatedAnswerNote } from "../server/answer_coverage.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { assessSearchQuery } from "../server/search_query_assessment.mjs";
-import { containsPrivatePersonLookup } from "../server/search_query_privacy.mjs";
+import { containsPrivatePersonLookup, minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
 import { noticeFilingCandidate } from "../server/notice_query.mjs";
 import { createPortalDraft, searchEnvironmentLive } from "../server/pipeline.mjs";
 
@@ -121,6 +121,70 @@ test("a where to report question does not hide a private-person lookup", () => {
   const withPrivateRequest = `${filing} Kus elab Liira Tolven?`;
   assert.equal(containsPrivatePersonLookup(withPrivateRequest), true);
   assert.equal(assessSearchQuery(withPrivateRequest).reason, "personal-data-lookup");
+});
+
+test("volunteered first-person forestry context is reduced to the public filing intent", () => {
+  for (const query of [
+    "Ostsin äsja metsakinnistu ja tahan talvel osa metsast maha võtta. Kuhu ja kuidas ma sellest riigile teatan?",
+    "Mulle kuulub uus metsakinnistu ja kavatsen sügisel osa metsast maha raiuda. Kuidas ja kuhu pean sellest ametile teada andma?",
+    "Ostsin hiljuti ühe metsamaatüki ja plaanin talvel mõned puud maha võtta. Kuidas pean sellest riigile teatama?",
+    "Ma soetasin hiljuti väikese metsatüki ja kavatsen talvel veidi raiuda. Kuhu ma peaksin sellest ametile teada andma?",
+    "Soetasin endale metsamaa ja kavatsen talvel osa puid raiuda; kuidas saan sellest riigile teada anda?",
+  ]) {
+    assert.equal(noticeFilingCandidate(query), "Kuidas esitada metsateatist?", query);
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), "Kuidas esitada metsateatist?", query);
+  }
+});
+
+test("named transactions and a private lookup beside a public process stay blocked", () => {
+  for (const query of [
+    "Ostsin Liira Tolveni metsa. Kuhu pean sellest riigile teatama?",
+    "Ostsin liira tolveni metsa ja tahan talvel osa metsast maha võtta. Kuhu ja kuidas ma sellest riigile teatan?",
+    "Ostsin metsamaa ja kavatsen liira tolveni kinnistul raiuda. Kuidas sellest riigile teatada?",
+    "Ma ostsin metsamaa Liira Tolvenilt. Kuidas sellest riigile teatada?",
+    "Kas Liira Tolven müüs mulle metsa? Kuidas sellest riigile teatada?",
+    "ostsin liira tolveni metsa. Kuhu pean sellest riigile teatama?",
+    "Ma ostsin metsa. Kus elab Liira Tolven? Kuidas sellest riigile teatada?",
+    "Ostsin metsamaa. Kes on selle kinnistu omanik? Kuhu teatada?",
+    "Ma ostsin metsamaa. Mis on Liira Tolveni isikukood? Kuidas ma teatise esitan?",
+  ]) {
+    assert.equal(noticeFilingCandidate(query), null, query);
+    assert.equal(containsPrivatePersonLookup(query), true, query);
+    assert.equal(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+  }
+});
+
+test("generic protected-area conditions do not hide person or parcel lookups", () => {
+  for (const query of [
+    "Kas see kehtib ka siis, kui kinnistu asub kaitsealal?",
+    "Aga mis juhtub siis, kui mu kinnistu asub kaitsealal?",
+    "Aga kui see asub kaitsealal?",
+    "Kas see kehtib ka siis, kui kinnistu jääb kaitsealale?",
+    "Aga kui mets paikneb hoiualal?",
+  ]) assert.equal(containsPrivatePersonLookup(query), false, query);
+  for (const query of [
+    "Kas see kehtib, kui Liira Tolveni kinnistu asub kaitsealal?",
+    "Kas see kehtib ka siis, kui Liira Tolveni kinnistu jääb kaitsealale?",
+    "Kas see kehtib, kui kinnistu asub kaitsealal? Kus elab Liira Tolven?",
+    "Kas see kehtib, kui kinnistu asub kaitsealal ja kes on kinnistu omanik?",
+  ]) assert.equal(containsPrivatePersonLookup(query), true, query);
+});
+
+test("generic protected-area follow-up and filing context keep private queries blocked", () => {
+  for (const query of [
+    "Kas see kehtib ka siis, kui kinnistu jääb kaitsealale? Ostsin äsja metsakinnistu ja tahan talvel osa metsast maha võtta. Kuhu ja kuidas ma sellest riigile teatan?",
+    "Aga kui see asub kaitsealal? Olen metsaomanik. Kuidas esitan metsateatise?",
+    "Kas see kehtib ka siis, kui mu kinnistu asub kaitsealal? Ma olen metsaomanik ja soovin esitada metsateatise. Kuidas ma seda teen?",
+  ]) assert.equal(containsPrivatePersonLookup(query), false, query);
+  for (const query of [
+    "Aga kui see asub kaitsealal? Kuidas esitan Liira Tolveni metsateatise?",
+    "Aga kui Liira Tolveni kinnistu asub kaitsealal? Olen metsaomanik. Kuidas esitan metsateatise?",
+    "Aga kui see asub kaitsealal? Olen metsaomanik. Kuidas esitan metsateatise? Kus elab Liira Tolven?",
+    "Aga kui see asub kaitsealal? Olen metsaomanik. Kuidas esitan metsateatise kinnistul 12345?",
+  ]) assert.equal(containsPrivatePersonLookup(query), true, query);
 });
 
 for (const query of [

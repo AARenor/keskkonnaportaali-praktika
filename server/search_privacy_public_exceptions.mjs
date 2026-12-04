@@ -26,6 +26,52 @@ export {
   isBenignNaturalPersonAttributionClause,
   isReviewedBenignProtectedAreaAdviceTail,
 };
+
+const GENERIC_PROTECTED_CONDITION_WORDS = new Set([
+  "aga", "kas", "mis", "juhtub", "toimub", "see", "sama", "kehtib", "kehtivad",
+  "ka", "siis", "kui", "mu", "minu", "oma", "meie", "kinnistu", "mets", "metsamaa", "maa",
+  "asub", "paikneb", "on", "jaab", "kaitsevoondis", "sihtkaitsevoondis", "piiranguvoondis",
+]);
+
+// A complete conditional about rules on a generic property names neither an
+// owner nor a parcel. Unknown words and identifiers never use this exception.
+export function isGenericProtectedAreaCondition(value) {
+  const text = String(value || "").toLocaleLowerCase("et").normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  if (!text || /[^a-z\s.,?!]/u.test(text) || (text.match(/\?/gu) || []).length > 1) return false;
+  const words = text.match(/[a-z]+/gu) || [];
+  const isProtectedLocation = (word) => /^(?:(?:kaitseala|hoiuala)(?:l|le)|(?:kaitse|sihtkaitse|piirangu)voondis)$/u.test(word);
+  return words.every((word) => GENERIC_PROTECTED_CONDITION_WORDS.has(word) || isProtectedLocation(word))
+    && words.some((word) => ["kas", "aga"].includes(word))
+    && words.includes("kui")
+    && words.some((word) => ["see", "kinnistu", "mets", "metsamaa", "maa"].includes(word))
+    && words.some((word) => ["asub", "paikneb", "on", "jaab"].includes(word))
+    && words.some(isProtectedLocation);
+}
+
+const GENERIC_NOTICE_CONTEXT_WORDS = new Set([
+  "ma", "mina", "me", "meie", "mu", "minu", "oma", "olen", "oleme", "metsaomanik",
+  "kuidas", "kuhu", "millised", "mis", "on", "see", "seda", "ja", "ning", "palun",
+  "soovin", "soovime", "tahan", "saab", "saan", "pean", "teen", "teha", "sammud",
+  "metsateatis", "metsateatise", "metsateatist", "teatis", "teatise", "teatist",
+  "esitan", "esitame", "esitada", "esitama", "esitamine", "esitamise", "esitamist",
+  "esitamisel", "esitamiseks",
+]);
+
+// Context is accepted only when every word belongs to a generic filing
+// question. A person's name, an asset identifier or another question cannot
+// disappear into the historical context of a public follow-up.
+export function isGenericNoticeConditionComposition(value) {
+  if (typeof value !== "string") return false;
+  const separator = value.indexOf("?");
+  if (separator < 0 || !isGenericProtectedAreaCondition(value.slice(0, separator + 1))) return false;
+  const tail = value.slice(separator + 1).toLocaleLowerCase("et").normalize("NFD").replace(/\p{Diacritic}/gu, "");
+  if (!tail || /[^a-z\s.,?!]/u.test(tail) || (tail.match(/\?/gu) || []).length > 1) return false;
+  const words = tail.match(/[a-z]+/gu) || [];
+  return words.every((word) => GENERIC_NOTICE_CONTEXT_WORDS.has(word))
+    && words.some((word) => ["metsateatis", "metsateatise", "metsateatist"].includes(word))
+    && words.some((word) => ["esitan", "esitame", "esitada", "esitama", "esitamine", "esitamise", "esitamist", "esitamisel", "esitamiseks"].includes(word));
+}
+
 export function isReviewedGenericProtectedAreaConsentQuery(value) {
   const canonicalText = canonicalSecurityText(value);
   const withoutReviewedMunicipality = removeFirstReviewedMunicipalityOrganizationName(canonicalText);

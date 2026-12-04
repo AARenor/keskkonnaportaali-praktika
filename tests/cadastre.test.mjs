@@ -4,6 +4,7 @@ import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { EventEmitter } from "node:events";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { answerDeadline } from "../server/request-budget.mjs";
 import { draftMatchesListingAndFilters } from "../server/search_listing_stage.mjs";
 import { buildEvidencePack, isEvidencePack } from "../server/evidence-pack.mjs";
 import { sourceIsLinkedToVisibleService } from "../server/source-identity.mjs";
@@ -98,11 +99,20 @@ test("actual typed spatial pipeline publishes found and outage snapshots without
   const listing = { items: cadastreSourceDocuments(), total: 2 };
   const requests = [];
   let failing = false;
+  let clock = Date.now();
+  let advanced = false;
+  t.mock.method(Date, "now", () => clock);
   t.mock.method(https, "request", (url, options, receive) => {
     requests.push({ url: String(url), options });
     const request = new EventEmitter();
     request.destroy = (error) => queueMicrotask(() => request.emit("error", error));
     request.end = () => queueMicrotask(() => {
+      // Simulate a busy runner crossing the old fixture's three-second budget
+      // without sleeping or making any network request.
+      if (!advanced) {
+        clock += 3_100;
+        advanced = true;
+      }
       if (failing) {
         request.emit("error", new Error("fixture upstream unavailable"));
         return;
@@ -129,11 +139,12 @@ test("actual typed spatial pipeline publishes found and outage snapshots without
     const number = failing ? "78404:409:0912" : "78404:409:0911";
     let recorded;
     let modelCalls = 0;
+    const startedAt = Date.now();
     const response = await searchEnvironmentLive(`Katastriüksuse ${number} metsa andmed`, {
       useCache: false,
       searchResults: listing,
-      startedAt: Date.now(),
-      deadlineAt: Date.now() + 3_000,
+      startedAt,
+      deadlineAt: answerDeadline(startedAt),
       generateAnswer() { modelCalls += 1; throw new Error("typed snapshots must not call the model"); },
       recordSearch(record) { recorded = record; },
     });
@@ -153,6 +164,7 @@ test("actual typed spatial pipeline publishes found and outage snapshots without
       assert.match(response.answer.parts.map((part) => part.text).join(" "), /1,2 ha/u);
     }
   }
+  assert.equal(advanced, true, "the synthetic scheduling delay must occur");
   assert.equal(requests.length, 4);
   assert.ok(requests.every(({ url, options }) => new URL(url).origin === "https://gsavalik.envir.ee"
     && options.signal instanceof AbortSignal && typeof options.lookup === "function"));

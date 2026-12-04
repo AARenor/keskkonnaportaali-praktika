@@ -378,6 +378,20 @@ export function currentLawComparisonDescriptions(query, documents = [], { now = 
   return descriptions.every(Boolean) ? descriptions : null;
 }
 
+// A purpose comparison must not silently answer a separate question about
+// timing, quantities, impacts, or another subject in the same clause.
+export function plainPurposeComparisonSubjects(query) {
+  const subjects = comparisonSubjects(query);
+  if (subjects.length !== 2 || !subjects.every((subject) => /raie/u.test(subject))) return [];
+  const intent = analyzeQueryIntent(query);
+  if (!["general", "definition"].includes(intent.intent) || /\d/u.test(query)
+    || asksForDuration(query) || asksForPreciseQuantity(query) || asksForImpact(query)) return [];
+  const subjectRoots = new Set(subjects.flatMap((subject) => queryTerms(subject)));
+  if (queryTerms(query).some((root) => !subjectRoots.has(root)
+    && !["mets", "mille"].includes(root) && !/^(?:vahe|erine|poolest|vordl)/u.test(root))) return [];
+  return subjects;
+}
+
 function comparisonSynthesisDocuments(subjects, documents, maximum) {
   const candidates = [];
   for (const document of documents || []) {

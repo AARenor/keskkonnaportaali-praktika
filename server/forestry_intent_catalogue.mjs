@@ -66,6 +66,17 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     ],
     minimumSupportingDocuments: 1,
   },
+  "forest-felling-maturity": {
+    serviceDocumentIds: ["forest-growth-stage-maturity"],
+    discoveryQueries: ["Metsa korraldamise juhend lisa 3 küps mets kaalutud keskmine küpsusvanus"],
+    evidenceGroups: [
+      ["puud on keskmiselt jõudnud"],
+      ["kaalutud keskmine vanus"],
+      ["kaalutud keskmise küpsusvanusega"],
+      ["mitte puude läbimõõt"],
+      ["ei anna iseenesest raieluba"],
+    ],
+  },
   "fao-fra-definition": {
     serviceDocumentIds: ["fao-fra-terms-2025"],
     discoveryQueries: ["FAO FRA 2025 terms definitions forest growing stock deforestation"],

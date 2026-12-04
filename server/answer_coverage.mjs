@@ -1,7 +1,7 @@
 import { definesLawTerm } from "./law-texts.mjs";
 import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewedAnswerForm } from "./question_wording.mjs";
-import { GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants } from "./search_query_terms.mjs";
+import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants } from "./search_query_terms.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
 const ADMIN_CONTEXT_ROOTS = new Set([
   "tallinn", "tartu", "parnu", "parnumaa", "narva", "viljandi", "rakvere", "voru",
@@ -228,6 +228,9 @@ export function isNonAnswerText(value) {
 
 export function statesAskedTime(query, text) {
   if (!/\bmillal\b/u.test(normalize(query))) return true;
+  // "Millal loetakse mets küpseks?" asks for the classification criterion,
+  // not a calendar date. The reviewed intent separately checks its evidence.
+  if (forestEvidenceIntent(query)?.kind === "forest-felling-maturity") return true;
   return STATED_TIME_PATTERN.test(normalize(text));
 }
 

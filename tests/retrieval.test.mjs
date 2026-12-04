@@ -1853,10 +1853,8 @@ test("an inflected seasonal precipitation follow-up is self-contained", () => {
   assert.equal(contextualRetrievalQuery("kliimamuutuse mõju sademetele Eestis", question, []), question);
 });
 
-test("a generic process duration follows the conversation, but a named new topic does not", () => {
+test("a named permit duration does not inherit the notice filing topic", () => {
   const root = "Kuidas esitada metsateatist?";
-  const followUp = "Kui kaua menetlus kestab?";
-  assert.equal(contextualRetrievalQuery(root, followUp), `${followUp} ${root}`);
   const independent = "Kui kaua kestab veeloa menetlus?";
   assert.equal(contextualRetrievalQuery(root, independent), independent);
 });

@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, before, test } from "node:test";
 import { FOREST_LAWS, refreshForestLaws, resetForestLawsForTests } from "../server/law-texts.mjs";
+import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { createPortalDraft, searchEnvironmentLive } from "../server/pipeline.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { publicSearchListing } from "../server/retrieval_listing.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 
@@ -11,6 +14,10 @@ const lawXml = `<?xml version="1.0"?><oigusakt>
 <paragrahv id="para3"><kuvatavNr>§ 3.</kuvatavNr><paragrahvPealkiri>Mõisted</paragrahvPealkiri>
 <loige><kuvatavNr>(1)</kuvatavNr><tavatekst>Mets on ökosüsteem, mis koosneb metsamaast, sellel kasvavast taimestikust ja seal elunevast loomastikust.</tavatekst></loige>
 <loige><kuvatavNr>(2)</kuvatavNr><tavatekst>Metsamaa on maa, mis vastab vähemalt ühele järgmistest nõuetest: 1) on metsamaa kõlvikuna kantud maakatastrisse; 2) on maatükk pindalaga vähemalt 0,1 hektarit.</tavatekst></loige></paragrahv>
+<paragrahv id="para28"><kuvatavNr>§ 28.</kuvatavNr><paragrahvPealkiri>Raied</paragrahvPealkiri>
+<loige><kuvatavNr>(4)</kuvatavNr><tavatekst>Lubatud on järgmised raied: 1) uuendusraie, mille hulka kuuluvad lage- ja turberaie; 2) hooldusraie, mille hulka kuuluvad valgustusraie, harvendusraie ja sanitaarraie.</tavatekst></loige>
+<loige><kuvatavNr>(6)</kuvatavNr><tavatekst>Uuendusraiet tehakse, et võimaldada metsa uuendamist või uuenemist.</tavatekst></loige>
+<loige><kuvatavNr>(7)</kuvatavNr><tavatekst>Hooldusraiet tehakse: 1) puude valgustingimuste parandamiseks (valgustusraie); 2) metsa väärtuse tõstmiseks, metsa tiheduse ja koosseisu reguleerimiseks ning lähitulevikus väljalangevate puude puidu kasutamise võimaldamiseks (harvendusraie).</tavatekst></loige></paragrahv>
 <paragrahv id="para29"><kuvatavNr>§ 29.</kuvatavNr><paragrahvPealkiri>Lageraie</paragrahvPealkiri>
 <loige><kuvatavNr>(1)</kuvatavNr><tavatekst>Lageraie korral raiutakse raielangilt ühe aasta jooksul raie algusest arvates kõik puud, välja arvatud: 1) seemnepuud ja elujõuline järelkasv; 3) säilikpuud.</tavatekst></loige>
 <loige><kuvatavNr>(4)</kuvatavNr><tavatekst>Lageraie on lubatud puistus, mis vastab seaduses nimetatud tingimustele.</tavatekst></loige></paragrahv></oigusakt>`;
@@ -41,9 +48,10 @@ function fixtures() {
   const directory = officialServiceCatalogueDocuments();
   const law = directory.find((source) => source.id === "law-metsaseadus-para29");
   const forest = directory.find((source) => source.id === "law-metsaseadus-para3");
+  const purposes = directory.find((source) => source.id === "law-metsaseadus-para28");
   const notice = directory.find((source) => source.id === "forest-notice-guidance");
-  assert.ok(law && forest && notice, "the current law and reviewed notice sources are available");
-  return { directory, law, forest, notice };
+  assert.ok(law && forest && notice && purposes, "the current laws and reviewed notice sources are available");
+  return { directory, law, forest, notice, purposes };
 }
 
 function withholdCopy(source) {
@@ -197,4 +205,148 @@ test("filing with review time stays on the existing complete procedure route", a
   const response = await search("Kuidas esitada metsateatist ja kui kaua selle menetlemine kestab?", [notice]);
   assertSteps(response);
   assert.match(textOf(response.answer), /15 tööpäeva/iu);
+});
+
+function assertComparisonAndDuty(response, expectedFirst) {
+  const text = textOf(response.answer);
+  assert.notEqual(response.answer.eyebrow, "Vastust ei leitud");
+  assert.match(text, /harvendusraiet\s+tehakse[\s\S]*väärtuse tõstmiseks[\s\S]*tiheduse ja koosseisu reguleerimiseks/iu);
+  assert.match(text, /uuendusraie[\s\S]*metsa uuendamist või uuenemist/iu);
+  assert.match(text, /metsateatis[\s\S]{0,80}mõlema raie/iu);
+  assert.match(text, /20 tihumeetrit[\s\S]*kinnisasja kohta aastas/iu);
+  assert.doesNotMatch(text, /mõlemal juhul kindlasti|automaatselt lubatud|metsakahjust/iu);
+  assert.match(response.answer.intro, expectedFirst);
+  const purposes = response.sources.find((source) => source.id === "law-metsaseadus-para28");
+  assert.ok(purposes);
+  assert.match(purposes.evidenceExcerpt, /Uuendusraiet tehakse/iu);
+  assert.match(purposes.evidenceExcerpt, /väärtuse tõstmiseks[\s\S]*harvendusraie/iu);
+  const notice = response.sources.find((source) => source.id === "forest-notice-guidance");
+  assert.ok(notice);
+  assert.match(notice.evidenceExcerpt, /Metsateatis esitatakse/iu);
+  assert.match(notice.evidenceExcerpt, /20 tihumeetrit/iu);
+  const claims = [
+    { text: response.answer.intro, citations: response.answer.introCitations },
+    ...response.answer.parts,
+  ];
+  assert.ok(claims.filter((claim) => /harvendusraie|uuendusraie/iu.test(claim.text))
+    .every((claim) => claim.citations.some((citation) => response.sources[citation - 1]?.id === purposes.id)));
+  const duty = claims.find((claim) => /metsateatis[\s\S]{0,80}mõlema raie/iu.test(claim.text));
+  assert.ok(duty?.citations.some((citation) => response.sources[citation - 1]?.id === notice.id));
+  assert.ok(duty?.citations.some((citation) => response.sources[citation - 1]?.id === purposes.id));
+  assert.ok(claims.filter((claim) => /20 tihumeetrit/iu.test(claim.text))
+    .every((claim) => claim.citations.some((citation) => response.sources[citation - 1]?.id === notice.id)));
+}
+
+test("a comparison and notice requirement keep both source-backed purposes and exceptions", async () => {
+  const { purposes, notice } = fixtures();
+  const query = "Mille poolest erineb harvendusraie uuendusraiest ja kas mõlema jaoks on vaja metsateatist?";
+  const response = await search(query, [notice, purposes]);
+  assertComparisonAndDuty(response, /harvendusraie|uuendusraie/iu);
+  assert.equal(response.clarification, null);
+});
+
+test("the reversed notice and comparison preserve the asked order", async () => {
+  const { purposes, notice } = fixtures();
+  const query = "Kas mõlema puhul on metsateatis vajalik? Mis vahe on harvendusraiel ja uuendusraiel?";
+  const response = await search(query, [purposes, notice]);
+  assertComparisonAndDuty(response, /metsateatis[\s\S]{0,80}mõlema raie/iu);
+  assert.equal(response.clarification, null);
+});
+
+test("a notice question naming both comparison subjects retains the same order", async () => {
+  const { purposes, notice } = fixtures();
+  const query = "Kas harvendusraieks ja uuendusraieks on vaja metsateatist? Mille poolest erineb harvendusraie uuendusraiest?";
+  const response = await search(query, [purposes, notice]);
+  assertComparisonAndDuty(response, /metsateatis[\s\S]{0,80}mõlema raie/iu);
+});
+
+test("a notice question naming a different subject does not enter the compound route", async () => {
+  const { purposes, notice } = fixtures();
+  const query = "Kas sanitaarraieks ja uuendusraieks on vaja metsateatist? Mille poolest erineb harvendusraie uuendusraiest?";
+  const draft = await createPortalDraft(query, { deadlineAt: Date.now(), searchResults: { total: 2, items: [purposes, notice] } });
+  assert.notEqual(draft.evidence.compoundIntent, true);
+});
+
+test("a notice requirement with a separate permission clause cannot become a generic rule", async () => {
+  const { purposes, notice } = fixtures();
+  const query = "Mis vahe on harvendusraiel ja uuendusraiel? Kas mõlema puhul on metsateatis vajalik ja see lubatud?";
+  const draft = await createPortalDraft(query, { deadlineAt: Date.now(), searchResults: { total: 2, items: [purposes, notice] } });
+  assert.notEqual(draft.evidence.compoundIntent, true);
+});
+
+test("a missing or wrong comparison subject retains the grounded notice rule only", async () => {
+  const { purposes, notice } = fixtures();
+  const wrongSubject = { ...purposes, content: purposes.content.replaceAll("harvendusraie", "sanitaarraie") };
+  for (const items of [[notice], [notice, wrongSubject]]) {
+    const response = await search("Mis vahe on harvendusraiel ja uuendusraiel ning kas mõlemal on vaja metsateatist?", items);
+    assert.match(textOf(response.answer), /Metsateatis esitatakse/iu);
+    assert.match(textOf(response.answer), /20 tihumeetrit/iu);
+    assert.doesNotMatch(textOf(response.answer), /väärtuse tõstmiseks/iu);
+    assert.match(response.clarification || "", /harvendusraie/iu);
+  }
+});
+
+test("a missing notice source retains both distinct purposes and identifies the gap", async () => {
+  const { purposes } = fixtures();
+  const response = await search("Mis vahe on harvendusraiel ja uuendusraiel ning kas mõlemal on vaja metsateatist?", [purposes]);
+  const text = textOf(response.answer);
+  assert.match(text, /harvendusraie/iu);
+  assert.match(text, /Uuendusraiet tehakse/iu);
+  assert.doesNotMatch(text, /Metsateatis esitatakse/iu);
+  assert.match(response.clarification || "", /metsateatis/iu);
+});
+
+test("the notice conclusion is withheld when its annual exception is not visible", async () => {
+  const { purposes, notice } = fixtures();
+  const incomplete = {
+    ...notice,
+    content: notice.content.replace(/Keskkonnaameti kehtiva juhise järgi võib metsaomanik metsateatist esitamata raiuda kuni 20 tihumeetrit puitu kinnisasja kohta aastas\./u, ""),
+  };
+  const response = await search("Mis vahe on harvendusraiel ja uuendusraiel ning kas mõlemal on vaja metsateatist?", [purposes, incomplete]);
+  assert.match(textOf(response.answer), /harvendusraiet\s+tehakse/iu);
+  assert.doesNotMatch(textOf(response.answer), /metsateatis[\s\S]{0,80}mõlema raie/iu);
+  assert.match(response.clarification || "", /metsateatis/iu);
+});
+
+test("an impact comparison cannot be replaced with a comparison of purposes", async () => {
+  const { purposes, notice } = fixtures();
+  const query = "Mis vahe on harvendusraiel ja uuendusraiel elurikkuse mõjule ning kas mõlemal on vaja metsateatist?";
+  const draft = await createPortalDraft(query, { deadlineAt: Date.now(), searchResults: { total: 2, items: [purposes, notice] } });
+  assert.notEqual(draft.evidence.compoundIntent, true);
+});
+
+test("the public job emits the same cited comparison and notice answer with the model off", async () => {
+  const { purposes, notice } = fixtures();
+  const question = "Mille poolest erineb harvendusraie uuendusraiest ja kas mõlema jaoks on vaja metsateatist?";
+  const items = [notice, purposes];
+  const listing = { total: items.length, page: 1, pageSize: 12, items, evidenceCandidates: items };
+  const events = [];
+  let modelCalls = 0;
+  const run = createSearchJobRun({
+    kind: "search",
+    scope: { question, retrievalQuery: question, page: 1, pageSize: 12, filters: {}, blockedAssessment: null },
+    clientKey: "test",
+    acquireSlot: async () => () => {},
+    listing: async () => listing,
+    answerSearch: (options) => searchEnvironmentLive(question, {
+      ...options,
+      useCache: false,
+      recordSearch: async () => ({ status: "disabled" }),
+      generateAnswer: async () => { modelCalls += 1; throw new Error("model must stay off"); },
+    }),
+    fallbackAnswer: () => ({ answer: { eyebrow: "Vastust ei leitud" }, sources: [] }),
+    blockedPayload: () => ({ searchResults: { items: [] } }),
+    publishListing: publicSearchListing,
+    emptyListing: () => ({ items: [] }),
+    flow: streamListingThenAnswer,
+    listingDeadline: (now) => now + 8_000,
+    listingWindow: () => 1_000,
+    answerDeadline: (now) => now + 8_000,
+  });
+  await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, payload }) });
+  assert.ok(events.some((event) => event.type === "results"));
+  const response = events.find((event) => event.type === "answer")?.payload.result;
+  assert.ok(response);
+  assert.equal(modelCalls, 0);
+  assertComparisonAndDuty(response, /harvendusraie|uuendusraie/iu);
 });

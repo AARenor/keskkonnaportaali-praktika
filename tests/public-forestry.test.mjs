@@ -803,6 +803,93 @@ test("pine and spruce figures retain their observation year in the public answer
   }
 });
 
+test("hectares and stock comparison gives dated cited area and names the missing stock figures", async () => {
+  const directory = officialServiceCatalogueDocuments();
+  for (const query of [
+    "Võrdle männikute ja kuusikute hektareid ning tagavara",
+    "Võrdle männikute ja kuusikute hektareid ning tagavara 2024. aastal.",
+    "Võrdle männikute ja kuusikute hektareid ning kogutagavara",
+    "Võrdle männikute ja kuusikute hektareid ning puidu mahtu",
+    "Võrdle männikute ja kuusikute pindala mahtu hektarites ning puidu mahtu",
+    "Võrdle männikute ja kuusikute hektareid ning kuupmeetreid",
+    "Võrdle männikute ja kuusikute hektareid ning m³",
+  ]) {
+    const visible = rankPublicSearchCandidates(query, directory, {
+      intentDocuments: directory,
+      now: Date.now(),
+    }).slice(0, 12);
+    const plan = selectAnswerEvidence(query, visible);
+    assert.equal(plan?.kind, "pine-versus-spruce");
+    assert.equal(plan?.strong, true);
+    assert.deepEqual(plan?.missingEvidenceRequirements, ["species-stock-values"]);
+    const draft = await createPortalDraft(query, {
+      deadlineAt: Date.now(),
+      searchResults: { total: visible.length, items: visible },
+    });
+    assert.equal(draft.evidence.sourceEvidencePack.complete, false, query);
+    assert.deepEqual(draft.evidence.sourceEvidencePack.missingEvidenceRequirements, ["species-stock-values"], query);
+    const response = await searchEnvironmentLive(query, {
+      deadlineAt: Date.now() + 400,
+      searchResults: { total: visible.length, items: visible },
+      useCache: false,
+    });
+    assert.match(answerText(response), /2024[\s\S]*695,3[\s\S]*431,8/u, query);
+    assert.doesNotMatch(answerText(response), /2025|34,7%|18,3%/u, query);
+    assert.match(response.clarification || response.answer.note, /tagavara[\s\S]*(?:arvväärtus|arvandm)[\s\S]*ei/iu, query);
+    assert.ok(response.answer.introCitations.length, query);
+    const witness = response.sources
+      .filter((source) => response.answer.introCitations.includes(source.citation))
+      .map((source) => source.evidenceExcerpt || "")
+      .join(" ");
+    assert.match(witness, /2024[\s\S]*695,3[\s\S]*431,8/u, query);
+    assertNumericClaimsHaveVisibleWitnesses(response, query);
+  }
+  const query = "Võrdle männikute ja kuusikute hektareid ning tagavara";
+  const withoutArea = directory.filter((source) => source.id !== "forest-area");
+  const visible = rankPublicSearchCandidates(query, withoutArea, {
+    intentDocuments: withoutArea,
+    now: Date.now(),
+  }).slice(0, 12);
+  assert.equal(selectAnswerEvidence(query, visible)?.strong, false);
+  const response = await searchEnvironmentLive(query, {
+    deadlineAt: Date.now() + 400,
+    searchResults: { total: visible.length, items: visible },
+    useCache: false,
+  });
+  assert.equal(usedCitations(response).size, 0);
+  assert.doesNotMatch(answerText(response), /695,3|431,8/u);
+});
+
+test("hectare-only comparison is complete and does not ask for stock", async () => {
+  const directory = officialServiceCatalogueDocuments();
+  for (const query of [
+    "Võrdle männikute ja kuusikute hektareid",
+    "Võrdle männikute ja kuusikute pindala mahtu hektarites",
+  ]) {
+    const visible = rankPublicSearchCandidates(query, directory, {
+      intentDocuments: directory,
+      now: Date.now(),
+    }).slice(0, 12);
+    const plan = selectAnswerEvidence(query, visible);
+    assert.equal(plan?.strong, true, query);
+    assert.deepEqual(plan?.missingEvidenceRequirements, [], query);
+    const draft = await createPortalDraft(query, {
+      deadlineAt: Date.now(),
+      searchResults: { total: visible.length, items: visible },
+    });
+    assert.equal(draft.evidence.sourceEvidencePack.complete, true, query);
+    const response = await searchEnvironmentLive(query, {
+      deadlineAt: Date.now() + 400,
+      searchResults: { total: visible.length, items: visible },
+      useCache: false,
+    });
+    assert.match(answerText(response), /2024[\s\S]*695,3[\s\S]*431,8/u, query);
+    assert.doesNotMatch(response.clarification || response.answer.note, /tagavara/iu, query);
+    assert.ok(response.answer.introCitations.length, query);
+    assertNumericClaimsHaveVisibleWitnesses(response, query);
+  }
+});
+
 test("species comparisons never substitute a different year or an unverified hectare value", async () => {
   const directory = officialServiceCatalogueDocuments();
   for (const query of [
@@ -810,6 +897,8 @@ test("species comparisons never substitute a different year or an unverified hec
     "Võrdle männi ja kuuse metsamaa pindala 2024 ja 2025. aastal.",
     "Kui suur oli männi ja kuuse metsamaa pindala hektarites 2025. aastal?",
     "Kui suur on männi ja kuuse tagavara?",
+    "Võrdle männikute ja kuusikute kogutagavara",
+    "Võrdle männikute ja kuusikute puidu mahtu",
   ]) {
     const visible = rankPublicSearchCandidates(query, directory, {
       intentDocuments: directory,

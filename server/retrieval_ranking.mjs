@@ -1,4 +1,4 @@
-import { definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
+import { currentForestLawDocuments, currentLawPurposeDescription, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
@@ -26,7 +26,7 @@ import {
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
 } from "./search_privacy_public_exceptions.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { currentLawComparisonDescriptions, scoreDocument, splitTextPassages } from "./search_evidence.mjs";
+import { currentLawComparisonDescriptions, plainPurposeComparisonSubjects, scoreDocument, splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, sourceCanSupportPublicCitation, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
 import { isStatisticsHazardousWasteQuery, isStatisticsTotalWasteRecoveryQuery, isStatisticsWastewaterBht7Query, isStatisticsWaterAbstractionQuery } from "./statistics.mjs";
@@ -204,13 +204,19 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
     };
   }
   const queryYear = requestedQueryYear(query);
+  let partialSpeciesStockComparison = false;
   if (intent.kind === "pine-versus-spruce") {
-    const text = normalize(query);
+    const text = normalize(String(query).normalize("NFKC"));
     const years = [...new Set(text.match(/\b(?:19|20)\d{2}\b/gu) || [])];
     const wantsHectares = /\bhektar\w*\b/u.test(text);
-    const wantsStock = /\b(?:tagavar|puiduvar|metsavar|puidumaht|tihumeet)\w*\b|\bm3\b/u.test(text);
+    const wantsArea = wantsHectares || /\bpindala\w*\b/u.test(text);
+    const volumeMentioned = /\b(?:maht|mahu)\w*\b/u.test(text);
+    const volumeAsArea = /\b(?:pindal|hektar)\w*\s+(?:maht|mahu)\w*\b|\b(?:maht|mahu)\w*\s+(?:pindal|hektar)\w*\b/u.test(text);
+    const wantsStock = textHasQueryRoot(text, "tagavara")
+      || /\b(?:puiduvar|metsavar|puidumah|kogumah|tihumeet|kuupmeet)\w*\b|\b(?:m3|tm)\b/u.test(text)
+      || (volumeMentioned && (!volumeAsArea || textHasQueryRoot(text, "puidu") || textHasQueryRoot(text, "puit")));
     if (years.length > 1 || years.some((year) => year !== "2024" && year !== "2025")
-      || (wantsHectares && years.includes("2025")) || wantsStock) {
+      || (wantsHectares && years.includes("2025")) || (wantsStock && !wantsArea)) {
       return {
         kind: intent.kind,
         strong: false,
@@ -225,6 +231,7 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
         reason: "species-comparison-year-unit-evidence-required",
       };
     }
+    partialSpeciesStockComparison = wantsStock && wantsArea;
   }
   const eligibleDocuments = (documents || []).filter((document) => sourceCanSupportPublicCitation(document).eligible);
   const edition = measurementEdition(query, eligibleDocuments, rankingOptions.now);
@@ -448,7 +455,7 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
       missingEvidenceGroups: [...uncovered],
       missingEvidenceRequirements: intent.requiresQueryBoundObservation
         ? ["query-bound-locality-year-unit"]
-        : [],
+        : partialSpeciesStockComparison ? ["species-stock-values"] : [],
     };
   }
   const candidates = rankedDocuments
@@ -1469,9 +1476,53 @@ export function rankPublicSearchCandidates(query, documents = [], {
   ).filter(publicSourceAllowed);
   retainOverviewPlan(result, query, forestry.plan, rankingOptions.sort || "relevance");
   const clauses = splitIndependentQuestions(query);
-  if (clauses) return withCompoundFocusedLawSections(clauses, result, available, rankingOptions);
+  if (clauses) {
+    const focused = withCompoundFocusedLawSections(clauses, result, available, rankingOptions);
+    return withCurrentLawPurposeCandidates(clauses, focused, available, rankingOptions);
+  }
   const focused = withFocusedLawSection(query, result, available);
   return withCurrentLawComparisonCandidates(query, focused, available, rankingOptions);
+}
+
+function withCurrentLawPurposeCandidates(clauses, ranked, available, options) {
+  const comparisons = clauses.map((clause, index) => ({ index, subjects: plainPurposeComparisonSubjects(clause) }))
+    .filter(({ subjects }) => subjects.length === 2);
+  if (comparisons.length !== 1) return ranked;
+  const { index, subjects } = comparisons[0];
+
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const eligible = available.filter((document) => document?._lawSection && resultMatchesFilters(document, options.filters));
+  const descriptions = subjects.map((subject) => currentLawPurposeDescription(subject, eligible, { now }));
+  if (descriptions.some((description) => !description)
+    || descriptions[0].sourceId !== descriptions[1].sourceId
+    || descriptions[0].sourceUrl !== descriptions[1].sourceUrl) return ranked;
+  const purpose = eligible.find((document) => document.id === descriptions[0].sourceId
+    && document.url === descriptions[0].sourceUrl);
+  if (!purpose) return ranked;
+
+  // Whole-query comparison matching can drop the separate notice section.
+  // Restore it only for the paired notice question and only with the complete
+  // current first subsection still present in the permitted visible copy.
+  const otherClause = clauses[1 - index];
+  const currentNotice = currentForestLawDocuments({ now }).find((section) =>
+    section.url === purpose.url.replace(/#para28$/u, "#para41") && section._lawVersionId === purpose._lawVersionId);
+  const noticeParagraph = /^(?:\(1\))[\s\S]*?(?=\s+\(\d+[^)]*\)|$)/u.exec(currentNotice?.content || "")?.[0];
+  const notice = noticeParagraph && /\b(?:metsa|raie)teatis\w*\b/u.test(normalize(otherClause))
+    ? eligible.find((document) => {
+      if (document.id !== currentNotice.id || document.url !== currentNotice.url
+        || document._lawVersionId !== purpose._lawVersionId
+        || document.sourceTier !== "official" || !sourceCanSupportPublicCitation(document, { now }).eligible) return false;
+      const copy = projectSourceCopy(document, { purpose: "evidence", now });
+      return copy.permitted && copy.fields.content?.normalize("NFKC").includes(noticeParagraph.normalize("NFKC"));
+    })
+    : null;
+  const selected = (index === 0 ? [purpose, notice] : [notice, purpose]).filter(Boolean);
+  const reordered = [...selected, ...ranked.filter((document) =>
+    !selected.some((source) => source.id === document.id && source.url === document.url))];
+  for (const key of Object.keys(ranked)) {
+    if (!/^\d+$/u.test(key)) reordered[key] = ranked[key];
+  }
+  return reordered;
 }
 
 

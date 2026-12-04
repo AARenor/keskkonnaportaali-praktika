@@ -4,6 +4,7 @@ import { containsPrivatePersonLookup } from "./search_query_privacy.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { volunteeredNoticeFilingCandidate } from "./notice_query.mjs";
 import { isNeutralElaborationToken, normalize, textHasQueryRoot } from "./search_query_terms.mjs";
 
 const NOTICE_FILING_CONTEXT_TERMS = new Set([
@@ -32,7 +33,8 @@ export function contextualRetrievalQuery(rootQuery, question, previousQuestions 
     return fragment && !contextAssessmentIsBlocked(assessSearchQuery(fragment)) ? fragment : "";
   };
   if (blockedFollowUpAssessment(rootQuery, question, previousQuestions)) return "";
-  const root = safeFragment(rootQuery);
+  const safeRoot = safeFragment(rootQuery);
+  const root = volunteeredNoticeFilingCandidate(safeRoot) || safeRoot;
   const followUp = safeFragment(question);
   const previous = (Array.isArray(previousQuestions) ? previousQuestions : [])
     .map(safeFragment)
@@ -60,7 +62,10 @@ export function contextualRetrievalQuery(rootQuery, question, previousQuestions 
   }
   // A complete question that continues nothing starts a new subject. Everything
   // else keeps the conversation topic, even when it also passes on its own.
-  if (followUp && !isContinuationFollowUp(followUp) && assessSearchQuery(followUp).kind === "answerable") return followUp;
+  if (followUp && !isContinuationFollowUp(followUp)) {
+    const assessment = assessSearchQuery(followUp);
+    if (assessment.kind === "answerable" || assessment.kind.startsWith("live-")) return followUp;
+  }
   let retrievalQuery = "";
   for (const fragment of [followUp, previous.at(-1), root].filter(Boolean)) {
     const candidate = canonicalizePublicSearchQuery([retrievalQuery, fragment].filter(Boolean).join(" "));
@@ -247,7 +252,8 @@ export function conversationContext(rootQuery, previousQuestions = []) {
       ? cleaned
       : "";
   };
-  const root = keepSafeContext(rootQuery);
+  const safeRoot = keepSafeContext(rootQuery);
+  const root = volunteeredNoticeFilingCandidate(safeRoot) || safeRoot;
   const previous = (Array.isArray(previousQuestions) ? previousQuestions : [])
     .map((value) => keepSafeContext(value, true))
     .filter(Boolean)

@@ -498,3 +498,81 @@ test("the asynchronous search job routes keep the search contract", { timeout: 1
     assert.ok(controlLimitHit, "polling must be bounded and eventually answer 429");
   });
 });
+
+test("public jobs separate volunteered owner context from private-person lookups", { timeout: 180_000 }, async (t) => {
+  const port = await resolveTestPort();
+  const origin = `http://127.0.0.1:${port}`;
+  let outputText = "";
+  const child = spawn(process.execPath, ["server/index.mjs"], {
+    cwd: REPOSITORY_ROOT,
+    env: {
+      PATH: process.env.PATH || "",
+      NODE_ENV: "production",
+      PORT: String(port),
+      PROXY_MODE: "direct",
+      PUBLIC_ORIGIN: origin,
+      LLM_ENABLED: "false",
+      AI_MODE_FANOUT_ENABLED: "false",
+      ALL_ENVIRONMENT_SEARCH_ENABLED: "true",
+      MULTILINGUAL_SEARCH_ENABLED: "true",
+      DATABASE_URL: "",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { outputText += chunk; });
+  child.stderr.on("data", (chunk) => { outputText += chunk; });
+  t.after(async () => { await stopChild(child); });
+  await waitForListening(child, () => outputText);
+
+  const ownerRoot = "Ostsin äsja metsakinnistu ja tahan talvel osa metsast maha võtta. Kuhu ja kuidas ma sellest riigile teatan?";
+  const cases = [
+    { public: true, query: ownerRoot },
+    { public: true, query: "Mulle kuulub uus metsakinnistu ja kavatsen sügisel osa metsast maha raiuda. Kuidas ja kuhu pean sellest ametile teada andma?" },
+    { public: true, query: "Ostsin hiljuti ühe metsamaatüki ja plaanin talvel mõned puud maha võtta. Kuidas pean sellest riigile teatama?" },
+    { public: true, query: "Ma soetasin hiljuti väikese metsatüki ja kavatsen talvel veidi raiuda. Kuhu ma peaksin sellest ametile teada andma?" },
+    { public: false, query: "Ostsin Liira Tolveni metsa. Kuhu pean sellest riigile teatama?" },
+    { public: false, query: "Ma ostsin metsa. Kus elab Liira Tolven? Kuidas sellest riigile teatada?" },
+    { public: false, query: "Ma ostsin metsamaa. Mis on Liira Tolveni isikukood? Kuidas ma teatise esitan?" },
+  ];
+  for (const [index, item] of cases.entries()) {
+    const id = `owner-context-job-${index}`;
+    const key = `owner-context-job-key-${index}-12345`;
+    const created = await startJob(port, origin, { id, key, request: { q: item.query } });
+    assert.ok(created.status < 400, `job creation failed: ${created.status}`);
+    const { events } = await drainJob(port, origin, { id, key, budgetMs: 35_000 });
+    const answerEvent = events.find((event) => event.type === "answer");
+    assert.ok(answerEvent, `no answer event for ${item.query}`);
+    const result = answerEvent.result;
+    assert.ok(result?.answer);
+    if (!item.public) {
+      assert.equal(result.answer.title, "Eraisiku andmeid otsing ei kuva", item.query);
+      assert.equal(result.searchResults.items.length, 0, item.query);
+      continue;
+    }
+    const steps = result.answer.parts.filter((part) => part.role === "step");
+    if (item.query === ownerRoot) t.diagnostic(`H2 answer: ${result.answer.intro} ${steps.map((part) => part.text).join(" ")}`);
+    assert.deepEqual(steps.map((part) => part.step), [1, 2, 3, 4], item.query);
+    const guide = result.sources.find((source) => source.id === "forest-notice-guidance");
+    assert.ok(guide, item.query);
+    assert.ok(steps.every((part) => part.citations.includes(guide.citation) && guide.evidenceExcerpt.includes(part.text)), item.query);
+  }
+  const followupId = "owner-context-followup";
+  const followupKey = "owner-context-followup-key-12345";
+  const followupQuestion = "Kas see kehtib ka siis, kui kinnistu jääb kaitsealale?";
+  const created = await startJob(port, origin, {
+    id: followupId,
+    key: followupKey,
+    kind: "follow-up",
+    request: { root_query: ownerRoot, question: followupQuestion, previous_questions: [], previous_answers: [] },
+  });
+  assert.ok(created.status < 400, `follow-up creation failed: ${created.status}`);
+  const { events } = await drainJob(port, origin, { id: followupId, key: followupKey, budgetMs: 35_000 });
+  const answer = events.find((event) => event.type === "answer")?.result?.answer;
+  assert.ok(answer, "no follow-up answer event");
+  assert.notEqual(answer.title, "Eraisiku andmeid otsing ei kuva");
+  assert.notEqual(answer.eyebrow, "Vastust ei leitud");
+  assert.ok((answer.introCitations || []).length || (answer.parts || []).some((part) => part.citations?.length));
+  t.diagnostic(`H4 answer: ${[answer.intro, ...(answer.parts || []).map((part) => part.text)].join(" ")}`);
+});

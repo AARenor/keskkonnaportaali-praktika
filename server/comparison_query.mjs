@@ -20,6 +20,11 @@ function linkedComparisonSubjects(sentence, subjects) {
   // A different domain subject between the verb and this pair means the
   // pair instead contains a qualifier, not the two comparison operands.
   if (subjects.length !== 2 || positions[1] !== positions[0] + 1) return false;
+  // In "erineb A B" the second operand follows the first without a
+  // conjunction. Limit this shape to the complete pair, not a trailing
+  // place, year, or other qualifier.
+  if (/^erine(?:b|vad)$/u.test(words[positions[0] - 1] || "")
+    && positions[1] === words.length - 1) return true;
   const imperative = words.findIndex((word) => /^vordle/u.test(word));
   return imperative >= 0 && imperative < positions[0]
     && !words.slice(imperative + 1, positions[0]).some((word) => queryTerms(word).some(rootIsDomain));
@@ -69,13 +74,15 @@ function isSubstantiveForSubject(passage, subject, subjects) {
     && subjects.some((other) => other !== subject && textHasQueryRoot(word, other)));
   const end = nextSubject < 0 ? words.length : nextSubject;
   const relevant = words.slice(position + 1, end);
-  const predicate = relevant.findIndex(isPredicate);
+  const predicate = relevant.findIndex((word) => word === "tehakse" || isPredicate(word));
   const meaningful = (word) => word.length >= 4 && !GENERIC_COMPARISON_WORDS.has(word)
     && !subjects.some((item) => textHasQueryRoot(word, item));
   if (predicate >= 0) return relevant.slice(predicate + 1).some(meaningful);
   // A passive statement can name the practice as its object after the verb.
   const prefix = words.slice(0, position);
-  return nextSubject < 0 && prefix.some(isPredicate) && prefix.some(meaningful);
+  const purposeSubject = String(passage || "").match(/\(([^()]*)\)\s*[.!?]?\s*$/u)?.[1];
+  const namesPurpose = prefix.includes("tehakse") && purposeSubject && textHasQueryRoot(purposeSubject, subject);
+  return nextSubject < 0 && (prefix.some(isPredicate) || namesPurpose) && prefix.some(meaningful);
 }
 
 // Headings, source-navigation phrases and a shared category alone do not

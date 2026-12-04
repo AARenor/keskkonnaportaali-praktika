@@ -421,6 +421,40 @@ export function currentLawActivityDescription(topic, visibleEvidenceDocuments, {
   return { text, minimumText, sourceId: candidate.id, sourceUrl: candidate.url };
 }
 
+// These are purposes from § 28, not the conditions or a classification of
+// the practices. The thinning point is attached to a shared opening, so keep
+// both original spans for the evidence pack as well as the readable sentence.
+export function currentLawPurposeDescription(topic, visibleEvidenceDocuments = [], { now = Date.now() } = {}) {
+  const form = plainWord(topic).trim();
+  const prefix = form.startsWith("uuendus") ? "uuendus" : form.startsWith("harvendus") ? "harvendus" : "";
+  if (!prefix || !REVIEWED_FORMS_BY_ROOT.get("raie")?.has(form.slice(prefix.length))) return null;
+
+  const state = lawState.get("metsaseadus");
+  if (!usable(state, now)) return null;
+  const current = lawSectionByAnchor(state.documents, "para28");
+  if (!current) return null;
+  const candidate = visibleEvidenceDocuments.find((document) => document.id === current.id
+    && document.url === current.url && document._lawSection && document._lawVersionId === state.versionId
+    && document.sourceTier === "official" && sourceCanSupportPublicCitation(document, { now }).eligible);
+  if (!candidate) return null;
+
+  const permitted = projectSourceCopy(candidate, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS });
+  if (!permitted.permitted || !permitted.fields.content) return null;
+  const paragraphs = sectionSubsections(current.content);
+  const paragraph = (number) => (paragraphs.get(String(number)) || "").replace(/^\(\d+\)\s*/u, "");
+  const purpose = paragraph(prefix === "uuendus" ? 6 : 7);
+  const witnessSpans = prefix === "uuendus"
+    ? [/^Uuendusraiet tehakse, et võimaldada metsa uuendamist või uuenemist\./iu.exec(purpose)?.[0]]
+    : [
+      /^Hooldusraiet tehakse(?=:)/iu.exec(purpose)?.[0],
+      /(?:^|;\s*)2\)\s*([^;.]+\(harvendusraie\))(?=;|\.|$)/iu.exec(purpose)?.[1],
+    ];
+  const visibleBody = permitted.fields.content.normalize("NFKC");
+  if (!witnessSpans.every((span) => span && visibleBody.includes(span.normalize("NFKC")))) return null;
+  const text = prefix === "uuendus" ? witnessSpans[0] : `${witnessSpans.join(" ")}.`;
+  return { text, minimumText: text, witnessSpans, sourceId: candidate.id, sourceUrl: candidate.url };
+}
+
 function focusedForestSection(documents, words, intent) {
   const section = lawSectionByAnchor(documents, "para3");
   if (!section) return null;

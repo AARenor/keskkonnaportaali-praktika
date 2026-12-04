@@ -7,6 +7,7 @@ import {
   MAX_PUBLIC_SEARCH_QUERY_LENGTH,
 } from "./search_query_canonicalization.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
+import { volunteeredNoticeFilingCandidate, volunteeredNoticePrivacyResidual } from "./notice_query.mjs";
 import {
   hasForeignPrivatePersonClause,
   hasUnsupportedPublicProviderResidual,
@@ -49,6 +50,8 @@ import {
   BENIGN_REGULATORY_ATTRIBUTION_SOURCE,
   BENIGN_REGULATORY_CONTEXT_NAME_SOURCE,
   isBenignNaturalPersonAttributionClause,
+  isGenericNoticeConditionComposition,
+  isGenericProtectedAreaCondition,
   isReviewedBenignProtectedAreaAdviceTail,
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
 } from "./search_privacy_public_exceptions.mjs";
@@ -63,6 +66,31 @@ export function containsPrivatePersonLookup(value, {
 } = {}) {
   if (hasForeignPrivatePersonClause(decodeSecurityEscapes(value))) return true;
   const canonicalText = canonicalSecurityText(value);
+  // Both forms must be fully consumed by the public grammar. Names, asset
+  // identifiers, additional questions and unreviewed words cannot be erased.
+  if (isGenericProtectedAreaCondition(value) && isGenericProtectedAreaCondition(canonicalText)) return false;
+  if (isGenericNoticeConditionComposition(value) && isGenericNoticeConditionComposition(canonicalText)) return false;
+  const rawSeparator = typeof value === "string" ? value.indexOf("?") : -1;
+  const canonicalSeparator = canonicalText.indexOf("?");
+  if (rawSeparator >= 0 && canonicalSeparator >= 0
+    && isGenericProtectedAreaCondition(value.slice(0, rawSeparator + 1))
+    && isGenericProtectedAreaCondition(canonicalText.slice(0, canonicalSeparator + 1))) {
+    const rawContext = value.slice(rawSeparator + 1).trim();
+    const canonicalContext = canonicalText.slice(canonicalSeparator + 1).trim();
+    if (volunteeredNoticeFilingCandidate(rawContext)
+      && volunteeredNoticeFilingCandidate(canonicalContext)) {
+      return containsPrivatePersonLookup(rawContext, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix })
+        || containsPrivatePersonLookup(canonicalContext, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix });
+    }
+  }
+  const volunteered = volunteeredNoticeFilingCandidate(value);
+  if (volunteered && volunteered === volunteeredNoticeFilingCandidate(canonicalText)) {
+    const rawResidual = volunteeredNoticePrivacyResidual(value);
+    const canonicalResidual = volunteeredNoticePrivacyResidual(canonicalText);
+    if (rawResidual === null || canonicalResidual === null) return true;
+    return containsPrivatePersonLookup(rawResidual, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix })
+      || containsPrivatePersonLookup(canonicalResidual, { allowReviewedPublicClauseComposition, allowReviewedCountyRequestPrefix });
+  }
   // "Tahaks teada et meie pere metsas" is a first-person forest statement.
   // Classify the same text without that opening, so any name or contact field
   // in it still fails.
@@ -268,6 +296,8 @@ export function minimizePublicProviderQuery(value, {
   if (containsUnsafeInstruction(originalQuery)
     || containsPrivatePersonLookup(originalQuery)
     || hasLossyUnicodeForestryAreaResidual(originalQuery)) return "";
+  const volunteered = volunteeredNoticeFilingCandidate(value);
+  if (volunteered && volunteered === volunteeredNoticeFilingCandidate(originalQuery)) return volunteered;
 
   let candidate = "";
   const clauses = splitPublicQueryClauses(originalQuery);

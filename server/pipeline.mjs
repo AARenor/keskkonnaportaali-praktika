@@ -1,6 +1,7 @@
-import { forestLawVersionStamp } from "./law-texts.mjs";
+import { currentLawPurposeDescription, forestLawVersionStamp } from "./law-texts.mjs";
 import { asksOnlyForestAmount, withForestContextChart } from "./forest-series.mjs";
 import { composeHarvestShareResponse } from "./harvest-share.mjs";
+import { composeProtectedNoticeFollowUp } from "./protected_notice_followup.mjs";
 import { withLandUseShareChart } from "./land-use-share.mjs";
 import { readSearchCache, recordSearch } from "./database.mjs";
 import { answerCadastreQuestion } from "./cadastre.mjs";
@@ -80,13 +81,14 @@ import {
   queryTerms,
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
-import { answersAskedDuration, asksForDuration, asksForImpact, assessEvidence, multiSourceSynthesisDocuments, rankedSetCoversSubject } from "./search_evidence.mjs";
-import { projectSourceCopy, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
+import { answersAskedDuration, asksForDuration, asksForImpact, assessEvidence, multiSourceSynthesisDocuments, plainPurposeComparisonSubjects, rankedSetCoversSubject, splitTextPassages } from "./search_evidence.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { queryNeedsFreshness } from "./corpus_query.mjs";
 import { configuredAnswerBudgetMs } from "./request-budget.mjs";
 import { analyzeQueryIntent, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { buildIntentAnswer } from "./answer_templates.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
+import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { readSearchAnswerCache, createSearchAnswerCacheRevision, prepareSearchAnswerCacheResponse, writeSearchAnswerCache } from "./search_cache_stage.mjs";
 import { searchUsageTelemetry } from "./search_usage_projection.mjs";
 import {
@@ -284,6 +286,8 @@ function compoundTemplatePlan(query) {
   const clauses = questions.map((question) => {
     const templateQuery = question.replace(/(?<!\p{L})selleks(?!\p{L})/giu, "").replace(/\s+/gu, " ").trim();
     const analysis = analyzeQueryIntent(templateQuery);
+    const subjects = plainPurposeComparisonSubjects(templateQuery);
+    if (subjects.length === 2) return { question, query: templateQuery, analysis, subject: "comparison", subjects };
     if (["definition", "criteria"].includes(analysis.intent)
       && ["clearcut", "forest"].includes(analysis.topic)
       && supportsIntentConcept(analysis)) {
@@ -298,13 +302,73 @@ function compoundTemplatePlan(query) {
       && analysis.terms.every((term) => ["metsateatis", "esitamine", "ma", "mina"].includes(term))) {
       return { question, query: templateQuery, analysis, subject: "forest_notice" };
     }
+    if (analysis.topic === "forest_notice" && analysis.intent === "conditions" && /^kas\b/iu.test(templateQuery)) {
+      return { question, query: templateQuery, analysis, subject: "notice_requirement" };
+    }
     return null;
   });
   if (clauses.some((clause) => !clause) || clauses[0].subject === clauses[1].subject) return null;
+  const requirement = clauses.find((clause) => clause.subject === "notice_requirement");
+  if (requirement) {
+    const compared = clauses.find((clause) => clause.subject === "comparison");
+    if (!compared) return null;
+    const both = /(?<!\p{L})m[õo]lem\p{L}*(?!\p{L})(?:\s+(?:jaoks|puhul|juhul))?/iu;
+    const explicit = [0, 0];
+    let noticeQuery = requirement.query;
+    if (both.test(noticeQuery)) {
+      noticeQuery = noticeQuery.replace(both, "");
+    } else {
+      noticeQuery = noticeQuery.replace(/\p{L}+/gu, (word) => {
+        const matches = compared.subjects.map((subject, index) => textHasQueryRoot(word, subject) ? index : -1)
+          .filter((index) => index >= 0);
+        if (matches.length !== 1) return word;
+        explicit[matches[0]] += 1;
+        return "";
+      });
+      if (!explicit.every((count) => count === 1)) return null;
+      noticeQuery = noticeQuery.replace(/(?<!\p{L})(?:ja|ning)(?!\p{L})/iu, "");
+    }
+    noticeQuery = noticeQuery.replace(/\s+/gu, " ").trim();
+    if (!/(?<!\p{L})(?:vaja\p{L}*|kohustus\p{L}*|n[õo]utav\p{L}*|tuleb|peab)(?!\p{L})/iu.test(noticeQuery)
+      || /(?<!\p{L})(?:ja|ning|v[õo]i\p{L}*|tohi\p{L}*|luba\p{L}*)(?!\p{L})/iu.test(noticeQuery)) return null;
+    const analysis = analyzeQueryIntent(noticeQuery);
+    const allowed = new Set(["metsateatis", "esitamine", "vajalik", "kohustuslik", "nõutav", "tuleb", "peab"]);
+    if (analysis.topic !== "forest_notice" || analysis.intent !== "conditions"
+      || !analysis.terms.includes("metsateatis")
+      || analysis.terms.some((term) => !allowed.has(term))) return null;
+    requirement.query = noticeQuery;
+    requirement.analysis = analysis;
+  }
   return { query, clauses };
 }
 
+function readablePurpose(description) {
+  const [opening, item] = description.witnessSpans || [];
+  const thinning = String(item || "").match(/^(.*?)\s+ning\s+lähitulevikus väljalangevate puude puidu kasutamise võimaldamiseks\s+\((harvendusraie)\)$/iu);
+  if (opening !== "Hooldusraiet tehakse" || !thinning) return description.text;
+  const subject = thinning[2].charAt(0).toLocaleUpperCase("et") + thinning[2].slice(1);
+  return `${subject}t tehakse ${thinning[1]}.`;
+}
+
 function buildClauseTemplate(clause, sources) {
+  if (clause.subject === "comparison") {
+    const descriptions = clause.subjects.map((subject) => currentLawPurposeDescription(subject, sources));
+    if (descriptions.some((description) => !description)) return null;
+    const claims = descriptions.map((description) => {
+      const source = sources.find((item) => item.id === description.sourceId && item.url === description.sourceUrl);
+      return source?.citation ? { text: readablePurpose(description), citation: source.citation } : null;
+    });
+    if (claims.some((claim) => !claim)) return null;
+    return {
+      eyebrow: "Allikapõhine vastus",
+      title: "Raieviiside eesmärk",
+      intro: claims[0].text,
+      introCitations: [claims[0].citation],
+      parts: [{ title: "", text: claims[1].text, citations: [claims[1].citation] }],
+      note: "",
+      format: "general",
+    };
+  }
   return buildIntentAnswer({
     query: clause.query,
     intent: clause.analysis.intent,
@@ -339,12 +403,41 @@ function selectIntentTemplateDocuments(query, classification, documents = [], co
   return documents.filter((_, index) => citations.has(index + 1));
 }
 
+// Reserve the permitted source windows for both purposes, even when they
+// occupy different parts of the same long statutory section. Other sources,
+// including the notice rule, still share the normal pack and copy limits.
+function compoundEvidencePlan(plan, sources) {
+  const comparison = plan?.clauses.find((clause) => clause.subject === "comparison");
+  if (!comparison) return null;
+  const descriptions = comparison.subjects.map((subject) => currentLawPurposeDescription(subject, sources));
+  if (descriptions.some((description) => !description)) return null;
+  const compact = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const roleWitnesses = {};
+  for (const [index, description] of descriptions.entries()) {
+    const source = sources.find((item) => item.id === description.sourceId && item.url === description.sourceUrl);
+    if (!source) return null;
+    const copy = projectSourceCopy(source, { purpose: "evidence", limit: SOURCE_EVIDENCE_BODY_CHARS });
+    if (!copy.permitted || !copy.fields.content) return null;
+    const windows = splitTextPassages(sanitizeLlmEvidenceText(copy.fields.content)).map(compact);
+    const spans = (description.witnessSpans || []).map((span) => compact(sanitizeLlmEvidenceText(span)));
+    const passages = spans.map((span) => windows.find((window) => window.includes(span)));
+    if (!spans.length || passages.some((passage) => !passage)) return null;
+    roleWitnesses[`compound-purpose-${index + 1}`] = {
+      documentId: source.id,
+      ...sourceEvidenceBinding(source),
+      passages: [...new Set(passages)],
+    };
+  }
+  return { requiredRoles: Object.keys(roleWitnesses), roleWitnesses };
+}
+
 function finalizeCompoundTemplate(draft, plan, query, evidencePack) {
   const resolved = plan.clauses.map((clause) => {
     const template = buildClauseTemplate(clause, draft.sources);
     if (!template) return null;
     const candidate = finalizeVisibleAnswerWitnesses({
       ...draft,
+      query: clause.query,
       answer: template,
       evidence: { ...draft.evidence, answerable: true, intentTemplate: true },
     }, clause.query, evidencePack);
@@ -360,6 +453,28 @@ function finalizeCompoundTemplate(draft, plan, query, evidencePack) {
       || !actual.introCitations?.length || !intactParts || !answerCardAnswersQuery(candidate, clause.query)) return null;
     return actual;
   });
+  const comparisonIndex = plan.clauses.findIndex((clause) => clause.subject === "comparison");
+  const noticeIndex = plan.clauses.findIndex((clause) => clause.subject === "notice_requirement");
+  if (comparisonIndex >= 0 && noticeIndex >= 0 && resolved[comparisonIndex] && resolved[noticeIndex]) {
+    const notice = resolved[noticeIndex];
+    const comparison = resolved[comparisonIndex];
+    const noticeCitations = notice.introCitations;
+    const purposeCitations = [comparison.introCitations, ...comparison.parts.map((part) => part.citations)].flat();
+    const conclusion = "Metsateatis esitatakse üldjuhul mõlema raie kohta.";
+    const candidate = finalizeVisibleAnswerWitnesses({
+      ...draft,
+      query: plan.clauses[noticeIndex].query,
+      answer: { ...notice, intro: conclusion, introCitations: [...new Set([...noticeCitations, ...purposeCitations])] },
+      evidence: { ...draft.evidence, answerable: true, intentTemplate: true },
+    }, plan.clauses[noticeIndex].query, evidencePack);
+    if (candidate.answer.intro === conclusion
+      && noticeCitations.some((citation) => candidate.answer.introCitations.includes(citation))
+      && purposeCitations.some((citation) => candidate.answer.introCitations.includes(citation))
+      && candidate.answer.parts.length === notice.parts.length
+      && answerCardAnswersQuery(candidate, plan.clauses[noticeIndex].query)) {
+      resolved[noticeIndex] = candidate.answer;
+    }
+  }
   const supported = resolved.map((answer, index) => answer ? { answer, index } : null).filter(Boolean);
   if (!supported.length) {
     return {
@@ -389,10 +504,12 @@ function finalizeCompoundTemplate(draft, plan, query, evidencePack) {
     : `Leitud allikad ei kata küsimuse osa „${plan.clauses[missing].question.replace(/[?!.]+$/u, "")}”.`;
   const combined = finalizeVisibleAnswerWitnesses({
     ...draft,
+    query: plan.clauses.find((clause) => clause.subject === "notice_requirement")?.query || draft.query,
     answer,
     clarification,
     evidence: { ...draft.evidence, answerable: true, answerIntent: "compound", intentTemplate: true, compoundIntent: true },
   }, query, evidencePack);
+  combined.query = draft.query;
   // The combined card must retain every independently validated claim.
   if (combined.answer.intro !== answer.intro || combined.answer.parts.length !== answer.parts.length
     || !answerClaimsHaveVisibleWitnesses(combined)) {
@@ -539,6 +656,18 @@ export async function createPortalDraft(query, {
       }
     : conventionalQuality;
 
+  // A species comparison needs its own year and unit witness. A general
+  // forestry overview cannot replace it when that source is unavailable.
+  const missingSpeciesWitness = plannedEvidence?.kind === "pine-versus-spruce" && !plannedEvidence.strong;
+  if (missingSpeciesWitness) {
+    quality.strong = false;
+    quality.answerable = false;
+    quality.broad = false;
+    quality.directDocumentId = null;
+    quality.broadDocumentId = null;
+    quality.supportingDocumentIds = [];
+  }
+
   if (mandateOrganizationQuery && !plannedMandateOk) {
     quality.strong = false;
     quality.answerable = false;
@@ -555,7 +684,7 @@ export async function createPortalDraft(query, {
     : null;
   const lawOnlyAnswer = Boolean(directAnswerDocument?._lawSection
     || /riigiteataja\.ee/iu.test(String(directAnswerDocument?.url || "")));
-  const synthesisDocuments = !forestBalance
+  const synthesisDocuments = !forestBalance && !missingSpeciesWitness
     && (quality.answerable !== true || (lawOnlyAnswer && asksForImpact(retrievalQuery)))
     ? multiSourceSynthesisDocuments(retrievalQuery, reranked) || []
     : [];
@@ -733,6 +862,9 @@ export async function createPortalDraft(query, {
   } else if (officialForestryFallback) {
     draft.answer = officialForestryFallback;
     draft.evidence.syntheticFallback = "official-forestry-evidence";
+    if (plannedEvidence.missingEvidenceRequirements?.includes("species-stock-values")) {
+      draft.clarification = "Männikute ja kuusikute tagavara arvväärtusi ei saanud kasutatud allikaväljavõttest kontrollida.";
+    }
     // Keep this marker aligned with final card validation. A narrower lexical
     // check can withdraw an answer the final gate already accepts.
     if (!answerCardAnswersQuery(draft, retrievalQuery)) {
@@ -831,7 +963,7 @@ export async function createPortalDraft(query, {
   const evidencePack = buildEvidencePack({
     sources: draft.sources,
     query: retrievalQuery,
-    plan: compoundPlan ? null : currentLawComparisonEvidencePlan(draft) || packPlan,
+    plan: compoundPlan ? compoundEvidencePlan(compoundPlan, draft.sources) : currentLawComparisonEvidencePlan(draft) || packPlan,
   });
   draft.evidence.sourceEvidencePack = evidencePack;
   const finalized = compoundPlan
@@ -1079,6 +1211,9 @@ async function searchWithinBudget(cleanQuery, {
     now: startedAt,
   }) || composeWasteFacilitiesNavigationResponse(cleanQuery, searchResults?.items, {
     total: searchResults?.total,
+  }) || composeProtectedNoticeFollowUp(cleanQuery, conversationContext, searchResults?.items, {
+    total: searchResults?.total,
+    now: startedAt,
   }) || composeTopicDataOverviewResponse(retrievalQuery, searchResults?.items, {
     total: searchResults?.total,
     publicQuery: cleanQuery,
@@ -1157,7 +1292,15 @@ async function searchWithinBudget(cleanQuery, {
       ? finalizeVisibleAnswerWitnesses(draft, retrievalQuery, draft.evidence.sourceEvidencePack)
       : attachEvidenceExcerpts(draft, retrievalQuery, draft.evidence.sourceEvidencePack);
   }
-  draft = withoutOffTargetAnswer(draft, retrievalQuery);
+  // The earlier filing question supplies the subject of this continuation;
+  // it is not a request to repeat the filing procedure. This exception is
+  // limited to the source-bound composer after visible claims were checked.
+  const relevanceQuery = draft.evidence?.kind === "protected-notice-followup"
+    && draft.evidence.sourceEvidencePack?.complete === true
+    && draft.sources?.some((source) => source.id === "forest-register-workflow")
+    && answerClaimsHaveVisibleWitnesses(draft)
+    ? cleanQuery : retrievalQuery;
+  draft = withoutOffTargetAnswer(draft, relevanceQuery);
   draft.generatedAt = new Date().toISOString();
   const evidencePack = draft.evidence?.sourceEvidencePack;
   const canGenerate = shouldGenerateGroundedAnswer(draft) && evidencePack?.complete === true
