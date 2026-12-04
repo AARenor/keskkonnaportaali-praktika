@@ -1,4 +1,5 @@
 import { splitTextPassages } from "./search_evidence.mjs";
+import { parentheticalAcronymDefinition } from "./source_term_alias.mjs";
 
 const RELATION_FAMILIES = Object.freeze([
   {
@@ -297,11 +298,9 @@ function embeddedRelativeNamedClauses(passage, knownEntities = []) {
 }
 
 function acronymDefinitionClauses(passage) {
-  const definition = passage.match(/^(?<name>\p{Lu}[\p{L}\p{M}-]+(?:\s+[\p{Ll}][\p{L}\p{M}-]+){1,7})\s*\((?<acronym>\p{Lu}{2,12})(?:;\s*ingl\s+[\p{L}\p{M}, .-]+)?\)\s+(?<predicate>(?:on|is|are)\b[\s\S]+)$/u);
+  const definition = parentheticalAcronymDefinition(passage);
   if (!definition) return [passage];
-  // The parenthetical name binds one acronym to its expansion in this same
-  // passage. Translated aliases are not independent named propositions.
-  const { name, acronym, predicate } = definition.groups;
+  const { name, acronym, predicate } = definition;
   return [`${acronym} tähendab ${name}.`, `${acronym} ${predicate}`];
 }
 
@@ -967,6 +966,101 @@ function hasNonExactLoginInstruction(claim, passages) {
   return passages.some((passage) => loginInstruction.test(String(passage || "")));
 }
 
+const COMPARATIVE_DEGREE = /(?<!\p{L})(?:parem|halvem|kõrgem|madalam|suurem|väiksem|rohkem|vähem)(?:a(?:d|t|l|le|s|st|ks)?|aid|te(?:l|le|s|st)?)?(?!\p{L})/iu;
+const COMPARATIVE_OUTCOME = /(?<!\p{L})(?:tähend(?:ab|avad|as|aks|a)|näit(?:ab|avad|as|aks|a)|viita(?:b|vad|s|ks)|kaasne(?:b|vad|s)|seostu(?:b|vad|s)|tuleneb|toob\s+kaasa)(?!\p{L})/iu;
+
+function claimsComparativeDependency(sentence) {
+  const text = sentence.normalize("NFKC");
+  const clauses = text.split(",");
+  // Correlatives make an ordered assertion even when their adjectives are
+  // outside the simple higher/lower vocabulary.
+  if (clauses.some((clause, index) => /^\s*seda\s/iu.test(clause)
+    && /(?<!\p{L})mida\s/iu.test(clauses[index - 1] || ""))) return true;
+  return COMPARATIVE_DEGREE.test(text)
+    && (COMPARATIVE_OUTCOME.test(text) || /(?<!\p{L})kui\s/iu.test(text));
+}
+
+const CAUSE_JOIN = /(?<!\p{L})(?:sest|kuna|mistõttu|seetõttu|tõenäoliselt\s+tingitud|tingitud|because|therefore|due\s+to)(?!\p{L})/iu;
+const MEASUREMENT_ACTION = /(?<!\p{L})(?:mõõ(?:da(?:b|vad|ma)|de(?:takse|ti|tud)|da)|loenda(?:b|vad|takse|ti|tud|ma)|inventeer(?:ib|ivad|itakse|iti|itud|ima)|kaardista(?:b|vad|takse|ti|tud|ma)|measur(?:e|es|ed|ing)|count(?:s|ed|ing)?|survey(?:s|ed|ing)?)(?!\p{L})/iu;
+const SAMPLE_FRAME = /^(?:valikuur|lausinventuur|lausinventeer|valim|sample|census)/u;
+const UNIVERSAL_UNIT = /^(?:kõiki?|kõikide|kõigi|kõikidel|kõigile|iga|igat|igale|all|each|every)$/u;
+const SELECTED_UNIT = /^(?:valitud|juhuslikult|selected|sampled)$/u;
+const MEASUREMENT_FRAME_WORD = /^(?:üleriigiliselt|riiklikult|across|nationally|nationwide|in|through|during|the|käigus|raames|alusel|teel|poolt|mille|mis|wherein|which)$/u;
+const MEASUREMENT_CLAUSE_JOIN = /(?<=\s)(?:ja|ning|and|kuid|aga|but|samas)(?=\s)|,/iu;
+
+function sameUnorderedRoots(left, right) {
+  return left.length === right.length && left.every((root) => right.includes(root));
+}
+
+function causeSides(sentence) {
+  const marker = CAUSE_JOIN.exec(sentence);
+  return marker ? [
+    contentRoots(sentence.slice(0, marker.index)),
+    contentRoots(sentence.slice(marker.index + marker[0].length)),
+  ] : null;
+}
+
+function measurementBinding(clause, action, methods) {
+  const start = action.index;
+  const end = start + action[0].length;
+  const before = clause.slice(0, start);
+  const after = clause.slice(end);
+  const firstAfter = end + after.length - after.trimStart().length;
+  const namedActors = namedEntities(clause).filter(({ index, end: actorEnd }) => index === firstAfter
+    || (index < start && !/^\s+(?:käigus|raames|alusel)\b/iu.test(clause.slice(actorEnd, start))));
+  const actors = namedActors.map(({ canonical }) => canonical);
+  const words = (value) => (value.match(/[\p{L}\p{M}]+/gu) || []).map(normalizedWord);
+  const tokens = words(after);
+  const scope = (word) => UNIVERSAL_UNIT.test(word) || SELECTED_UNIT.test(word);
+  const actionWord = normalizedWord(action[0]);
+  const passive = /(?:takse|ti|tud)$/u.test(actionWord) || /\b(?:was|were|is|are)\s*$/iu.test(before);
+  const beforeTokens = words(before);
+  const priorScope = passive ? beforeTokens.findIndex(scope) : -1;
+  const objectTokens = priorScope < 0 ? tokens : [...beforeTokens.slice(priorScope), ...tokens];
+  if (!methods.length && !objectTokens.some(scope)) return null;
+  const population = objectTokens.filter(scope).map((word) => UNIVERSAL_UNIT.test(word) ? "all" : "sample");
+  const context = (word) => !scope(word) && !MEASUREMENT_FRAME_WORD.test(word) && !SAMPLE_FRAME.test(word);
+  const removeActors = (value, offset) => {
+    let remaining = value;
+    for (const actor of [...namedActors].reverse()) {
+      if (actor.index < offset || actor.end > offset + value.length) continue;
+      remaining = `${remaining.slice(0, actor.index - offset)} ${remaining.slice(actor.end - offset)}`;
+    }
+    return remaining;
+  };
+  const actorContext = priorScope < 0 ? contentRoots(words(removeActors(before, 0)).filter(context).join(" ")) : [];
+  const object = contentRoots((priorScope < 0 ? words(removeActors(after, end)) : objectTokens).filter(context).join(" "));
+  const roles = [
+    [/^mõõ/iu, "measure"],
+    [/^loenda|^count/iu, "count"],
+    [/^inventeer|^survey/iu, "survey"],
+    [/^kaardista/iu, "map"],
+  ];
+  return { action: roles.find(([pattern]) => pattern.test(actionWord))?.[1], actors, actorContext, methods, population, object };
+}
+
+function measurementBindings(value) {
+  const methods = contentRoots(value).filter((root) => SAMPLE_FRAME.test(root));
+  return value.split(MEASUREMENT_CLAUSE_JOIN).flatMap((clause) => {
+    const action = MEASUREMENT_ACTION.exec(clause);
+    if (!action) return [];
+    const binding = measurementBinding(clause, action, methods);
+    return binding?.object.length ? [binding] : [];
+  });
+}
+
+function measurementsMatch(claim, source) {
+  if (!claim.action || claim.action !== source.action || !sameUnorderedRoots(claim.actors, source.actors)
+    || !sameUnorderedRoots(claim.population, source.population)
+    || !sameUnorderedRoots(claim.methods, source.methods)) return false;
+  // The lexical payload remains scoped to this measurement. Do not recover
+  // a missing group word or an invented actor from a neighboring operation.
+  return sameUnorderedRoots(
+    [...new Set([...claim.actorContext, ...claim.object])],
+    [...new Set([...source.actorContext, ...source.object])],
+  );
+}
+
 
 // An exact procedure sentence is an intact witness, with numbering removed
 // only at the passage start. The body wording and word order stay exact.
@@ -978,6 +1072,21 @@ function hasNonExactLoginInstruction(claim, passages) {
 export function relationshipClaimHasPassageWitness(claim, evidencePassages = []) {
   if (exactIntactProcedurePassage(claim, evidencePassages)) return true;
   if (hasNonExactLoginInstruction(claim, evidencePassages)) return false;
+  for (const sentence of splitTextPassages(claim)) {
+    if (exactIntactProcedurePassage(sentence, evidencePassages)) continue;
+    // Overlap cannot establish direction, outcomes or the population actually
+    // measured. Compare these propositions before the generic token fallback.
+    if (claimsComparativeDependency(sentence)) return false;
+    const cause = causeSides(sentence);
+    if (cause && !evidencePassages.some((passage) => {
+      const source = causeSides(passage);
+      return source && sameUnorderedRoots(cause[0], source[0]) && sameUnorderedRoots(cause[1], source[1]);
+    })) return false;
+    const measurements = measurementBindings(sentence);
+    if (measurements.some((measurement) => !evidencePassages.some((passage) => (
+      measurementBindings(passage).some((source) => measurementsMatch(measurement, source))
+    )))) return false;
+  }
   const clauses = evidencePassages.flatMap(atomicRelationshipClauses);
   const evidenceEntityLexicon = reliableEvidenceEntityLexicon(clauses);
   // A sentence-initial common noun is capitalized by grammar, not named

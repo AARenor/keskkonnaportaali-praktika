@@ -1,7 +1,7 @@
 // Split only explicitly framed questions. A bare conjunction is not a second
 // question: it can instead name another subject or a condition on the first.
-const QUESTION_START = /^(?:(?:palun|lühidalt)[,:]?\s+)?(?:mis|mida|mille|kuidas|kuhu|kes|kas|millal|milline|millised|kui)\b/iu;
-const QUESTION_BOUNDARY = /(?:\?\s*(?:(?:ja|ning)\s+)?|,?\s+(?:ja|ning)\s+)(?=(?:mis|mida|mille|kuidas|kuhu|kes|kas|millal|milline|millised|kui)\b)/giu;
+const QUESTION_START = /^(?:(?:palun|lühidalt)[,:]?\s+)?(?:mis|mida|mille|miks|kuidas|kuhu|kust|kus|kes|kas|millal|milline|millised|kui)\b/iu;
+const QUESTION_BOUNDARY = /(?:\?\s*(?:(?:ja|ning)\s+)?|,?\s+(?:ja|ning)\s+)(?=(?:mis|mida|mille|miks|kuidas|kuhu|kust|kus|kes|kas|millal|milline|millised|kui)\b)/giu;
 const COMPARISON = /(?<!\p{L})(?:vahe|erinev\p{L}*|erineb|võrd\p{L}*|vord\p{L}*)(?!\p{L})/iu;
 const UNSPLIT_COORDINATION = /(?<!\p{L})(?:ja|ning|või)(?!\p{L})/giu;
 const NOTICE_REQUIREMENT = /^kas\b[\s\S]{0,180}(?<!\p{L})(?:metsateatis|metsateatise|metsateatist|raieteatis)\p{L}*(?!\p{L})/iu;

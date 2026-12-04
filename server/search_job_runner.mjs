@@ -16,7 +16,8 @@ import { publicSourceWitnessKey, sourceComparisonWitnessKey, sourceEvidenceBindi
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 import { normalizeSearchFilters } from "./corpus_query.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
-import { minimizePublicProviderQuery } from "./search_query_privacy.mjs";
+import { hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
+import { noticeFilingCandidate } from "./notice_query.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
   ANSWER_SOURCE_PROOF,
@@ -244,7 +245,7 @@ function responseCitationSet(card) {
   return new Set(values);
 }
 
-function sourceMatchesAnswerProof(source, proof, now) {
+function sourceMatchesAnswerProof(source, proof, now, queries) {
   if (!sourceCanSupportPublicCitation(source, { now }).eligible) return false;
   const permission = sourceCopyPermission(source, { purpose: "evidence", now });
   if (!permission.permitted || (permission.binding ?? null) !== proof.policyBinding) return false;
@@ -255,13 +256,21 @@ function sourceMatchesAnswerProof(source, proof, now) {
   };
   if (matches(source)) return true;
   const [projected] = evidenceDocumentsFromListing({ items: [source] }, { now });
-  return Boolean(projected && matches(projected));
+  if (projected && matches(projected)) return true;
+  // Open-question evidence spends the copy budget on a query-selected body,
+  // rather than the listing summary. Reconstruct only the same safe contexts
+  // used by the answer producer, then require the complete admitted snapshot.
+  for (const query of queries) {
+    const [selected] = evidenceDocumentsFromListing({ items: [source] }, { now, query });
+    if (selected && matches(selected)) return true;
+  }
+  return false;
 }
 
 // A public source link is only a membership hint. The opaque proof was issued
 // while the private answer source still had its evidence and publisher policy.
 // Match that proof against the actual ranked source, not a similarly named URL.
-function answerProofMatchesListing(card, rawListing, now) {
+function answerProofMatchesListing(card, rawListing, now, queries) {
   const proof = admittedAnswerSourceProof(card);
   const cited = responseCitationSet(card);
   if (!Object.hasOwn(card, ANSWER_SOURCE_EXPIRY) || !proof || !cited?.size
@@ -277,17 +286,17 @@ function answerProofMatchesListing(card, rawListing, now) {
     if (published.length !== 1 || published[0].id !== entry.id || published[0].url !== entry.url
       || published[0].locator !== entry.locator) return false;
     const samePassage = candidates.filter((source) => sourceComparisonWitnessKey(source) === entry.witnessKey);
-    const linked = entry.serviceSource && sourceMatchesAnswerProof(entry.serviceSource, entry, now)
+    const linked = entry.serviceSource && sourceMatchesAnswerProof(entry.serviceSource, entry, now, queries)
       && sourceIsLinkedToVisibleService(entry.serviceSource, visible);
     if (samePassage.some((source) => {
       const boundRoute = linked && source.evidencePolicy === "route-only"
         && source._answerEvidenceEligible === false
         && sourceIsLinkedToVisibleService(entry.serviceSource, [source]);
-      return !boundRoute && !sourceMatchesAnswerProof(source, entry, now);
+      return !boundRoute && !sourceMatchesAnswerProof(source, entry, now, queries);
     })) return false;
     const direct = samePassage.some((source) => stablePublicResultId(source) === entry.id
       && source.url === entry.url && source.locator === entry.locator
-      && sourceMatchesAnswerProof(source, entry, now));
+      && sourceMatchesAnswerProof(source, entry, now, queries));
     if (!direct && !linked) return false;
   }
   return true;
@@ -296,7 +305,7 @@ function answerProofMatchesListing(card, rawListing, now) {
 // evidenceCandidates is the retained ordered prefix used by the frozen paging
 // window, not the filtered evidence projection. Refuse locations if the
 // currently visible slice does not agree with that prefix.
-function annotateAnswerLocations(card, listing, now) {
+function annotateAnswerLocations(card, listing, now, queries) {
   const { page, pageSize, pageCount, windowId, items, evidenceCandidates } = listing || {};
   if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1
     || !Number.isInteger(pageCount) || pageCount < 1 || typeof windowId !== "string" || !windowId
@@ -316,7 +325,7 @@ function annotateAnswerLocations(card, listing, now) {
     const index = evidenceCandidates.findIndex((candidate) =>
       publicSourceWitnessKey(candidate) === key
       && stablePublicResultId(candidate) === entry.id
-      && sourceMatchesAnswerProof(candidate, entry, now));
+      && sourceMatchesAnswerProof(candidate, entry, now, queries));
     if (index < 0) return source;
     const listingPage = Math.floor(index / pageSize) + 1;
     if (listingPage > 3 || listingPage > pageCount) return source;
@@ -363,14 +372,14 @@ function listingForIndependentAnswer(listing, rawItems, answerBound, now) {
   };
 }
 
-function independentlyProjectAnswerListing(payload, rawListing, now) {
+function independentlyProjectAnswerListing(payload, rawListing, now, queries) {
   const card = payload?.result;
   const rawItems = Array.isArray(rawListing?.items) ? rawListing.items : [];
   if (!card || !admittedAnswerSourceProof(card)) return payload;
   // An admitted proof that contradicts the actual ranked source is not an
   // optimisation miss: no later listing deadline may release that answer.
-  if (!answerProofMatchesListing(card, rawListing, now)) return eventFallback(payload);
-  const locatedCard = annotateAnswerLocations(card, rawListing, now);
+  if (!answerProofMatchesListing(card, rawListing, now, queries)) return eventFallback(payload);
+  const locatedCard = annotateAnswerLocations(card, rawListing, now, queries);
   const answerBound = publicationCopyExpiry(card);
   const nested = card.searchResults;
   const top = payload.searchResults;
@@ -429,6 +438,25 @@ function expiryOptionsFor({ payload, rawListing, now }) {
   return { expiresAt: bound, fallback: eventFallback(payload) };
 }
 
+// Mirror the producer's assessment and retrieval contexts without carrying a
+// private narrative into passage selection or into the replay payload.
+function proofProjectionQueries(kind, scope) {
+  const original = canonicalizePublicSearchQuery(scope.question);
+  if (!original.ok) return [];
+  const cleanQuery = hasVolunteeredOwnerAdvicePreamble(original.query)
+    ? minimizePublicProviderQuery(original.query) : original.query;
+  if (!cleanQuery) return [];
+  const supplied = kind === "follow-up" ? (scope.retrievalQuery ?? cleanQuery) : cleanQuery;
+  const safeSupplied = hasVolunteeredOwnerAdvicePreamble(supplied)
+    ? minimizePublicProviderQuery(supplied) : supplied;
+  const context = canonicalizePublicSearchQuery(safeSupplied);
+  if (!context.ok) return [];
+  const filing = noticeFilingCandidate(cleanQuery);
+  const retrievalQuery = context.query === cleanQuery && filing ? filing : context.query;
+  return [...new Set([context.query, retrievalQuery])]
+    .filter((query) => minimizePublicProviderQuery(query) === query);
+}
+
 /**
  * Build the `run({ signal, emit })` function a job store schedules once.
  *
@@ -473,6 +501,8 @@ export function createSearchJobRun({
       return;
     }
 
+    const projectionQueries = proofProjectionQueries(kind, scope);
+
     let release = () => undefined;
     let admissionReleased = false;
     const releaseAdmission = () => {
@@ -514,7 +544,7 @@ export function createSearchJobRun({
       const emitEvent = (type, payload) => {
         const clock = now();
         const privatePayload = privateReplayPayload(payload, replayPrivacy);
-        const safePayload = independentlyProjectAnswerListing(privatePayload, rawListing, clock);
+        const safePayload = independentlyProjectAnswerListing(privatePayload, rawListing, clock, projectionQueries);
         const options = expiryOptionsFor({ payload: safePayload, rawListing, now: clock });
         const clean = safePayload?.result
           ? { ...safePayload, result: withoutExpirySymbol(safePayload.result) }

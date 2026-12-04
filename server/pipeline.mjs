@@ -15,7 +15,7 @@ import {
 } from "./integrations.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
-import { buildEvidencePack, evidencePackMatchesSources } from "./evidence-pack.mjs";
+import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence } from "./evidence-pack.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
@@ -266,12 +266,11 @@ export function retainSearchPersistence(operation, onBackgroundCleanup) {
 }
 
 export function shouldGenerateGroundedAnswer(draft) {
-  return Boolean(
-    draft?.evidence?.intentTemplate !== true
-    && draft?.sources?.length
-    && ["ranked-search-results", "reviewed-official-source", "broad-grounded-answer"].includes(draft?.evidence?.kind)
-    && draft?.evidence?.answerable === true,
-  );
+  const { evidence, sources } = draft || {};
+  if (!sources?.length || evidence?.answerable !== true) return false;
+  if (evidence.kind === "reviewed-practical-guidance") return evidence.practicalModelCompletion === true;
+  return evidence.intentTemplate !== true
+    && ["ranked-search-results", "reviewed-official-source", "broad-grounded-answer"].includes(evidence.kind);
 }
 
 function reviewedRelatedQuestions(reviewed = [], limit = 6) {
@@ -550,7 +549,7 @@ function rememberValidatedCompoundAnswer(result, query) {
 // Practical guidance consists only of independently admitted, current source
 // spans. Each claim retains its own role witness; a missing or clipped witness
 // leaves that part unanswered rather than borrowing another source's text.
-function composePracticalGuidance(query, retrievalQuery, documents, guidance, total) {
+function composePracticalGuidance(query, retrievalQuery, documents, guidance, total, { allowModel }) {
   if (!guidance?.claims?.length) return null;
   const sourceFor = (claim) => documents.find((source) => source.id === claim.sourceId && source.url === claim.sourceUrl);
   const sources = [...new Set(guidance.claims.map(sourceFor).filter(Boolean))];
@@ -614,7 +613,85 @@ function composePracticalGuidance(query, retrievalQuery, documents, guidance, to
     clarification: missing.length ? `Leitud allikad ei kata: ${missing.join(", ")}.` : null,
     evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true, sourceEvidencePack: pack, practicalSuggestions: suggestions },
   }, retrievalQuery, pack);
-  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : null;
+  if (!answerClaimsHaveVisibleWitnesses(result)) return null;
+  const baseline = rememberValidatedCompoundAnswer(result, retrievalQuery);
+  if (!allowModel || !missing.length) return baseline;
+  const missingFacets = missing.map((label) => guidance.missingFacets?.find((facet) => facet.label === label) || { label });
+  const includesLaw = citesRawLawSection(baseline);
+
+  // Keep the original citations and the narrow visible excerpts for fallback.
+  // Only the model pack gains optional passages from the already ranked set.
+  const sourcesForModel = [...baseline.sources];
+  const seen = new Set(sourcesForModel.map(sourceWitnessKey));
+  for (const source of documents) {
+    if (sourcesForModel.length >= 10) break;
+    if (source.sourceTier !== "official" || source._lawSection) continue;
+    const key = sourceWitnessKey(source);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    sourcesForModel.push({ ...source, citation: sourcesForModel.length + 1 });
+  }
+  const expandedPack = buildEvidencePack({
+    sources: sourcesForModel,
+    query: retrievalQuery,
+    plan: { requiredRoles: Object.keys(pack.roleWitnesses), roleWitnesses: pack.roleWitnesses },
+  });
+  if (!evidencePackMatchesSources(expandedPack, sourcesForModel)) return baseline;
+  const originalPassages = new Set(pack.entries.flatMap(({ content }) => splitTextPassages(content).map(normalize)));
+  const addressesQuestion = (text) => {
+    try {
+      return assertAnswerAddressesQuery(text, retrievalQuery);
+    } catch {
+      return false;
+    }
+  };
+  const baselineText = answerCardText(baseline);
+  const baselineAddressesQuestion = addressesQuestion(baselineText);
+  const hasComplement = expandedPack.entries.some(({ citation, content }) => (
+    !sourcesForModel[citation - 1]?._lawSection && splitTextPassages(content).some((passage) => (
+      !originalPassages.has(normalize(passage)) && !passageDisclaimsEvidence(passage)
+      && (missingFacets.some((facet) => practicalFacetCovered(passage, facet))
+        || (!includesLaw && (addressesQuestion(passage) || (!baselineAddressesQuestion && addressesQuestion(`${baselineText} ${passage}`)))))
+    ))
+  ));
+  if (!hasComplement) return baseline;
+  return {
+    ...baseline,
+    sources: sourcesForModel,
+    evidence: {
+      ...baseline.evidence,
+      practicalModelCompletion: true,
+      sourceEvidencePack: expandedPack,
+      missingFacets,
+    },
+  };
+}
+
+const NEGATED_ACTION_WORDS = new Set(["ei", "pole", "mitte", "ara"]);
+
+function practicalFacetCovered(statement, { requiredGroups, actionWords }) {
+  if (!requiredGroups?.length || !requiredGroups.every((group) => group.some((root) => textHasQueryRoot(statement, root)))) return false;
+  if (!actionWords) return true;
+  // The missing-data clause may be negative ("andmeid ei ole"). The action
+  // itself has to be positive ("telli"), not just a ban or lack of obligation.
+  return statement.split(/[,;:]/u).some((part) => {
+    const words = normalize(part).split(" ");
+    return words.some((word) => actionWords.includes(word)) && !words.some((word) => NEGATED_ACTION_WORDS.has(word));
+  });
+}
+
+function practicalGuidanceContribution(missingFacets, acceptedFields, deterministic, query) {
+  // Only the model fields whose own cited claims survived publication are
+  // passed in. A different sentence or citation can restate the verified
+  // baseline; compare to the narrow public witnesses, not the enlarged pack.
+  const baselineWitnesses = deterministic.sources.map((source) => source.evidenceExcerpt).filter(Boolean);
+  const statements = acceptedFields.flatMap(({ text }) => splitTextPassages(text))
+    .filter((statement) => !passageDisclaimsEvidence(statement)
+      && (missingFacets.some((facet) => practicalFacetCovered(statement, facet))
+        || !baselineWitnesses.some((witness) => claimHasVisibleWitness(statement, witness, statement, query, 0.75))));
+  if (!statements.length) return null;
+  const missing = missingFacets.filter((facet) => !statements.some((statement) => practicalFacetCovered(statement, facet)));
+  return { clarification: missing.length ? `Leitud allikad ei kata: ${missing.map(({ label }) => label).join(", ")}.` : null };
 }
 
 export function retainWitnessedSuggestions(draft, query) {
@@ -663,21 +740,72 @@ function fellingComparisonGap(subjects, supportedKinds, asksPurpose) {
   return `Leitud allikad ei selgita ${detail}.`;
 }
 
-// A narrative may precede an explicit comparison. Only the comparison clause
-// is routed to the reviewed taxonomy; a later independent question remains a
-// visible limitation rather than being answered by the taxonomy alone.
+// Keep a separately framed practical question distinct from the legal
+// comparison. Narrative context is not itself an unanswered question.
 function contextualFellingComparison(query) {
-  const sentences = String(query || "").trim().split(/(?<=[.!?])\s+/u).filter(Boolean);
-  if (sentences.length > 3 || sentences.slice(0, -1).some((sentence) => sentence.includes("?"))) return null;
-  const final = sentences.at(-1) || "";
-  const boundary = /\s+(?:ja|ning)\s+(?=kumb\b)/iu.exec(final);
-  const comparison = boundary ? final.slice(0, boundary.index) : final;
-  const subjects = plainFellingTypeComparisonSubjects(comparison);
-  return subjects.length >= 2 && (sentences.length > 1 || boundary)
-    ? { subjects, contextual: true } : null;
+  const sentences = String(query || "").trim().split(/(?<=[!?])\s+|(?<!\d\.)(?<=\.)\s+/u).filter(Boolean);
+  if (sentences.length > 4) return null;
+  const parts = splitIndependentQuestions(query) || sentences.flatMap((sentence) => {
+    const boundary = /\s+(?:ja|ning)\s+(?=(?:(?:kui\s+(?:palju|suur|kaua|mitu|pikalt))|kumb\p{L}*|milline|millist|mida|miks|kuidas|kus|kust|millal|mis|kas)\b)/iu.exec(sentence);
+    return boundary
+      ? [sentence.slice(0, boundary.index).trim(), sentence.slice(boundary.index + boundary[0].length).trim()]
+      : [sentence];
+  });
+  const comparisons = parts.map((part, index) => ({ index, subjects: plainFellingTypeComparisonSubjects(part) }))
+    .filter(({ subjects }) => subjects.length >= 2);
+  if (comparisons.length !== 1) return null;
+  const { index, subjects } = comparisons[0];
+  const otherQuestions = parts.map((question, partIndex) => ({ question, index: partIndex }))
+    .filter(({ question, index: partIndex }) => partIndex !== index
+      && (/^(?:(?:kui\s+(?:palju|suur|kaua|mitu|pikalt))|kumb\p{L}*|milline|millist|mida|miks|kuidas|kus|kust|millal|mis|kas)\b/iu.test(question) || /\?/u.test(question)));
+  if (otherQuestions.length > 1) return null;
+  return parts.length > 1 ? {
+    subjects,
+    secondary: otherQuestions[0]?.question || "",
+    secondaryFirst: otherQuestions.length > 0 && otherQuestions[0].index < index,
+  } : null;
 }
 
-function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, { contextual = false } = {}) {
+function isFellingSuitabilityQuestion(question) {
+  const text = normalize(question);
+  return /\b(?:kumb\w*|milline|millist)\b/u.test(text)
+    && /\b(?:sob\w*|valida|valiks\w*|eelist\w*|kasut\w*)\b/u.test(text);
+}
+
+function measuredStandDiameter(query) {
+  const matches = [...String(query || "").matchAll(/(?:^|[.!?]\s+)(?:noore\s+)?(?:puistu\s+)?keskmine\s+rinnasdiameeter\s*(?:on|:|=)\s*(\d{1,3}(?:[,.]\d{1,2})?)\s*(?:cm|sentimeetrit)(?!\p{L})/giu)];
+  if (matches.length !== 1) return null;
+  const value = Number(matches[0][1].replace(",", "."));
+  return Number.isFinite(value) && value > 0 ? { value, text: matches[0][1] } : null;
+}
+
+function fellingApplicability(query, secondary, claims, supportedKinds) {
+  if (!isFellingSuitabilityQuestion(secondary)
+    || /\b(?:kaitseal\w*|hoiuala\w*|sihtkaitse\w*|piirang\w*|loodusreservaat\w*|lubat\w*|tohib|urask\w*|metsapoleng\w*)\b/u.test(normalize(query))
+    || !["maintenance-boundary", "lighting-purpose", "thinning-purpose"].every((kind) => supportedKinds.has(kind))) return "";
+  const boundary = claims.find((claim) => claim.kind === "maintenance-boundary")?.text || "";
+  const limits = /valgustusraie\b[^;]*\bkuni\s+(\d{1,3})-sentimeetrilise[^;]*;\s*harvendusraie\b[^;]*\b(\d{1,3})-sentimeetrilise\s+ja\s+suurema/iu.exec(boundary);
+  if (!limits) return "";
+  const lighting = Number(limits[1]);
+  const thinning = Number(limits[2]);
+  const diameter = measuredStandDiameter(query);
+  const caveat = "Võrdle ka raie eesmärki ja muid tingimusi; see ei kinnita konkreetse raie lubatavust.";
+  if (diameter) {
+    const matchesLighting = diameter.value <= lighting;
+    const matchesThinning = diameter.value >= thinning;
+    if (matchesLighting && matchesThinning) {
+      return `Kui puistu keskmine rinnasdiameeter on ${diameter.text} cm, on see mõlema raieliigi kirjelduse piiril. ${caveat}`;
+    }
+    if (matchesLighting !== matchesThinning) {
+      const type = matchesLighting ? "valgustusraie" : "harvendusraie";
+      return `Kui puistu keskmine rinnasdiameeter on ${diameter.text} cm, jääb see ${type} kirjeldatud suurusvahemikku. ${caveat}`;
+    }
+  }
+  const overlap = lighting === thinning ? ` Täpselt ${lighting} cm on mõlema kirjelduse piir.` : "";
+  return `Konkreetse puistu sobivuse hindamiseks mõõda puistu keskmist rinnasdiameetrit ja võrdle raie eesmärki. Valgustusraie kirjeldus on kuni ${lighting} cm; harvendusraie kirjeldus on alates ${thinning} cm.${overlap} ${caveat}`;
+}
+
+function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, { contextual = null } = {}) {
   const asksPurpose = asksForFellingComparisonPurpose(query);
   // The classification and each purpose must come from the same sources
   // that the listing handed to the reader, not the hidden candidate pool.
@@ -686,12 +814,22 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
   const descriptions = currentLawFellingTypeComparisonClaims(subjects, documents);
   const sources = [...new Set(descriptions.map(({ sourceId, sourceUrl }) =>
     documents.find((source) => source.id === sourceId && source.url === sourceUrl)).filter(Boolean))];
+  const secondary = contextual?.secondary || "";
+  const suitability = isFellingSuitabilityQuestion(secondary);
+  const componentGap = secondary
+    ? `Leitud võrdlus ei kata küsimuse osa „${secondary.replace(/[?!.]+$/u, "")}”.`
+    : "";
   const draft = composeSearchResponse(query, sources, {
     answerable: false,
-    clarification: fellingComparisonGap(subjects, new Set(), asksPurpose),
+    clarification: [fellingComparisonGap(subjects, new Set(), asksPurpose), componentGap].filter(Boolean).join(" ") || null,
     evidenceKind: "felling-type-comparison",
     total: Number(listing.total || 0),
   });
+  if (secondary) {
+    draft.evidence.missingFacets = suitability
+      ? [{ label: "sobiv raieviis", requiredGroups: [["rinnasdiameeter", "diameeter"], ["valgustusraie"], ["harvendusraie"], ["eesmark"]] }]
+      : ["järgmine küsimus"];
+  }
   const sourceFor = (description) => draft.sources.find((source) =>
     source.id === description.sourceId && source.url === description.sourceUrl);
   const roleWitnesses = {};
@@ -721,11 +859,13 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
   });
   if (!claims.length) return draft;
   const supportedKinds = new Set(claims.map(({ kind }) => kind));
-  const contextGap = contextual
-    ? supportedKinds.has("maintenance-boundary")
-      ? "Konkreetse puistu sobivuse hindamiseks on vaja selle keskmist rinnasdiameetrit; kirjeldus üksi ei määra raieliiki."
-      : "Konkreetse puistu sobivust ei saa ainult nende mõistete võrdluse põhjal otsustada."
+  const contextGap = secondary
+    ? fellingApplicability(query, secondary, claims, supportedKinds)
+      || (suitability && !/\b(?:kaitseal\w*|hoiuala\w*|sihtkaitse\w*|piirang\w*|lubat\w*|tohib)\b/u.test(normalize(query))
+        ? "Konkreetse puistu sobivust ei saa ainult nende mõistete võrdluse põhjal otsustada."
+        : componentGap)
     : "";
+  const comparisonGap = fellingComparisonGap(subjects, supportedKinds, asksPurpose);
   const displayedClaims = supportedKinds.has("maintenance-boundary")
     ? claims.filter(({ kind }) => kind !== "lighting-family" && kind !== "thinning-family")
     : claims;
@@ -733,7 +873,7 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
   const result = attachEvidenceExcerpts({
     ...draft,
     answer: {
-      eyebrow: "Allikapõhine vastus",
+      eyebrow: comparisonGap || contextGap ? "Osaline vastus" : "Allikapõhine vastus",
       title: draft.answer.title,
       intro: intro.text,
       introCitations: intro.citations,
@@ -741,10 +881,97 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
       note: "",
       format: "compound",
     },
-    clarification: [fellingComparisonGap(subjects, supportedKinds, asksPurpose), contextGap].filter(Boolean).join(" ") || null,
-    evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: true },
+    clarification: [comparisonGap, contextGap].filter(Boolean).join(" ") || null,
+    evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: !secondary, fellingComparisonGap: comparisonGap },
   }, retrievalQuery, pack);
   return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : draft;
+}
+
+// An independently framed question can use the normal deterministic evidence
+// route, but only against the same visible listing and without fetching more
+// material. Keep the already witnessed comparison if the other answer fails.
+async function completeFellingComparison(baseline, contextual, retrievalQuery, listing, options) {
+  const question = contextual?.secondary;
+  const originalPack = baseline.evidence?.sourceEvidencePack;
+  if (!question || baseline.evidence?.answerable !== true || !originalPack?.complete
+    || /\b(?:kumb\w*|molem\w*|nende|neil|neid|selle|seda|need)\b/u.test(normalize(question))
+    || assessSearchQuery(question).kind !== "answerable") return baseline;
+  const visible = listing.items || [];
+  const independent = await createPortalDraft(question, {
+    ...options,
+    deadlineAt: Date.now(),
+    retrievalQuery: question,
+    searchResults: { ...listing, items: visible, evidenceCandidates: visible },
+  });
+  if (independent.evidence?.answerable !== true || independent.clarification
+    || !independent.answer?.intro || independent.answer.eyebrow === NO_ANSWER_EYEBROW
+    || !draftMatchesListingAndFilters(independent, listing, listing.appliedFilters || {})
+    || !answerCardAnswersQuery(independent, question) || !answerClaimsHaveVisibleWitnesses(independent)
+    || !givesAskedAmount(question, answerCardText(independent))
+    || !namesAskedAgeClass(question, answerCardText(independent))) return baseline;
+  try {
+    if (!assertAnswerAddressesQuery(answerCardText(independent), question)) return baseline;
+  } catch {
+    return baseline;
+  }
+
+  const cited = new Set([
+    ...(independent.answer.introCitations || []),
+    ...(independent.answer.parts || []).flatMap((part) => part.citations || []),
+  ]);
+  if (!cited.size) return baseline;
+  const sources = [...baseline.sources];
+  const citations = new Map();
+  const roleWitnesses = { ...originalPack.roleWitnesses };
+  for (const citation of cited) {
+    const source = independent.sources.find((item) => item.citation === citation);
+    const key = source && sourceWitnessKey(source);
+    const witness = source && lawDescriptionWitness({ minimumText: source.evidenceExcerpt }, source);
+    if (!key || !witness) return baseline;
+    let target = sources.find((item) => sourceWitnessKey(item) === key);
+    if (target && sourceEvidenceBinding(target).snapshotHash !== sourceEvidenceBinding(source).snapshotHash) return baseline;
+    if (!target) {
+      if (sources.length >= 10) return baseline;
+      target = { ...source, citation: sources.length + 1 };
+      sources.push(target);
+    }
+    citations.set(citation, target.citation);
+    roleWitnesses[`independent-question-${citation}`] = witness;
+  }
+  const pack = buildEvidencePack({
+    sources,
+    query: retrievalQuery,
+    plan: { requiredRoles: Object.keys(roleWitnesses), roleWitnesses, requiredOnly: true },
+  });
+  if (!pack.complete || !evidencePackMatchesSources(pack, sources)) return baseline;
+  const mapCitations = (values) => (values || []).map((citation) => citations.get(citation)).filter(Boolean);
+  const extraParts = (independent.answer.parts || []).map((part) => ({ ...part, citations: mapCitations(part.citations) }));
+  const extraIntro = {
+    title: "",
+    text: independent.answer.intro,
+    citations: mapCitations(independent.answer.introCitations),
+  };
+  const comparisonIntro = { title: "", text: baseline.answer.intro, citations: baseline.answer.introCitations };
+  const comparisonGap = baseline.evidence.fellingComparisonGap;
+  const answer = contextual.secondaryFirst ? {
+    ...baseline.answer,
+    intro: extraIntro.text,
+    introCitations: extraIntro.citations,
+    parts: [...extraParts, comparisonIntro, ...(baseline.answer.parts || [])],
+  } : {
+    ...baseline.answer,
+    parts: [...(baseline.answer.parts || []), extraIntro, ...extraParts],
+  };
+  answer.eyebrow = comparisonGap ? "Osaline vastus" : "Allikapõhine vastus";
+  answer.note = [baseline.answer.note, independent.answer.note].filter(Boolean).join(" ");
+  const result = attachEvidenceExcerpts({
+    ...baseline,
+    sources,
+    answer,
+    clarification: comparisonGap || null,
+    evidence: { ...baseline.evidence, sourceEvidencePack: pack, missingFacets: [], compoundIntent: true },
+  }, retrievalQuery, pack);
+  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : baseline;
 }
 
 function composeRegenerationLawFallback(query, retrievalQuery, listing, { now = Date.now() } = {}) {
@@ -846,23 +1073,25 @@ export async function createPortalDraft(query, {
     filters: { sort },
   });
   const templateQuery = noticeFilingCandidate(query) || query;
+  const compoundPlan = compoundTemplatePlan(templateQuery);
   const fellingTypes = plainFellingTypeComparisonSubjects(templateQuery);
   const contextualComparison = fellingTypes.length ? null : contextualFellingComparison(templateQuery);
   const comparedFellingTypes = fellingTypes.length ? fellingTypes : contextualComparison?.subjects || [];
-  if (comparedFellingTypes.length && assessSearchQuery(templateQuery).kind === "answerable") {
-    return composeFellingTypeComparison(query, retrievalQuery, comparedFellingTypes, listing, {
-      contextual: Boolean(contextualComparison),
+  if (!compoundPlan && comparedFellingTypes.length && assessSearchQuery(templateQuery).kind === "answerable") {
+    const baseline = composeFellingTypeComparison(query, retrievalQuery, comparedFellingTypes, listing, {
+      contextual: contextualComparison,
     });
+    return completeFellingComparison(baseline, contextualComparison, retrievalQuery, listing, { signal, sort, clientKey });
   }
   const intentClassification = analyzeQueryIntent(templateQuery);
-  const compoundPlan = compoundTemplatePlan(templateQuery);
   const candidates = conventionalEvidenceDocumentsFromListing(listing, retrievalQuery)
     .filter((document) => !isPermissionFocusedLawCandidate(document, intentClassification.intent));
-  const practicalGuidance = naturalRegenerationGuidance(retrievalQuery, candidates)
-    || protectedLandGuidance(retrievalQuery, candidates)
-    || practicalForestryGuidance(retrievalQuery, candidates);
+  const statutoryGuidance = naturalRegenerationGuidance(retrievalQuery, candidates)
+    || protectedLandGuidance(retrievalQuery, candidates);
+  const practicalGuidance = statutoryGuidance || practicalForestryGuidance(retrievalQuery, candidates);
   const practicalAnswer = composePracticalGuidance(
     query, retrievalQuery, candidates, practicalGuidance, Number(listing.total || candidates.length),
+    { allowModel: !statutoryGuidance },
   );
   if (practicalAnswer) return practicalAnswer;
   // Route-only federated cards stay visible as discovery results but cannot
@@ -1008,19 +1237,20 @@ export async function createPortalDraft(query, {
     quality.supportingDocumentIds = synthesisDocuments.map((document) => document.id);
     quality.answerIntent = "multi-source-synthesis";
   }
-  // Keep the existing strict plans authoritative. A general descriptive
-  // candidate only enables generation from one actual on-topic passage; it
-  // does not become a copied fallback or bypass claim and citation checks.
+  // Keep the existing strict plans authoritative. Unlike a descriptive
+  // candidate, an open explanation already has an exact checked passage.
+  // It can remain as a cited extract if model generation fails.
   const mayUseCausalPassage = isCausalModalQuestion(retrievalQuery)
     && plannedEvidence?.strong === false && plannedEvidence.requiresStrictScopeEvidence !== true
     && !plannedEvidence.missingEvidenceRequirements?.length;
-  const modelOnlyCandidate = !quality.answerable && (!plannedEvidence || mayUseCausalPassage) && !forestBalance
-    && !compoundPlan && !missingSpeciesWitness
-    ? descriptiveModelCandidate(retrievalQuery, reranked)
-    : null;
+  const mayUseOpenEvidence = !quality.answerable && (!plannedEvidence || mayUseCausalPassage)
+    && !forestBalance && !compoundPlan && !missingSpeciesWitness;
+  const explanation = mayUseOpenEvidence ? selectOpenExplanationEvidence(retrievalQuery, reranked) : null;
+  const modelOnlyCandidate = explanation?.document
+    || (mayUseOpenEvidence ? descriptiveModelCandidate(retrievalQuery, reranked) : null);
   if (modelOnlyCandidate) {
     quality.answerable = true;
-    quality.modelOnly = true;
+    quality.modelOnly = !explanation;
     quality.directDocumentId = modelOnlyCandidate.id;
   }
 
@@ -1090,7 +1320,17 @@ export async function createPortalDraft(query, {
     quality,
     total: Number(listing.total || reranked.length),
   });
-  if (modelOnlyCandidate) {
+  const explanationCitation = explanation && draft.sources.find((source) => (
+    sourceWitnessKey(source) === sourceWitnessKey(explanation.document)
+  ))?.citation;
+  if (explanationCitation) {
+    draft.answer = {
+      ...draft.answer,
+      eyebrow: "Allikapõhine vastus",
+      intro: explanation.passage,
+      introCitations: [explanationCitation],
+    };
+  } else if (modelOnlyCandidate) {
     draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] };
   }
   if (quality.broad && !forestBalance) {
@@ -1392,8 +1632,12 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
   const metsainfoHarvestMismatch = (draft.sources || []).some((source) => source?.id === "metsainfo-hetkeseis")
     && /raie|raiut/u.test(normalize(query)) && !/raie|raiut/u.test(normalize(text));
   if ((sourceExtract || broadDataNavigation) && metsainfoHarvestMismatch) return false;
-  return answersAskedConcept(query, text)
-    && namesDefinitionTerm(query, intro)
+  const definitionBodies = !deterministicEvidence && !namesDefinitionTerm(query, intro)
+    ? draft.sources.filter((source) => draft.answer.introCitations?.includes(source.citation))
+      .map((source) => source.evidenceExcerpt)
+    : undefined;
+  return answersAskedConcept(query, text, definitionBodies)
+    && namesDefinitionTerm(query, intro, definitionBodies)
     && rawLawLeadAnswersQuery(query, intro)
     && (municipalComparison || comparisonAnswersQuery(query, text, comparisonEvidenceKind));
 }
@@ -1657,7 +1901,8 @@ async function searchWithinBudget(cleanQuery, {
   const canGenerate = shouldGenerateGroundedAnswer(draft) && evidencePack?.complete === true
     && !(draft.evidence?.lawDefinitionIntro && draft.answer?.intro === draft.evidence.lawDefinitionIntro);
   const llmBudget = remainingBudget(deadlineAt, 300);
-  if (canGenerate && llmBudget >= 500 && (typeof onDraft === "function" || typeof onPrivateDraft === "function") && !citesRawLawSection(draft)) {
+  const passesLawDraftGate = draft.evidence?.practicalModelCompletion === true || !citesRawLawSection(draft);
+  if (canGenerate && llmBudget >= 500 && (typeof onDraft === "function" || typeof onPrivateDraft === "function") && passesLawDraftGate) {
     throwIfRequestAborted(signal);
     const streamedDraft = withForestContextChart(withLandUseShareChart(withoutOffTargetFallback(draft), retrievalQuery, searchResults?.items, { now: startedAt }), retrievalQuery, searchResults?.items, { now: startedAt });
     // A no-answer card is a starting point for the model, not a result the
@@ -1692,7 +1937,7 @@ async function searchWithinBudget(cleanQuery, {
   const llmAttemptCeilingMs = llmBudget - LLM_TAIL_MARGIN_MS;
   const modelStarted = canGenerate
     && llmAttemptCeilingMs >= 500
-    && !citesRawLawSection(draft);
+    && passesLawDraftGate;
   if (modelStarted && typeof onModelStart === "function") onModelStart();
   let llmResult = modelStarted
     ? await generateAnswer(cleanQuery, modelStartingDraft(draft), {
@@ -1879,16 +2124,20 @@ async function searchWithinBudget(cleanQuery, {
       && retained.witnessKey !== null && retained.witnessKey === binding.witnessKey
       && retained.version === binding.version && retained.snapshotHash === binding.snapshotHash ? binding : undefined];
   }));
+  const missingFacets = deterministicDraft.evidence?.practicalModelCompletion
+    ? deterministicDraft.evidence.missingFacets : null;
   const outcome = deliveredOutcome({
     publishedResponse, deterministicResponse, deterministicCacheValue: deterministicDraft, acceptedClaims: llmResult.acceptedClaims,
     attempt: visibleRejected && llmResult.attempt
       ? { ...llmResult.attempt, reason: "visible-rejected" } : llmResult.attempt,
     evidenceKind, cacheEligible, publishedBindings,
+    resolvePartialContribution: missingFacets
+      ? (fields) => practicalGuidanceContribution(missingFacets, fields, deterministicResponse, retrievalQuery)
+      : undefined,
   });
   // Status words only, never question or provider text: why the model did or
   // did not contribute is otherwise visible only inside the database. A local
   // rejection records the rejected sentence and the source sentence it was
-  // compared with, and that text stays in the private attempt record, so the
   // public card carries the codes alone.
   const response = outcome.attempt
     ? {
@@ -1907,7 +2156,8 @@ async function searchWithinBudget(cleanQuery, {
     && llmResult.acceptedClaims.length > 0;
   const cacheableResponse = listingBackedCache
     && Boolean(response.answer)
-    && (outcome.cacheResponse || acceptedModelAnswer || draft.evidence?.intentTemplate === true);
+    && (outcome.cacheResponse || acceptedModelAnswer
+      || (draft.evidence?.intentTemplate === true && draft.evidence?.practicalModelCompletion !== true));
   if (cacheableResponse && requestCanStillPersist({ signal, deadlineAt })) {
     const cacheResponse = prepareSearchAnswerCacheResponse(response, draft.sources, { now: Date.now() });
     if (cacheResponse) {

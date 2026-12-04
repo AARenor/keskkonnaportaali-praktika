@@ -1,11 +1,17 @@
+import { createHash } from "node:crypto";
+import { EU_FOREST_GUIDANCE_SCOPE } from "./eu_forest_guide.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
+import { classifyForestryGeographyScope } from "./municipalities.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { FOREST_VOCABULARY_PATTERN, normalize, STOP_WORDS } from "./search_query_terms.mjs";
-import { SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
+import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
+import { sourceWitnessKey } from "./source-identity.mjs";
+import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 
-const QUESTION_START = /^(?:kas|kuidas|kui|kust|kus|miks|mis|mida|mille|millal|millise\w*|mitu)\b/u;
+const QUESTION_START = /^(?:kas|kuidas|kui|kust|kus|miks|mis|mida|mille|millal|millist|millise\w*|mitu)\b/u;
 const CLASSIFICATION_NOUN = /^(?:lugemisel|lugemiseks)$/u;
 const COUNTED = /\b(?:voetakse(?: [a-z]+){0,4} arvesse|arvesse voetakse)\b/u;
 const CLAUSE_END = /^(?:kui|voi|ja|ning|et)$/u;
@@ -26,6 +32,13 @@ const BROAD_WORDS = new Set([
   "peaksin", "tohib", "tohivad", "teatud", "olema", "parast",
 ]);
 const BACKGROUND_SITE = /^(?:lank|langi(?:le|lt|l|s|st|ga|d)?)$/u;
+const ROLE_QUESTION = /^(?:millist|mis) rolli? (?:taidab|omab|mangib)\b/u;
+const SIGNIFICANCE = /\b(?:tahtis|tahtsa\w*|oluli\w*|kasuli\w*|vajali\w*)\b/u;
+const EXPLANATION_LIMIT = /\d|\b(?:ainult|aasta\w*|kevad\w*|suvel|sugisel|talvel|kui|kas|mitu|mitme|mitte|ei|tohi\w*|keela\w*|lubat\w*|kinnistu\w*|kaitseala\w*|hoiuala\w*|maastikukaitseala\w*|looduskaitseala\w*)\b/u;
+const ROLE_PREDICATE = /\b(?:omab|taidab|mangib)\b/u;
+const EXPLANATION_LINK = /\b(?:sest|kuna|pakkudes|andes|luues|tagades|voimaldades|toetades|aidates)\b/u;
+const MAX_EXPLANATION_SOURCES = 12;
+const rankedExplanationPlans = new WeakMap();
 
 // A bounded token-level variation, not substring search. Keep the inflected
 // word too: two distinct terms must not be made equal just by sharing an ending.
@@ -36,6 +49,95 @@ function forms(word) {
   if (stem === word || stem.length < 5) return [word];
   const second = stem.replace(CASE_ENDING, "");
   return second !== stem && second.length >= 8 ? [word, stem, second] : [word, stem];
+}
+
+function explanationKey(query) {
+  return createHash("sha256").update(String(query), "utf16le").digest("hex");
+}
+
+export function retainRankedExplanationPlan(ranking, alignment) {
+  if (ranking.passageAlignment && alignment?.kind === "explicit-explanation") {
+    rankedExplanationPlans.set(ranking, alignment);
+  }
+}
+
+export function openQuestionAlignmentForSources(query, sources = []) {
+  let key;
+  for (const source of sources) {
+    const plan = rankedExplanationPlans.get(source?._ranking);
+    if (plan && plan.queryKey === (key ||= explanationKey(query))) return plan;
+  }
+  return prepareOpenQuestionAlignment(query);
+}
+
+// For an open qualitative question, the body must say what the subject
+// does and state a concrete benefit. A title, a mention, a claimed rights
+// string or a question about a different site does not provide that evidence.
+function prepareExplicitExplanation(query, question, rawQuestion) {
+  const role = ROLE_QUESTION.exec(question);
+  if (!role && !(question.startsWith("miks ") && SIGNIFICANCE.test(question))) return null;
+  const { kind: scope } = classifyForestryGeographyScope(rawQuestion);
+  const permittedScope = rawQuestion.length <= 180 && !EXPLANATION_LIMIT.test(question)
+    && (scope === "national-default" || scope === "national-estonia");
+  const terms = question.slice(role?.[0].length || 5).split(" ")
+    .filter((word) => word.length >= 2 && !STOP_WORDS.has(word) && !BROAD_WORDS.has(word) && !SIGNIFICANCE.test(word))
+    .map(forms);
+  const anchor = terms.find(([word]) => word.length >= 5)?.[0].slice(0, 5);
+  if (!anchor || terms.length > 5) return null;
+  const selected = new Map();
+
+  function scorePassage(passage) {
+    if (!permittedScope || passage.length > SOURCE_EVIDENCE_COPY_CHARS || passage.includes("?")) return 0;
+    const text = normalize(passage);
+    const relation = EXPLANATION_LINK.exec(text);
+    if (!relation) return 0;
+    const lead = text.slice(0, relation.index).trimEnd();
+    if (/\b(?:ei|mitte|pole)\b/u.test(lead)) return 0;
+    const predicate = ROLE_PREDICATE.exec(lead);
+    const namesRole = predicate && /\brolli?\b/u.test(lead.slice(predicate.index + predicate[0].length));
+    if (!namesRole && (role || !SIGNIFICANCE.test(lead))) return 0;
+    const subject = new Set((predicate ? lead.slice(0, predicate.index) : lead).trim().split(" ").flatMap(forms));
+    if (!terms[0].some((word) => subject.has(word))) return 0;
+    const topic = new Set(lead.split(" ").flatMap(forms));
+    if (!terms.every((variants) => variants.some((word) => topic.has(word)))) return 0;
+    const benefit = text.slice(relation.index + relation[0].length).trim().split(" ");
+    return benefit.filter((word) => word.length >= 4 && !STOP_WORDS.has(word)).length >= 2 ? 4 : 0;
+  }
+
+  function projectEvidence(document, now) {
+    // Only the producer's exact licensed excerpt is supported here. The
+    // verifier checks its immutable resource, locator, bytes and permission.
+    if (!permittedScope || document.evidenceScope !== EU_FOREST_GUIDANCE_SCOPE
+      || document.sourceTier !== "official" || !document.content
+      || !sourceCanSupportPublicCitation(document, { now }).eligible
+      || !guidanceEvidenceAppliesToQuery(document, query, { now })) return null;
+    const permission = sourceCopyPermission(document, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_COPY_CHARS, strict: true });
+    const witness = sourceWitnessKey(document);
+    if (!permission.permitted || !permission.binding || !witness) return null;
+    const key = `${witness}\u0000${permission.binding}\u0000${document.content}`;
+    if (selected.has(key)) return selected.get(key);
+    if (selected.size >= MAX_EXPLANATION_SOURCES || !normalize(document.content).includes(anchor)) return null;
+    const copy = projectSourceCopy({ ...document, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
+      purpose: "evidence", now, limit: SOURCE_EVIDENCE_COPY_CHARS, strict: true,
+    });
+    const content = copy.fields.content;
+    const supported = content === document.content
+      && splitTextPassages(sanitizeLlmEvidenceText(content)).some(scorePassage);
+    const selectedCopy = supported ? copy : null;
+    selected.set(key, selectedCopy);
+    return selectedCopy;
+  }
+
+  return {
+    kind: "explicit-explanation",
+    queryKey: explanationKey(query),
+    scorePassage,
+    projectEvidence,
+    scoreDocument: (document, fields, now) => (
+      document.evidenceScope === EU_FOREST_GUIDANCE_SCOPE
+      && fields?.content?.includes(anchor) && projectEvidence(document, now) ? 4 : 0
+    ),
+  };
 }
 
 function classificationResult(words, verb, direction) {
@@ -113,10 +215,13 @@ export function prepareOpenQuestionAlignment(query) {
   if (firstQuestion < 0) return null;
   // In an ordinary question after a short account of what happened, the facts
   // in that account may describe a different practice from the thing asked.
-  const question = normalize(clauses.slice(firstQuestion).join(" "));
+  const rawQuestion = clauses.slice(firstQuestion).join(" ");
+  const question = normalize(rawQuestion);
   const words = stripAnswerStyleHints(question).split(" ").filter((word) => !ELABORATION_WORD.test(word));
   const classification = queryClassification(words);
   const result = classification?.result;
+  const explanation = !result && prepareExplicitExplanation(raw, question, rawQuestion);
+  if (explanation) return explanation;
   if (firstQuestion === 0 && !result) return null;
   // Reviewed concept cards and named comparisons can need several passages.
   // Do not discard those witnesses by making any one of them answer the whole question.
@@ -200,7 +305,8 @@ export function prepareOpenQuestionAlignment(query) {
     if (!permission.permitted) return 0;
     const limit = Math.min(permission.limit ?? SOURCE_EVIDENCE_COPY_CHARS, SOURCE_EVIDENCE_COPY_CHARS);
     let best = 0;
-    for (const passage of splitTextPassages(document.content.slice(0, SOURCE_EVIDENCE_BODY_CHARS))) {
+    const content = document.content.slice(0, SOURCE_EVIDENCE_BODY_CHARS);
+    for (const passage of splitTextPassages(content)) {
       if (passage.normalize("NFKC").length > limit) continue;
       best = Math.max(best, scorePassage(passage));
       if (best === 4) break;

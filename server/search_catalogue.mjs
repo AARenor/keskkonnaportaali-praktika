@@ -3,6 +3,7 @@ import { currentForestLawDocuments, reviewedLawSummaryIsOutdated } from "./law-t
 import { bindSourceToVisibleService } from "./source-identity.mjs";
 import { cadastreSourceDocuments } from "./cadastre.mjs";
 import { ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS } from "./forestry-public.mjs";
+import { reviewedEuForestGuideDocuments } from "./eu_forest_guide.mjs";
 import { withOfficialSourceProfile } from "./source-registry.mjs";
 import { publicSourceAllowed } from "./citation-policy.mjs";
 import { PORTAL_SECTION_SOURCES } from "./portal-source-catalogue.mjs";
@@ -2010,7 +2011,7 @@ export function officialServiceCatalogueDocuments() {
     sourceTier: "official",
     retrieval: "official-service-directory",
   }));
-  return [...directory, ...forestryDirectory.filter((document) => !reviewedLawSummaryIsOutdated(document)), ...lawSections, ...cadastreSourceDocuments()]
+  return [...directory, ...forestryDirectory.filter((document) => !reviewedLawSummaryIsOutdated(document)), ...reviewedEuForestGuideDocuments(), ...lawSections, ...cadastreSourceDocuments()]
     .map(withOfficialSourceProfile);
 }
 export { SEARCH_DOCUMENTS };

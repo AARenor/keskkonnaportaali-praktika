@@ -149,7 +149,7 @@ test("one source may support concise cited synthesis and sources need distinct c
   assert.match(twoSources.outputContract.source_rule, /mitu allikat|eri allikad/iu);
 });
 
-test("the model sees an intro citation only when it belongs to a supplied claim", () => {
+test("the model sees a sourced draft lead as a reference rather than a prefilled response", () => {
   const query = "Kust leian metsa inventeerimise andmed?";
   const intro = "Metsa inventeerimise andmed leiab metsaregistrist.";
   const evidence = [
@@ -159,9 +159,16 @@ test("the model sees an intro citation only when it belongs to a supplied claim"
   const contract = (fields) => JSON.parse(buildLlmRequest({
     selectedModel, query, evidence, ...fields,
   }).body.input[1].content[0].text).outputContract;
-  assert.deepEqual(contract({}).intro_citations, []);
-  assert.deepEqual(contract({ directIntro: intro, directIntroCitations: [2] }).intro_citations, [2]);
-  assert.deepEqual(contract({ directIntro: "", directIntroCitations: [2] }).intro_citations, []);
+  assert.equal(contract({}).draft_lead, undefined);
+  const hinted = contract({ directIntro: intro, directIntroCitations: [2, 9], requireDraftLeadSource: true });
+  assert.deepEqual(hinted.draft_lead, { text: intro, source_citations: [2], use_same_source: true });
+  assert.equal(Object.hasOwn(hinted, "intro"), false);
+  assert.equal(Object.hasOwn(hinted, "intro_citations"), false);
+  assert.equal(contract({ directIntro: "", directIntroCitations: [2] }).draft_lead, undefined);
+  assert.equal(contract({ directIntro: intro, directIntroCitations: [9] }).draft_lead, undefined);
+  assert.equal(contract({
+    directIntro: intro, directIntroCitations: [2], requireDraftLeadSource: false,
+  }).draft_lead.use_same_source, false);
 });
 
 test("procedure intent requests individually cited ordered steps", () => {

@@ -1,3 +1,5 @@
+import { EU_FOREST_GUIDE_META, EU_FOREST_GUIDE_PASSAGES } from "./eu_forest_guide_data.mjs";
+
 export const OFFICIAL_CITATION_ORIGIN_VALUES = Object.freeze([
   "https://airviro.klab.ee",
   "https://atlex.ee",
@@ -64,6 +66,16 @@ export const REVIEWED_NAVIGATION_CITATION_URL_VALUES = Object.freeze([
   "https://www.eramets.ee/toetused/metsameede/",
 ]);
 const REVIEWED_NAVIGATION_CITATION_URLS = new Set(REVIEWED_NAVIGATION_CITATION_URL_VALUES);
+// The Publications Office download handler identifies the edition in its
+// query, not in a .pdf path. Only checked pages of this exact tuple are links;
+// this is not an origin, redirect or network-fetch permission.
+const REVIEWED_EU_GUIDE_CITATIONS = new Set(
+  EU_FOREST_GUIDE_PASSAGES.map(({ page }) => `${EU_FOREST_GUIDE_META.pdfUrl}#page=${page}`),
+);
+export function isReviewedEuForestGuideCitation(value) {
+  return typeof value === "string" && REVIEWED_EU_GUIDE_CITATIONS.has(value);
+}
+
 const UTF8_ENCODER = new TextEncoder();
 
 // Transport validation and historical adapter fixtures remain independent of
@@ -92,6 +104,9 @@ export function officialCitationUrlEligibility(value) {
   }
   if (url.protocol !== "https:") return { eligible: false, reason: "https-required" };
   if (url.username || url.password) return { eligible: false, reason: "credentials-forbidden" };
+  if (isReviewedEuForestGuideCitation(value)) {
+    return { eligible: true, reason: "reviewed-eu-guide-page", url };
+  }
   if (REVIEWED_NAVIGATION_CITATION_URLS.has(value)) {
     return { eligible: true, reason: "reviewed-navigation-url", url };
   }

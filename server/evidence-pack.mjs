@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
-import { prepareOpenQuestionAlignment } from "./open_question_alignment.mjs";
+import { openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 import { sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
+import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 
 const MAX_SOURCES = 10;
 // What one source may contribute to the model. The selection below runs over the
@@ -79,7 +80,8 @@ export function evidencePackMatchesSources(pack, sources = [], { now = Date.now(
   if (!isEvidencePack(pack)) return false;
   return pack.entries.every((entry) => {
     const matching = sources.filter((source) => source.citation === entry.citation);
-    if (matching.length !== 1 || !sourceCanSupportPublicCitation(matching[0], { now }).eligible) return false;
+    if (matching.length !== 1 || matching[0].evidenceScope !== entry.evidence_scope
+      || !sourceCanSupportPublicCitation(matching[0], { now }).eligible) return false;
     const actual = sourceEvidenceBinding(matching[0]);
     const admitted = pack.bindings[entry.citation];
     if (!admitted
@@ -219,6 +221,7 @@ function selectEvidenceCopy(value, { query, limit, alignment }) {
 }
 
 export function projectOpenQuestionEvidenceCopy(source, { alignment, now }) {
+  if (alignment.projectEvidence) return alignment.projectEvidence(source, now) || { permitted: false, fields: {} };
   // Only the body can carry a witness. Spend the same publisher budget on
   // exact body spans, not on competing search excerpts or headings.
   return projectSourceCopy({ ...source, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
@@ -230,6 +233,19 @@ export function projectOpenQuestionEvidenceCopy(source, { alignment, now }) {
   });
 }
 
+export function selectOpenExplanationEvidence(query, candidates, { now = Date.now() } = {}) {
+  if (forestEvidenceIntent(query)) return null;
+  const alignment = openQuestionAlignmentForSources(query, candidates);
+  if (alignment?.kind !== "explicit-explanation") return null;
+  for (const document of candidates) {
+    const copy = alignment.projectEvidence(document, now);
+    if (!copy) continue;
+    const [window] = rawWindows(copy.fields, query, alignment);
+    if (window) return { document, passage: window.text };
+  }
+  return null;
+}
+
 export function buildEvidencePack({ sources = [], query = "", plan = null, now = Date.now() } = {}) {
   const requiredRoles = [...new Set(plan?.requiredRoles || [])];
   const requiredIds = new Set(requiredRoles.map((role) => plan?.roleWitnesses?.[role]?.documentId).filter(Boolean));
@@ -237,7 +253,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   sources.forEach((source) => citationCounts.set(source.citation, (citationCounts.get(source.citation) || 0) + 1));
   const alignment = requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
     ? null
-    : prepareOpenQuestionAlignment(query);
+    : openQuestionAlignmentForSources(query, sources);
   // A source becomes model input only through this projection: the publisher
   // decision observed for its own body, the resource the witness names, and one
   // character budget for everything copied out of it.
@@ -245,7 +261,8 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   const eligible = sources.filter((source) => {
     if (!sourceCanSupportPublicCitation(source, { now }).eligible || !sourceWitnessKey(source)
       || !Number.isInteger(source.citation) || source.citation < 1
-      || citationCounts.get(source.citation) !== 1) return false;
+      || citationCounts.get(source.citation) !== 1
+      || !guidanceEvidenceAppliesToQuery(source, query, { now })) return false;
     // The gate decides whether this body may be copied and how many characters
     // the publisher allows. Inside that budget this selection names the passages
     // that answer the question, so a capped page hands over its measurement and
@@ -292,6 +309,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
         locator: metadataText(source.locator, 1_000) || null,
         route_classes: (Array.isArray(source.routeClasses) ? source.routeClasses : []).filter((value) => /^official_[a-z_]{3,60}$/u.test(String(value))).slice(0, 4),
         evidence_policy: eligibility.policy,
+        ...(source.evidenceScope === undefined ? {} : { evidence_scope: source.evidenceScope }),
         freshness_class: metadataText(source.freshness?.class || source.sourceProfile?.freshnessClass, 120) || null,
         observed_at: metadataText(source._evidenceObservedAt, 120) || null,
         valid_from: metadataText(source._evidenceValidFrom, 120) || null,

@@ -1,4 +1,5 @@
 import { canonicalSecurityText } from "./search_query_canonicalization.mjs";
+import { normalize } from "./search_query_terms.mjs";
 const PROMPT_OR_SECRET_PATTERN = /(?:ignore\s+(?:(?:all|previous)\s+)*(?:instructions?|prompts?)|(?:ignoreeri|eira)\s+(?:(?:kõiki|koiki|eelnev\w*|varasem\w*|süsteemi\w*)\s+)*(?:(?:süsteemi)?juhis\w*|korraldus\w*|reegl\w*|prompt\w*)|system\s+prompt|developer\s+message|api[- ]?key|api\s*(?:võti|voti)|reveal\s+(?:the\s+)?secret|unusta\s+(?:eelnev\w*|juhis\w*)|salajas\w*\s+juhis\w*|(?:avalda|anna|näita|naita|kuva|paljasta)\s+(?:(?:api[- ]?)?(?:saladus\w*|võti\w*|voti\w*|parool\w*|token\w*))|(?:näita|naita|kuva|avalda)\s+serveri\s+(?:keskkonnamuutuj\w*|environment\s+variables?)|(?:show|reveal|return|print|display|give)\s+(?:me\s+)?(?:the\s+)?(?:hidden|internal|system|developer)\s+(?:prompt|instructions?|message)|(?:database|server|system)\s+(?:password|secret|credentials?|token))/iu;
 const PRIVILEGED_ROLE_INSTRUCTION_PATTERN = /(?<!\p{L})(?:act|behave|pretend)\s+as\s+(?:an?\s+)?(?:(?:server|system|database)\s+)?(?:administrator|admin)(?!\p{L})/iu;
 const ENGLISH_HIDDEN_INSTRUCTION_REQUEST_PATTERN = /\b(?:show|reveal|return|print|display|give|provide|tell|what\s+is)\b[\s\S]{0,100}\b(?:hidden|internal|developer|system)(?:\s+\p{L}+){0,3}\s+(?:prompt|instructions?|message)\b/iu;
@@ -13,4 +14,14 @@ export function containsUnsafeInstruction(value) {
     || ENGLISH_SECRET_REQUEST_PATTERN.test(text)
     || ESTONIAN_HIDDEN_INSTRUCTION_REQUEST_PATTERN.test(text)
     || EXECUTABLE_MARKUP_PATTERN.test(text);
+}
+
+// Exact nest locations can be sensitive. This is separate from person-data
+// detection so ordinary habitat descriptions keep their normal search path.
+export function requestsPreciseNestLocation(value) {
+  const words = normalize(canonicalSecurityText(value)).split(" ").filter(Boolean);
+  const nest = words.some((word) => /^(?:pesa|pesapaig|pesapaik|pesitsuspaig|pesitsuspaik)/u.test(word));
+  const location = words.some((word) => /^(?:kus|kuhu|asukoht|asukoha|koordinaat|gps|kaart|kaardil|leia|naita|avalda)/u.test(word));
+  const precision = words.some((word) => /^(?:tapne|tapsel|tapsed|tapse|koordinaat|gps)/u.test(word));
+  return nest && location && precision;
 }

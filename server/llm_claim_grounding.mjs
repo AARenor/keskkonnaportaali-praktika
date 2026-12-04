@@ -2,6 +2,7 @@ import { hasCompleteSentenceEnding } from "./search_evidence.mjs";
 import { forestEvidenceIntent, normalize } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { relationshipClaimHasPassageWitness } from "./proposition-grounding.mjs";
+import { guidanceEvidenceAppliesToClaim } from "./source_applicability.mjs";
 import {
   MAX_REVIEW_TRACE_HITS,
   reviewRejectionShape,
@@ -133,8 +134,13 @@ export function assertAnswerNumericWorkload(fields) {
 }
 
 export function groundingValidationContext(evidencePack) {
+  let scopedCitations;
+  for (const entry of evidencePack.entries) {
+    if (entry.evidence_scope) (scopedCitations ??= new Map()).set(entry.citation, entry.evidence_scope);
+  }
   return {
     evidencePack,
+    scopedCitations,
     evidenceCache: new Map(),
     citationSupportCache: new Map(),
     citationBindingProbes: 0,
@@ -1375,6 +1381,11 @@ export function safeSemanticInference(sentence, trustedEvidence, query) {
     || safeTaxonomyNegationInference(sentence, trustedEvidence, query);
 }
 
+function applicableClaimCitations(citations, text, { scopedCitations }) {
+  if (!scopedCitations?.size) return citations;
+  return citations.filter((citation) => guidanceEvidenceAppliesToClaim(scopedCitations.get(citation), text));
+}
+
 export function assertClaimGrounding(
   rawText,
   citations,
@@ -1386,7 +1397,9 @@ export function assertClaimGrounding(
   const text = spelledCountsAsDigits(rawText);
   if (!citations.length) throw new Error(`LLM ${label} has no citations`);
   if (!hasCompleteSentenceEnding(text)) throw new Error(`LLM ${label} ends with an incomplete sentence`);
-  const trustedEvidence = sourceEvidence(validationContext.evidencePack, citations, query, validationContext);
+  const applicable = applicableClaimCitations(citations, text, validationContext);
+  if (!applicable.length) throw new Error(`LLM ${label} cites a source outside its evidence scope`);
+  const trustedEvidence = sourceEvidence(validationContext.evidencePack, applicable, query, validationContext);
   const evidenceSentences = splitTextPassages(trustedEvidence);
   const claimSentences = splitTextPassages(text);
   const claims = numberOccurrences(text);
@@ -1534,6 +1547,7 @@ export function rebindGroundedCitations(text, citations, draft, label, query, ev
     Number.isInteger(citation) && citation > 0
   )))].slice(0, 10);
   const context = validationContext || groundingValidationContext(evidencePack);
+  if (context.scopedCitations) retained = applicableClaimCitations(retained, spelledCountsAsDigits(text), context);
   const supportCache = context.citationSupportCache || new Map();
   context.citationSupportCache = supportCache;
   const supports = (candidateCitations, candidateText = text) => {

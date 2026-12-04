@@ -50,14 +50,26 @@ function beetleGuidance(sources, explanation, spring) {
       }
     }
   }
-  const missing = [];
-  if (!fallen) missing.push("milliseid tunnuseid lamaval kuusel otsida");
+  const missingFacets = [];
+  if (!fallen) missingFacets.push({
+    label: "milliseid tunnuseid lamaval kuusel otsida",
+    requiredGroups: [["lamav", "langenud", "murdunud"], ["kuuse", "kuused"], ["näripuru", "vaigunire", "sisenemisava"]],
+  });
   if (explanation) {
-    if (!risk) missing.push("üraski arvukuse kasv pärast tormikahjustust");
-    missing.push("värske tormikahjustusega kuuse roll sigimises");
-    if (spring) missing.push("kevadise lendluse algus");
+    if (!risk) missingFacets.push({
+      label: "üraski arvukuse kasv pärast tormikahjustust",
+      requiredGroups: [["tormi", "tuulehei"], ["ürask"], ["arvukus"], ["kasva", "suuren"]],
+    });
+    missingFacets.push({
+      label: "värske tormikahjustusega kuuse roll sigimises",
+      requiredGroups: [["värske", "toore"], ["tormi", "tuulehei"], ["kuuse", "kuused", "kuusk"], ["ürask"], ["sigi", "haude", "munemi"]],
+    });
+    if (spring) missingFacets.push({
+      label: "kevadise lendluse algus",
+      requiredGroups: [["kevad"], ["lendlus", "asustam"], ["algab", "algus", "alustab"]],
+    });
   }
-  return { claims: [risk, fallen].filter(Boolean), missing };
+  return { claims: [risk, fallen].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets };
 }
 
 function inventoryGuidance(sources, needsProvider, now) {
@@ -83,11 +95,23 @@ function inventoryGuidance(sources, needsProvider, now) {
   }
   // The law's list ends in a semicolon before the next subsection.
   if (inventory) inventory.text = inventory.text.replace(/^\(\d+\) /u, "").replace(/;$/u, ".");
-  const missing = [];
-  if (!lookup && !portal) missing.push("kust kinnistu inventeerimisandmeid kontrollida");
-  else if (!lookup) missing.push("kuidas registris konkreetset maaüksust otsida");
-  if (needsProvider && (!inventory || !license)) missing.push("kellelt puuduva inventuuri tegemist tellida");
-  return { claims: [lookup || portal, inventory, inventory && license].filter(Boolean), missing };
+  const missingFacets = [];
+  if (!lookup && !portal) missingFacets.push({
+    label: "kust kinnistu inventeerimisandmeid kontrollida",
+    requiredGroups: [["Metsaregister", "Metsaregistri", "Metsaportaal"], ["kinnistu", "maaüksus"], ["inventeerimisandme", "takseerandme"], ["vaada", "kontrolli", "otsi"]],
+  });
+  else if (!lookup) missingFacets.push({
+    label: "kuidas registris konkreetset maaüksust otsida",
+    requiredGroups: [["Metsaregister", "Metsaregistri", "Metsaportaal"], ["maaüksus", "katastritunnus"], ["otsi", "otsing"]],
+  });
+  // The law's definitions and licence requirement do not tell the owner
+  // what to do when their record is missing.
+  if (needsProvider) missingFacets.push({
+    label: "kellelt puuduva inventuuri tegemist tellida",
+    requiredGroups: [["puudu", "ei ole", "pole"], ["inventuuri", "inventeerimise"], ["tegevusloaga"]],
+    actionWords: ["telli", "tellige", "tellida", "tellima", "poordu", "poorduge", "poorduda"],
+  });
+  return { claims: [lookup || portal, inventory, inventory && license].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets };
 }
 
 export function practicalForestryGuidance(query, visibleDocuments = [], { now = Date.now() } = {}) {

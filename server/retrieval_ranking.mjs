@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { currentForestLawDocuments, currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, currentLawRegenerationClaims, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
+import { currentForestLawDocuments, currentForestLawSectionMatches, currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, currentLawRegenerationClaims, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
@@ -14,7 +14,7 @@ import { forestrySourcePreference } from "./forestry-source-policy.mjs";
 import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
 import { landUseShareIntent, validatedLandUseShareProjection, validatedSmiLandCategoryDocument } from "./land-use-share.mjs";
-import { prepareOpenQuestionAlignment } from "./open_question_alignment.mjs";
+import { openQuestionAlignmentForSources, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
 import {
   analyzePublicSearchQuery,
   assessSearchQuery,
@@ -73,6 +73,27 @@ const AUXILIARY_QUERY_ROOTS = new Set([
   "viljandi", "rakvere", "voru", "kuressaare", "haapsalu", "johvi",
 ]);
 
+// Use only an independently verified, complete current section. A topical
+// match may return a shortened passage, so keep the original as the witness.
+function currentTopicalLaw(query, documents, now = Date.now(), filters) {
+  const eligible = documents.filter((document) => currentForestLawSectionMatches(document, { now })
+    && resultMatchesFilters(document, filters)
+    && sourceCanSupportPublicCitation(document, { now }).eligible
+    && projectSourceCopy(document, { purpose: "evidence", now }).permitted);
+  const topical = topicalLawSection(query, eligible);
+  return topical ? eligible.find((document) => document.id === topical.id && document.url === topical.url) || null : null;
+}
+
+function prioritizeCurrentTopicalLaw(query, ranked, available, options = {}) {
+  const topical = currentTopicalLaw(query, available, options.now, options.filters);
+  if (!topical) return ranked;
+  const reordered = [{ ...topical, _focusedLawTopic: true }, ...ranked.filter((document) => document.id !== topical.id)];
+  for (const key of Object.keys(ranked)) {
+    if (!/^\d+$/u.test(key)) reordered[key] = ranked[key];
+  }
+  return reordered;
+}
+
 
 // This is deliberately a semantic contract rather than a prewritten answer:
 // an answer is eligible only when one current result itself contains the
@@ -82,6 +103,7 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
   // future caller cannot obtain claim-bearing evidence for a named person's
   // property or ownership association by invoking the planner directly.
   if (containsPrivatePersonLookup(query)) return null;
+  if (currentTopicalLaw(query, documents, rankingOptions.now, rankingOptions.filters)) return null;
   const intent = forestEvidenceIntent(query);
   if (!intent) return null;
   if (intent.kind === "forest-fact-check") {
@@ -1044,7 +1066,7 @@ function rankingQueryAnalysis(query) {
   return { ...analysis, roots: [...roots], domainRoots };
 }
 
-function prepareCandidateScoring(query, analysis, sort) {
+function prepareCandidateScoring(query, analysis, sort, documents) {
   const normalizedQuery = normalize(query);
   const forestryIntent = forestEvidenceIntent(query);
   const balanceIntent = isForestHarvestBalanceQuery(query);
@@ -1090,7 +1112,7 @@ function prepareCandidateScoring(query, analysis, sort) {
     // coverage roots, which can add a comparison subject or language bridge.
     lexicalScore: prepareDocumentScoring(query, { normalizedQuery, rootMatcher }),
     openQuestionAlignment: sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
-      ? prepareOpenQuestionAlignment(query)
+      ? openQuestionAlignmentForSources(query, documents)
       : null,
     cadastreQuery: CADASTRE_PATTERN.test(query),
     serviceContext: serviceQueryContext(query, roots, normalizedQuery),
@@ -1394,7 +1416,7 @@ function rankingCacheKey(document, index, positionSensitive, queryDigest, editio
 }
 
 export function rankSearchCandidates(query, documents = [], { sort = "relevance", now = Date.now(), reuseRankings, scoreCache } = {}) {
-  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), sort);
+  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), sort, documents);
   return rankPreparedCandidates(query, documents, { sort, now, reuseRankings, scoreCache }, scoring);
 }
 
@@ -1421,6 +1443,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     if (cache && cached === undefined && ranking) cache.set(cacheKey, ranking);
     // A proven passage or a reviewed route does not need a large lexical score.
     if (ranking.matched && (ranking.score > 0 || ranking.servicePriority > 0 || ranking.passageAlignment > 0)) {
+      retainRankedExplanationPlan(ranking, scoring.openQuestionAlignment);
       ranked.push({ ...document, _ranking: ranking });
     }
   }
@@ -1453,7 +1476,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
 
 export function rankAndDeduplicate(query, documents, options = {}) {
   const now = options.now ?? Date.now();
-  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), options.sort);
+  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), options.sort, documents);
   const rankingOptions = { ...options, now };
   const ranked = rankPreparedCandidates(query, documents, rankingOptions, scoring);
   const deduplicated = deduplicateResults(ranked);
@@ -1584,7 +1607,7 @@ export function rankPublicSearchCandidates(query, documents = [], {
   if (clauses) {
     const focused = withCompoundFocusedLawSections(clauses, result, available, rankingOptions);
     const purpose = withCurrentLawPurposeCandidates(clauses, focused, available, rankingOptions);
-    return withRegenerationLawCandidates(query, purpose, available, rankingOptions);
+    return prioritizeCurrentTopicalLaw(query, withRegenerationLawCandidates(query, purpose, available, rankingOptions), available, rankingOptions);
   }
   const focused = withFocusedLawSection(query, result, available);
   const compared = withCurrentLawComparisonCandidates(query, focused, available, rankingOptions);
@@ -1716,6 +1739,8 @@ export function withFocusedLawSection(query, ranked, available) {
     }
     return reordered;
   }
+  const withCurrentTopical = prioritizeCurrentTopicalLaw(query, ranked, available);
+  if (withCurrentTopical !== ranked) return withCurrentTopical;
   if (alreadyDefined || forestEvidenceIntent(query)) return ranked;
   const topical = topicalLawSection(query, available);
   if (topical && ranked.some((document) => document.id === topical.id)) return ranked;

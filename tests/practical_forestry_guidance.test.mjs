@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FOREST_LAWS, refreshForestLaws, resetForestLawsForTests } from "../server/law-texts.mjs";
+import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
+import { searchEnvironmentLive } from "../server/pipeline.mjs";
 import { practicalForestryGuidance } from "../server/practical_forestry_guidance.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 
@@ -49,7 +51,7 @@ test("an inventory lookup is partial without active law, even when a heading and
   assert.deepEqual(result.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
 });
 
-test("current visible law supplies the explicit licence only with the same section bodies", async () => {
+test("current visible law supplies the licence but not a next step when inventory data is absent", async () => {
   const now = Date.now();
   const section = (number, heading, content) => `<paragrahv id="para${number}"><kuvatavNr>§ ${number}.</kuvatavNr><paragrahvPealkiri>${heading}</paragrahvPealkiri><tavatekst>${content}</tavatekst></paragrahv>`;
   // Only the law transport is replaced. Production verifies and parses every
@@ -75,7 +77,7 @@ test("current visible law supplies the explicit licence only with the same secti
     ].includes(id));
     const guidance = practicalForestryGuidance(PARCEL_QUERY, sources, { now });
     assert.deepEqual(guidance.claims.map(({ text }) => text), [REGISTRY, INVENTORY, LICENSE]);
-    assert.deepEqual(guidance.missing, []);
+    assert.deepEqual(guidance.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
     const methodOnly = sources.filter(({ id }) => id !== "law-metsaseadus-para11");
     const insufficient = practicalForestryGuidance(PARCEL_QUERY, methodOnly, { now });
     assert.deepEqual(insufficient.claims.map(({ text }) => text), [REGISTRY]);
@@ -85,6 +87,46 @@ test("current visible law supplies the explicit licence only with the same secti
       : source);
     assert.ok(practicalForestryGuidance(PARCEL_QUERY, mismatched, { now }).missing.length);
     assert.ok(practicalForestryGuidance(PARCEL_QUERY, sources, { now: now + 86_400_001 }).missing.length);
+    const query = "Kust leian metsatüki inventeerimisandmed ja mida teha, kui andmeid pole?";
+    const action = "Kui metsa inventeerimisandmed puuduvad, telli inventuur metsakorraldustööde tegevusloaga ettevõtjalt.";
+    const supplement = {
+      id: "synthetic-inventory-action",
+      title: "Metsainventuuri tellimise näidis",
+      url: "https://keskkonnaamet.ee/naidis-metsainventuur",
+      organization: "Keskkonnaamet",
+      sourceTier: "official",
+      retrieval: "official-service-directory",
+      evidencePolicy: "claim-specific",
+      _answerEvidenceEligible: true,
+      content: action,
+    };
+    const answerWith = async (documents, generateAnswer) => searchEnvironmentLive(query, {
+      deadlineAt: Date.now() + 6_000,
+      searchResults: { total: documents.length, items: documents },
+      recordSearch: async () => undefined,
+      useCache: false,
+      generateAnswer,
+    });
+    const baseline = await answerWith(sources, () => assert.fail("law definitions are not an action"));
+    assert.equal(baseline.answer.eyebrow, "Osaline vastus");
+    assert.match(baseline.clarification, /puuduva inventuuri/u);
+    const enriched = await answerWith([...sources, supplement], async (question, draft, { evidencePack }) => {
+      const citation = draft.sources.find(({ id }) => id === supplement.id)?.citation;
+      const result = validateGroundedAnswer({
+        intro: draft.answer.intro,
+        intro_citations: draft.answer.introCitations,
+        parts: [...draft.answer.parts, { text: action, citations: [citation] }],
+      }, draft, question, evidencePack);
+      return {
+        answer: result.answer,
+        acceptedClaims: result.acceptedClaims,
+        attempt: { provider: "synthetic-provider", status: result.answer ? "ready" : "degraded", reason: result.rejectionReason || "none", detail: result.rejectionDetail },
+      };
+    });
+    assert.equal(enriched.answer.eyebrow, "AI koondvastus", JSON.stringify(enriched.answerAttempt));
+    assert.equal(enriched.clarification, null);
+    assert.ok(enriched.answer.parts.some(({ text }) => text === action));
+    assert.deepEqual(enriched.sources.slice(0, 3).map(({ id }) => id), baseline.sources.map(({ id }) => id));
   } finally {
     resetForestLawsForTests();
     FOREST_LAWS.forEach((law, index) => { law.minimumSections = thresholds[index]; });

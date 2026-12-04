@@ -3,6 +3,7 @@ import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjectCoverage } from "./comparison_query.mjs";
 import { evidencePackMatchesSources } from "./evidence-pack.mjs";
 import { sourceEvidenceBinding } from "./source-identity.mjs";
+import { guidanceEvidenceAppliesToClaim } from "./source_applicability.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS } from "./source-registry.mjs";
 import { answersAskedHectares, extractAnswersQuery } from "./answer_coverage.mjs";
 import { claimTokens, safeSemanticInference, tokensShareStem } from "./llm_claim_grounding.mjs";
@@ -434,6 +435,26 @@ const STATED_COMPARISON_PATTERN = new RegExp(
   "u",
 );
 
+// In a negated clause "enam" can mean "no longer", rather than "more".
+// Keep it comparative when the same clause explicitly says "kui" or
+// "võrreldes", as in "ei ole enam kui 20 puud".
+function statesComparison(value) {
+  const text = String(value || "");
+  if (!/\benam(?:gi)?\b/iu.test(text)) return STATED_COMPARISON_PATTERN.test(normalize(text));
+  return text.split(/[,;:.!?]/u).some((part) => {
+    const clause = normalize(part);
+    const comparisonText = clause.replace(/\benam(?:gi)?\b/gu, (word, offset) => {
+      const before = clause.slice(0, offset);
+      const after = clause.slice(offset + word.length);
+      const negated = /\b(?:ei(?:\s+[a-z0-9]+){0,3}|pole(?:gi)?|polnud|mitte)\s*$/u.test(before)
+        || /^\s*(?:ei|pole(?:gi)?|polnud|mitte)\b/u.test(after);
+      const explicitComparison = /\bkui\b/u.test(after) || /\b(?:vorreldes|vordlus|suhtes|versus|vs)\b/u.test(clause);
+      return negated && !explicitComparison ? "" : word;
+    });
+    return STATED_COMPARISON_PATTERN.test(comparisonText);
+  });
+}
+
 function comparisonCoverage(query, text, evidenceKind = "") {
   const normalizedText = normalize(text);
   if (evidenceKind === "structured-source-fact-check") {
@@ -472,7 +493,7 @@ function comparisonCoverage(query, text, evidenceKind = "") {
       ? askedYears.every((year) => answerYears.includes(year))
       : answerYears.length >= 2;
     const statesHarvestComparison = /\brai\w*\b/u.test(normalizedText)
-      && STATED_COMPARISON_PATTERN.test(normalizedText);
+      && statesComparison(text);
     return { comparisonPresent: true, valid: yearsCovered && statesHarvestComparison };
   }
   if (evidenceKind === "sample-size-and-precision") {
@@ -482,13 +503,13 @@ function comparisonCoverage(query, text, evidenceKind = "") {
   }
 
   const sentences = splitTextPassages(text);
-  const comparisons = sentences.filter((sentence) => STATED_COMPARISON_PATTERN.test(normalize(sentence)));
+  const comparisons = sentences.filter((sentence) => statesComparison(sentence));
   const terms = [...new Set([
     ...analyzeQueryIntent(query).terms,
     ...queryTerms(query).filter((term) => textHasQueryRoot(query, term)),
   ])];
-  const asksComparison = STATED_COMPARISON_PATTERN.test(normalize(query))
-    || terms.some((term) => COMPARISON_ROOT_PATTERN.test(normalize(term)));
+  const asksComparison = statesComparison(query)
+    || terms.some((term) => !/^enam(?:gi)?$/u.test(normalize(term)) && COMPARISON_ROOT_PATTERN.test(normalize(term)));
   // A comparison word in the text ("Seetõttu võib … kõige ülevaatlikumaks")
   // answers only a question that asks to compare; otherwise the card must
   // still carry the question's own words.
@@ -800,14 +821,19 @@ function rebindSupportedCitations(citations, supports, propositionUnits = []) {
   return retained.length && supports(retained) ? retained : [];
 }
 
+function applicableWitnesses(citations, sourcesByCitation, claim) {
+  return citations
+    .map((citation) => sourcesByCitation.get(citation))
+    .filter((source) => source?.evidenceExcerpt && guidanceEvidenceAppliesToClaim(source.evidenceScope, claim))
+    .map((source) => source.evidenceExcerpt);
+}
+
 function visibleClaimCitations(claim, sourcesByCitation, query) {
   const supportCache = new Map();
   const supports = (citations, proposition = claim, minimumRootCoverage = 0.4) => {
     const cacheKey = `${citations.join(",")}:${proposition.text}:${proposition.relationshipText}:${minimumRootCoverage}`;
     if (supportCache.has(cacheKey)) return supportCache.get(cacheKey);
-    const witnesses = citations
-      .map((citation) => sourcesByCitation.get(citation)?.evidenceExcerpt || "")
-      .filter(Boolean);
+    const witnesses = citations.map((citation) => sourcesByCitation.get(citation)?.evidenceExcerpt).filter(Boolean);
     const supported = witnesses.length > 0
       && claimHasVisibleWitness(proposition.text, witnesses, proposition.relationshipText, query, minimumRootCoverage)
       && (proposition !== claim || propositionUnits.every((unit) => (
@@ -819,7 +845,10 @@ function visibleClaimCitations(claim, sourcesByCitation, query) {
   const propositionUnits = splitTextPassages(claim.propositionText || claim.relationshipText || claim.text)
     .filter((text) => text.trim() && !/^(?:jah|ei|yes|no)[.!?]$/iu.test(text.trim()))
     .map((text) => ({ text, relationshipText: text }));
-  return rebindSupportedCitations(claim.citations, supports, propositionUnits);
+  const applicable = claim.citations.filter((citation) => (
+    guidanceEvidenceAppliesToClaim(sourcesByCitation.get(citation)?.evidenceScope, claim.text)
+  ));
+  return rebindSupportedCitations(applicable, supports, propositionUnits);
 }
 
 export function rebindAnswerCitationsToVisibleWitnesses(draft = {}) {
@@ -855,9 +884,7 @@ export function rebindAnswerCitationsToVisibleWitnesses(draft = {}) {
 export function answerClaimsHaveVisibleWitnesses(draft = {}) {
   const sourcesByCitation = new Map((draft.sources || []).map((source) => [Number(source.citation), source]));
   return answerClaims(draft.answer).every((claim) => {
-    const witnesses = claim.citations
-      .map((citation) => sourcesByCitation.get(citation)?.evidenceExcerpt || "")
-      .filter(Boolean);
+    const witnesses = applicableWitnesses(claim.citations, sourcesByCitation, claim.text);
     return witnesses.length > 0
       && claimHasVisibleWitness(claim.text, witnesses, claim.relationshipText, draft.query);
   });
@@ -867,7 +894,8 @@ function claimHasVisibleWitnessInDraft(draft, claim) {
   if (!claim?.text || !claim.citations?.length) return false;
   const wanted = new Set(claim.citations.map(Number));
   const witnesses = (draft.sources || [])
-    .filter((source) => wanted.has(Number(source.citation)))
+    .filter((source) => wanted.has(Number(source.citation))
+      && guidanceEvidenceAppliesToClaim(source.evidenceScope, claim.text))
     .map((source) => source.evidenceExcerpt || "")
     .filter(Boolean);
   return witnesses.length > 0

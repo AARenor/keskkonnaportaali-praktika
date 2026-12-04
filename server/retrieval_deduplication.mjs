@@ -1,4 +1,5 @@
 import { sameSourceResource, sourceComparisonWitnessKey, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
+import { isReviewedEuForestGuideCitation } from "./citation-policy.mjs";
 import { FOREST_BALANCE_EUROSTAT_API_URL, validatedForestBalanceProjection } from "./indicators.mjs";
 import { normalize } from "./search_query_terms.mjs";
 import { sourceEvidenceEligibility } from "./source-registry.mjs";
@@ -12,7 +13,7 @@ export function finiteMetric(value) {
 function pdfPageNumber(value) {
   try {
     const url = value instanceof URL ? value : new URL(value);
-    if (!/\.pdf$/iu.test(url.pathname)) return null;
+    if (!/\.pdf$/iu.test(url.pathname) && !isReviewedEuForestGuideCitation(url.toString())) return null;
     const match = url.hash.slice(1).match(/(?:^|[&?])page=(\d{1,5})(?=&|$)/iu);
     if (!match) return null;
     const page = Number(match[1]);

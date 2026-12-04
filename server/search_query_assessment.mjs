@@ -32,7 +32,7 @@ import {
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
   reviewedMunicipalityInstitutionalContactScope,
 } from "./search_privacy_public_exceptions.mjs";
-import { containsUnsafeInstruction } from "./search_query_safety.mjs";
+import { containsUnsafeInstruction, requestsPreciseNestLocation } from "./search_query_safety.mjs";
 import {
   classifyForestryGeographyScope,
   isReviewedNationalUnsupportedForestAreaBreakdownQuestion,
@@ -261,6 +261,14 @@ export function assessSearchQuery(query, options = {}) {
       topic: null,
       reason: "personal-data-lookup",
       clarification: "Ma ei aita tuvastada eraisiku elukohta, vara ega muid isikuga seostatavaid registriandmeid. Avalikke keskkonnaobjekte saab otsida objekti tunnuse järgi ametlikust registrist.",
+    };
+  }
+  if (requestsPreciseNestLocation(cleanQuery)) {
+    return {
+      kind: "out-of-scope",
+      topic: null,
+      reason: "sensitive-nest-location",
+      clarification: "Täpse pesapaiga asemel saan aidata üldise elupaiga ja liigikaitse teabega.",
     };
   }
   if (!isMultilingualSearchEnabled()

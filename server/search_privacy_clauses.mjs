@@ -13,6 +13,7 @@ import {
   removeFirstPublicOrganizationName,
 } from "./search_privacy_patterns.mjs";
 import { isBenignNaturalPersonAttributionClause } from "./search_privacy_public_exceptions.mjs";
+import { isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
 function isReviewedPublicOrganizationProtectedPlaceContactQuery(value) {
   const text = canonicalSecurityText(value).trim();
   const withoutPublicOrganization = removeFirstPublicOrganizationName(text).trim();
@@ -137,7 +138,11 @@ function hasUnsupportedPublicProviderResidual(value) {
     if (hasDomainRoot) return false;
     if (isReviewedPublicOrganizationContactClause(clause)) return false;
     if (/^\d+(?:[.,]\d+)?$/u.test(clause)) return false;
-    if (!UNREVIEWED_PERSON_NAME_PAIR_PATTERN.test(clause)) return false;
+    const words = clause.match(/[\p{L}]+/gu) || [];
+    const ambiguousBarePair = words.length === 2
+      && words.every(isSuspiciousIdentityFragment)
+      && normalize(words.join(" ")) === normalize(clause);
+    if (!ambiguousBarePair && !UNREVIEWED_PERSON_NAME_PAIR_PATTERN.test(clause)) return false;
     const withoutOrganization = removeFirstPublicOrganizationName(clause).trim();
     return normalize(withoutOrganization) === normalize(clause)
       && !isBenignNaturalPersonAttributionClause(clause);

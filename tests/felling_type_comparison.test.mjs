@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { after, before, test } from "node:test";
 import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "../server/comparison_query.mjs";
 import { FOREST_LAWS, refreshForestLaws, resetForestLawsForTests } from "../server/law-texts.mjs";
-import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { createPortalDraft, searchEnvironmentLive } from "../server/pipeline.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
@@ -80,6 +80,37 @@ function withCopyDirective(source, directive) {
   return { ...source, retrieval: "approved-page-hydration", _contentHash: hash, _sourcePolicy: policy, _sourcePolicyBinding: sourcePolicyBinding(policy) };
 }
 
+function approvedSupplement(content) {
+  const url = "https://keskkonnaamet.ee/metsandus/test_supplement";
+  const observedAt = new Date(Date.now() - 60_000).toISOString();
+  const hash = createHash("sha256").update(content).digest("hex");
+  const policy = observeSourcePolicy({
+    requestedUrl: url,
+    finalUrl: url,
+    observedAt,
+    contentKind: "fetched-html",
+    bodyHash: hash,
+    artifactHash: hash,
+    robotsObservation: { status: "allowed", origin: new URL(url).origin, checkedAt: observedAt },
+    rightsReview: { status: "reviewed", reference: "test fixture permission" },
+    html: `<main><p>${content}</p></main>`,
+  });
+  return {
+    id: "test_supplement",
+    title: "Metsakaitse juhend",
+    url,
+    organization: "Keskkonnaamet",
+    sourceTier: "official",
+    evidencePolicy: "claim-specific",
+    _answerEvidenceEligible: true,
+    _contentHash: hash,
+    _sourcePolicy: policy,
+    _sourcePolicyBinding: sourcePolicyBinding(policy),
+    content,
+    summary: content,
+  };
+}
+
 async function search(query, items, evidenceCandidates = items) {
   let modelCalls = 0;
   const response = await searchEnvironmentLive(query, {
@@ -143,6 +174,136 @@ test("a stand-care comparison in an ordinary scenario uses the current visible l
   assert.match(response.clarification, /puistu.*rinnasdiameet/iu);
   assert.doesNotMatch(text, /sinu metsas.*(?:tohib|lubatud)/iu);
   citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+});
+
+test("a second suitability question gets the conditional rule and an honest missing measurement", async () => {
+  const query = "Noores puistus kuused ja kased kasvavad lähestikku. Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib noore metsa hooldamiseks?";
+  const response = await search(query, [raied]);
+  assert.equal(response.answer.eyebrow, "Osaline vastus");
+  assert.match(response.clarification, /puistu.*keskmist rinnasdiameetrit/iu);
+  assert.match(response.clarification, /valgustusraie[\s\S]*kuni 8\s*cm/iu);
+  assert.match(response.clarification, /harvendusraie[\s\S]*alates 8\s*cm/iu);
+  assert.match(response.clarification, /eesmärk/iu);
+  assert.match(response.clarification, /ei kinnita.*raie lubatavust/iu);
+  citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+  const draft = await createPortalDraft(query, { deadlineAt: Date.now(), searchResults: { total: 1, items: [raied] } });
+  assert.equal(draft.evidence.missingFacets?.[0]?.label, "sobiv raieviis");
+});
+
+test("a stated stand diameter is applied conditionally when the question order is reversed", async () => {
+  for (const [diameter, expected] of [[6, /valgustusraie/iu], [12, /harvendusraie/iu]]) {
+    const query = `Puistu keskmine rinnasdiameeter on ${diameter} cm. Kumb sobib noore puistu hooldamiseks? Mis vahe on harvendusraiel ja valgustusraiel?`;
+    const response = await search(query, [raied]);
+    assert.equal(response.answer.eyebrow, "Osaline vastus");
+    assert.match(response.clarification, new RegExp(`${diameter}\\s*cm`, "iu"));
+    assert.match(response.clarification, expected);
+    assert.match(response.clarification, /eesmärk/iu);
+    assert.match(response.clarification, /ei kinnita.*raie lubatavust/iu);
+    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+  }
+});
+
+test("a boundary value and a tree height do not become an exclusive stand decision", async () => {
+  const atBoundary = await search("Puistu keskmine rinnasdiameeter on 8 cm. Mis vahe on valgustusraiel ja harvendusraiel ning milline sobib noore metsa hoolduseks?", [raied]);
+  assert.match(atBoundary.clarification, /8\s*cm[\s\S]*mõlema/iu);
+  const height = await search("Puistu keskmine kõrgus on 6 cm. Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib hoolduseks?", [raied]);
+  assert.match(height.clarification, /keskmist rinnasdiameetrit/iu);
+  assert.doesNotMatch(height.clarification, /6\s*cm[\s\S]*valgustusraie/iu);
+});
+
+test("a different comparison and an unrelated follow-up stay visibly partial", async () => {
+  const different = await search("Mis vahe on uuendusraiel ja harvendusraiel ning kumb sobib noorele puistule?", [raied]);
+  assert.equal(different.answer.eyebrow, "Osaline vastus");
+  assert.match(different.clarification, /sobiv|sobivust/iu);
+  assert.doesNotMatch(different.clarification, /kuni 8\s*cm/iu);
+  const other = await search("Mis vahe on valgustusraiel ja harvendusraiel ning kuidas saan toetust?", [raied]);
+  assert.equal(other.answer.eyebrow, "Osaline vastus");
+  assert.match(other.clarification, /toetust/iu);
+});
+
+test("the ordinary standalone path admits the independently supported passage", async () => {
+  const spring = "Kuuse-kooreüraski kevadine lendlus algab tavaliselt aprillis, kui õhutemperatuur tõuseb piisavalt kõrgele.";
+  const source = approvedSupplement(`${spring} Metsakaitse vaatlustes jälgitakse mardikate aktiivsust ja ilmastikutingimusi.`);
+  const draft = await createPortalDraft("Millal algab kuuse-kooreüraski lendlus?", {
+    deadlineAt: Date.now(),
+    searchResults: { total: 2, items: [raied, source], evidenceCandidates: [raied, source] },
+  });
+  assert.match(draft.answer.intro, /kuuse-kooreüraski.*aprillis/iu);
+});
+
+test("an independent supported question retains both cited answers in either order", async () => {
+  const spring = "Kuuse-kooreüraski kevadine lendlus algab tavaliselt aprillis, kui õhutemperatuur tõuseb piisavalt kõrgele.";
+  const source = approvedSupplement(`${spring} Metsakaitse vaatlustes jälgitakse mardikate aktiivsust ja ilmastikutingimusi.`);
+  for (const [query, first] of [
+    ["Mis vahe on valgustusraiel ja harvendusraiel? Millal algab kuuse-kooreüraski lendlus?", /valgustusraie/iu],
+    ["Millal algab kuuse-kooreüraski lendlus? Mis vahe on valgustusraiel ja harvendusraiel?", /kuuse-kooreüraski/iu],
+  ]) {
+    const response = await search(query, [raied, source]);
+    assert.equal(response.clarification, null, query);
+    assert.match(response.answer.intro, first, query);
+    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+    citedWitness(response, /kuuse-kooreüraski.*aprillis/iu, source, spring);
+  }
+});
+
+test("another independently sourced topic is merged without a topic-specific route", async () => {
+  const fact = "Metsas talletub süsinik puude tüvedes ja juurtes ning mullas.";
+  const source = approvedSupplement(`${fact} Süsiniku talletumine oleneb metsa ja mulla omadustest.`);
+  for (const [query, first] of [
+    ["Mis vahe on valgustusraiel ja harvendusraiel? Kus talletub metsas süsinik?", /valgustusraie/iu],
+    ["Kus talletub metsas süsinik? Mis vahe on valgustusraiel ja harvendusraiel?", /süsinik/iu],
+  ]) {
+    const response = await search(query, [raied, source]);
+    assert.equal(response.clarification, null, query);
+    assert.match(response.answer.intro, first, query);
+    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+    citedWitness(response, /süsinik.*tüvedes/iu, source, fact);
+  }
+});
+
+test("a missing quantity in either question order remains explicitly unanswered", async () => {
+  const source = approvedSupplement("Eestis raiuti 2024. aastal metsa ning metsaraiete tulemused avaldatakse aastaraamatus.");
+  for (const query of [
+    "Mis vahe on valgustusraiel ja harvendusraiel? Kui palju metsa Eestis 2024. aastal raiuti?",
+    "Kui palju metsa Eestis 2024. aastal raiuti? Mis vahe on valgustusraiel ja harvendusraiel?",
+  ]) {
+    const response = await search(query, [raied, source]);
+    assert.equal(response.answer.eyebrow, "Osaline vastus", query);
+    assert.match(response.clarification, /kui palju/iu, query);
+    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+    assert.ok(!claims(response).some(({ text }) => /2024/iu.test(text)), query);
+  }
+});
+
+test("an unrelated question without its own permitted answer keeps the sourced comparison partial", async () => {
+  const spring = "Kuuse-kooreüraski kevadine lendlus algab tavaliselt aprillis, kui õhutemperatuur tõuseb piisavalt kõrgele.";
+  const source = approvedSupplement(`${spring} Metsakaitse vaatlustes jälgitakse mardikate aktiivsust ja ilmastikutingimusi.`);
+  const wrong = approvedSupplement("Männikärsaka kevadine lendlus algab tavaliselt aprillis, kui õhutemperatuur tõuseb piisavalt kõrgele.");
+  for (const query of [
+    "Mis vahe on valgustusraiel ja harvendusraiel? Millal algab kuuse-kooreüraski lendlus?",
+    "Millal algab kuuse-kooreüraski lendlus? Mis vahe on valgustusraiel ja harvendusraiel?",
+  ]) {
+    for (const items of [[raied], [raied, withCopyDirective(source, "nosnippet")], [raied, wrong]]) {
+      const response = await search(query, items);
+      assert.equal(response.answer.eyebrow, "Osaline vastus", query);
+      assert.match(response.clarification, /kuuse-kooreüraski.*lendlus/iu, query);
+      citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+      assert.ok(!claims(response).some(({ text }) => /kuuse-kooreüraski.*aprillis/iu.test(text)), query);
+    }
+  }
+});
+
+test("a protected area question does not receive a general stand suitability decision", async () => {
+  const query = "Kaitsealal kasvab noor puistu. Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib kaitsealal?";
+  const draft = await createPortalDraft(query, { deadlineAt: Date.now(), searchResults: { total: 1, items: [raied] } });
+  assert.doesNotMatch(draft.clarification || "", /valgustusraie[\s\S]*kuni 8\s*cm/iu);
+  assert.doesNotMatch([draft.answer.intro, ...draft.answer.parts.map((part) => part.text)].join(" "), /sobib.*(?:valgustus|harvendus)/iu);
+});
+
+test("a narrative before a single comparison does not fabricate a second question", async () => {
+  const response = await search("Noores metsas kasvavad kuused. Mis vahe on valgustusraiel ja harvendusraiel?", [raied]);
+  assert.equal(response.answer.eyebrow, "Allikapõhine vastus");
+  assert.equal(response.clarification, null);
 });
 
 test("a stand-care comparison cannot use a law whose source withholds its text", async () => {

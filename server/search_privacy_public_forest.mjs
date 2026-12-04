@@ -288,8 +288,10 @@ function isCompletePublicForestOwnershipAggregate(value) {
 }
 
 function isCompleteReviewedNationalForestryFactQuestion(value) {
+  if (hasLossyUnicodeLetterOrNumber(value)) return false;
   const text = normalizePossessivePrivacyCandidate(value);
   return [
+    /^(?:(?:kui suur osa|mitu protsenti) eesti (?:metsast|metsadest|metsamaast)|kui palju eesti (?:metsa|metsamaad)) kuulub eraomanikele$/u,
     /^kui suur osa (?:eesti )?(?:metsamaast|metsadest) kuulub riigile ja kui suur osa (?:kuulub )?eraomanikele$/u,
     /^kui palju (?:metsa|metsamaad) (?:haldab rmk|on rmk hallata|on rmk hallatav)$/u,
     /^kas sanitaarraiet (?:tohib|voib) teha igas vanuses (?:puistus|metsas)$/u,

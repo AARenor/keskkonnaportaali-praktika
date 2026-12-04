@@ -7,19 +7,19 @@ export const MAX_REPAIR_DIRECTIVE_CHARS = 400;
 const REPAIR_RULES = Object.freeze([
   [
     /does not answer the requested intent/u,
-    "Eelmine vastus ei nimetanud küsimuse subjekti. Nimeta esimeses lauses küsimuse subjekt ja anna selle kohta kõik allikates toetatud põhiandmed. Ära lisa metsateatise esitamise juhiseid, kui küsimus ei küsi nende kohta.",
+    "Nimeta intro's küsitud subjekti ja lisa üks väide, mida selle viide tervikuna toetab. Pane muud asjakohased faktid ja täpsustused eraldi parts-osadesse, igaühel oma parts.citations.",
   ],
   [
     /does not name the question's subject/u,
-    "Eelmine vastus ei nimetanud küsimuse põhiteemat. Nimeta see esimeses lauses ja lisa ainult allikates toetatud asjakohased faktid.",
+    "Nimeta intro's küsimuse põhiteema ja esita üks väide, mida selle viide tervikuna toetab. Lisa muu vajalik selgitus eraldi parts-osadesse, igaühel oma parts.citations.",
   ],
   [
     /has no individually attributable citations/u,
-    "Eelmise vastuse sissejuhatuses oli väide, mida ükski viidatud allikas eraldi ei toeta. Kirjuta sissejuhatus ühe lausena, mille iga fakt on leitav ühe ja sama viidatud allika tekstis. Ülejäänud faktid lisa eraldi osadesse oma viidetega.",
+    "Kirjuta intro's üks väide, mida üks viidatud allikas tervikuna toetab. Säilita väite enda tingimus ja ulatus. Pane eri allikatel põhinevad väited eraldi parts-osadesse, igaühel oma parts.citations. Ära kanna kavandi viidet uuele väitele üle.",
   ],
   [
     /bypasses the directly matched current source/u,
-    "Eelmine vastus vahetas otse leitud allika ära. Kasuta sissejuhatuse viitena küsimusele kõige otsesemat allikat või säilita antud intro.",
+    "Vali otsese vaste allikast üks väide, mis vastab küsimusele. Kasuta selle väite viidet, mitte kavandi viiteid kontrollimata. Teiste allikate asjakohased faktid lisa eraldi parts-osadesse.",
   ],
   [
     /grounding workload exceeds/u,

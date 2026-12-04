@@ -4,6 +4,8 @@ import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion
 import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewedAnswerForm } from "./question_wording.mjs";
 import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants } from "./search_query_terms.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
+import { splitTextPassages } from "./search_evidence.mjs";
+import { leadingDefinitionAcronym, parentheticalAcronymDefinition } from "./source_term_alias.mjs";
 const ADMIN_CONTEXT_ROOTS = new Set([
   "tallinn", "tartu", "parnu", "parnumaa", "narva", "viljandi", "rakvere", "voru",
   "kuressaare", "haapsalu", "johvi", "harjumaa", "saaremaa", "kohtla", "ida", "virumaa",
@@ -337,19 +339,39 @@ function askedDefinitionTerm(query) {
     .sort((left, right) => right.length - left.length)[0] || "";
 }
 
-export function namesDefinitionTerm(query, text) {
+export function citedDefinitionExpansion(query, text, citedBodies = []) {
   const defined = askedDefinitionTerm(query);
-  return !defined || textHasQueryRoot(text, defined, true);
+  if (!defined) return "";
+  const excerpt = String(text || "").trim();
+  const acronym = leadingDefinitionAcronym(excerpt);
+  if (!acronym || textHasQueryRoot(excerpt, defined, true)) return "";
+  const asked = normalize(query);
+  const expansions = new Map();
+  for (const body of citedBodies) {
+    for (const passage of splitTextPassages(body)) {
+      const alias = parentheticalAcronymDefinition(passage);
+      if (alias?.acronym === acronym) expansions.set(normalize(alias.name), alias.name);
+    }
+  }
+  if (expansions.size !== 1) return "";
+  const [[name, expansion]] = expansions;
+  return textHasQueryRoot(expansion, defined, true) && ` ${asked} `.includes(` ${name} `) ? expansion : "";
 }
 
-export function answersAskedConcept(query, text) {
+export function namesDefinitionTerm(query, text, citedBodies) {
+  const defined = askedDefinitionTerm(query);
+  return !defined || textHasQueryRoot(text, defined, true)
+    || Boolean(citedBodies?.length && citedDefinitionExpansion(query, text, citedBodies));
+}
+
+export function answersAskedConcept(query, text, citedDefinitionBodies) {
   if (!answersPermissionQuestion(query, text)) return false;
   if (!answersNoticeQualifiers(query, text)) return false;
   if (!statesAskedTime(query, text)
     || !statesAskedAge(query, text)
     || !answersAskedHectares(query, text)
     || !namesAskedAreaKind(query, text)
-    || !namesDefinitionTerm(query, text)) return false;
+    || !namesDefinitionTerm(query, text, citedDefinitionBodies)) return false;
   const intent = analyzeQueryIntent(query);
   if (intent.intent === "definition" && intent.topic === "clearcut"
     && supportsIntentConcept(intent) && !definesLawTerm(query, text)) return false;

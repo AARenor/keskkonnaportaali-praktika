@@ -474,8 +474,10 @@ export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false
       "NOT (document.metadata ? 'robots_noindex')",
     ]
     : ["(document.is_available = TRUE OR document.metadata->>'robots_noindex' = 'true')"];
-  if (htmlOnly) scope.push("document.canonical_url !~* '\\.(?:pdf|xlsx?|docx?|zip|csv)(?:[?#]|$)'");
-  if (pdfOnly) scope.push("document.canonical_url ~* '\\.pdf(?:[?#]|$)'");
+  // Classify the path, not a filename mentioned in a query or fragment.
+  const urlPath = "split_part(split_part(document.canonical_url, '#', 1), '?', 1)";
+  if (htmlOnly) scope.push(`${urlPath} !~* '\\.(?:pdf|xlsx?|docx?|zip|csv)$'`);
+  if (pdfOnly) scope.push(`${urlPath} ~* '\\.pdf$'`);
   const due = backlog ? `AND (
     attempt.attempted_at IS NULL OR attempt.attempted_at < NOW() - INTERVAL '7 days'
   ) AND (
@@ -804,8 +806,11 @@ export async function hydrateCorpusBacklog({ limit = 300, concurrency = 2, delay
     const lock = await client.query("SELECT pg_try_advisory_lock(hashtext('practice-corpus-sync')) AS locked");
     if (!lock.rows[0]?.locked) return { status: "busy", hydrated: 0, skipped: 0, errors: 0 };
     try {
-      const rawCandidates = await listHydrationCandidateUrls(client);
-      const urls = await selectHydrationCandidates(client, rawCandidates, safeLimit, { backlog: true });
+      // Unsupported URLs must not consume the bounded page batch: hydration
+      // would discard them without recording an attempt, so they could block it
+      // again on every pass.
+      const rawCandidates = corpusHydrationCandidates(await listHydrationCandidateUrls(client));
+      const urls = await selectHydrationCandidates(client, rawCandidates, safeLimit, { backlog: true, htmlOnly: true });
       const result = await hydrateUrls(client, urls, null, {
         limit: safeLimit,
         concurrency,

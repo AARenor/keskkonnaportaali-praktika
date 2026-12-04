@@ -59,7 +59,7 @@ function repeatsBaseline(text, baselineFields) {
   return false;
 }
 
-export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {} }) {
+export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, resolvePartialContribution }) {
   const privateAttempt = attempt ? {
     provider: String(attempt.provider || "deterministic-current-evidence").slice(0, 160),
     status: String(attempt.status || "degraded").slice(0, 40),
@@ -78,9 +78,11 @@ export function deliveredOutcome({ publishedResponse, deterministicResponse, det
       )))
     ));
   });
-  const contribution = privateAttempt?.status === "ready"
-    && privateAttempt.provider !== "deterministic-current-evidence"
-    && acceptedSurvivors.some((field) => !repeatsBaseline(field.text, baselineFields));
+  const novelAccepted = privateAttempt?.status === "ready" && privateAttempt.provider !== "deterministic-current-evidence"
+    ? acceptedSurvivors.filter((field) => !repeatsBaseline(field.text, baselineFields)) : [];
+  const partial = novelAccepted.length && resolvePartialContribution
+    ? resolvePartialContribution(novelAccepted) : null;
+  const contribution = novelAccepted.length > 0 && (!resolvePartialContribution || Boolean(partial));
   const attempted = privateAttempt && privateAttempt.reason !== "not-applicable";
   const answerProvider = contribution ? privateAttempt?.provider || "deterministic-current-evidence" : "deterministic-current-evidence";
   const answerStatus = contribution ? "ready" : attempted ? "degraded" : "not-applicable";
@@ -88,13 +90,17 @@ export function deliveredOutcome({ publishedResponse, deterministicResponse, det
     privateAttempt.reason = acceptedSurvivors.length || !acceptedClaims.length
       ? "no-new-contribution" : "visible-rejected";
   }
+  const delivered = resolvePartialContribution && !contribution
+    ? { ...deterministicResponse, usage_telemetry: publishedResponse.usage_telemetry }
+    : publishedResponse;
   const response = {
-    ...publishedResponse,
-    answer: publishedResponse.answer ? {
-      ...publishedResponse.answer,
+    ...delivered,
+    ...partial,
+    answer: delivered.answer ? {
+      ...delivered.answer,
       eyebrow: contribution ? "AI koondvastus"
-        : publishedResponse.answer.eyebrow === "AI koondvastus" ? "Allikapõhine kokkuvõte" : publishedResponse.answer.eyebrow,
-    } : publishedResponse.answer,
+        : delivered.answer.eyebrow === "AI koondvastus" ? "Allikapõhine kokkuvõte" : delivered.answer.eyebrow,
+    } : delivered.answer,
   };
   const outcome = { response, answerProvider, answerStatus, cacheResponse: !contribution && Boolean(cacheEligible), ...(privateAttempt ? { attempt: privateAttempt } : {}) };
   if (outcome.cacheResponse && cacheValue && typeof cacheValue === "object") {

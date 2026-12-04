@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { isReviewedEuForestGuideCitation } from "../server/citation-policy.mjs";
 import { contextualRetrievalQuery } from "../server/retrieval_context.mjs";
 import { publicSourceWitnessKey, sourceResourceKey } from "../server/source-identity.mjs";
 import { SEARCH_JOB_CANCEL_PATH, SEARCH_JOB_CREATE_PATH, SEARCH_JOB_POLL_PATH, readSearchJob } from "../src/search_jobs.js";
@@ -49,14 +51,19 @@ function mode(answer) {
   return "unknown";
 }
 
-function safeSource(source) {
+export function safeSource(source) {
   let url = null;
   let parametersOmitted = false;
   if (publicSourceWitnessKey(source)) {
-    const parsed = new URL(source.url);
-    const page = /^#page=[1-9][0-9]{0,4}$/u.test(parsed.hash) ? parsed.hash : "";
-    parametersOmitted = Boolean(parsed.search || (parsed.hash && !page));
-    url = `${parsed.origin}${parsed.pathname}${page}`;
+    if (isReviewedEuForestGuideCitation(source.url)) {
+      // This fixed publisher tuple is not a user query and identifies the PDF.
+      url = source.url;
+    } else {
+      const parsed = new URL(source.url);
+      const page = /^#page=[1-9][0-9]{0,4}$/u.test(parsed.hash) ? parsed.hash : "";
+      parametersOmitted = Boolean(parsed.search || (parsed.hash && !page));
+      url = `${parsed.origin}${parsed.pathname}${page}`;
+    }
   }
   return { title: text(source.title, 500), url, ...(parametersOmitted ? { parametersOmitted } : {}) };
 }
@@ -282,8 +289,10 @@ async function main() {
   if (!stable || abort || transportFailure || witnessFailure) process.exitCode = 1;
 }
 
-await main().catch(() => {
-  // CLI errors must not emit arbitrary response bodies, request data, or paths.
-  console.error("Forestry acceptance capture failed. Use --help for the invocation.");
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main().catch(() => {
+    // CLI errors must not emit arbitrary response bodies, request data, or paths.
+    console.error("Forestry acceptance capture failed. Use --help for the invocation.");
+    process.exitCode = 1;
+  });
+}

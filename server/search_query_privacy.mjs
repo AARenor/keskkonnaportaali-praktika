@@ -6,7 +6,7 @@ import {
   decodeSecurityEscapes,
   MAX_PUBLIC_SEARCH_QUERY_LENGTH,
 } from "./search_query_canonicalization.mjs";
-import { containsUnsafeInstruction } from "./search_query_safety.mjs";
+import { containsUnsafeInstruction, requestsPreciseNestLocation } from "./search_query_safety.mjs";
 import {
   noticeFilingCandidate,
   ownerNoticeQuestionCandidate,
@@ -139,6 +139,7 @@ function ownerAdviceContextTopics(value) {
   }
   return [];
 }
+
 
 
 
@@ -398,6 +399,7 @@ export function minimizePublicProviderQuery(value, {
   if (!canonicalInput.ok) return "";
   const originalQuery = canonicalInput.query;
   if (containsUnsafeInstruction(originalQuery)
+    || requestsPreciseNestLocation(originalQuery)
     || containsPrivatePersonLookup(originalQuery)
     || hasLossyUnicodeForestryAreaResidual(originalQuery)) return "";
   const ownerNotice = ownerNoticeQuestionCandidate(value);

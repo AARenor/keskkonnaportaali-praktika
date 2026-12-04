@@ -12,7 +12,7 @@ import { answerClaimsHaveVisibleWitnesses } from "./search_answer_evidence.mjs";
 import { currentLawRegenerationExcerptMatches } from "./law-texts.mjs";
 import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
 import { admittedAnswerSourceProof } from "./search_public_response.mjs";
-import { isForestMapContinuation } from "./forest_map_followup.mjs";
+import { isProtectedBoundaryMapContinuation } from "./forest_map_followup.mjs";
 
 
 export function finalizeFollowUpResult({ question, checkQuery = question, result, previousAnswers = [], listing } = {}) {
@@ -62,7 +62,7 @@ export function finalizeFollowUpResult({ question, checkQuery = question, result
       .some((citations) => citations.includes(source.citation))
   ));
   const supportedMapContinuation = Boolean(citedMapSource)
-    && isForestMapContinuation(question, checkQuery)
+    && isProtectedBoundaryMapContinuation(question)
     && answerClaimsHaveVisibleWitnesses(result);
   const answersQuestion = elliptical || continuationCovered || supportedProtectedContinuation || supportedRegeneration
     || supportedMapContinuation || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);

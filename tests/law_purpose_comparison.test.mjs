@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as law from "../server/law-texts.mjs";
 import { comparisonSubjectCoverage, comparisonSubjects } from "../server/comparison_query.mjs";
-import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { rankPublicSearchCandidates, selectAnswerEvidence } from "../server/retrieval_ranking.mjs";
 import * as evidence from "../server/search_evidence.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 
@@ -13,7 +13,8 @@ const thinning = "metsa väärtuse tõstmiseks, metsa tiheduse ja koosseisu regu
 const section28 = `(4) Lubatud on järgmised raied: 1) uuendusraie, mille hulka kuuluvad lage- ja turberaie; 2) hooldusraie, mille hulka kuuluvad valgustusraie, harvendusraie ning sanitaarraie. (6) ${renewal} (7) Hooldusraiet tehakse: 1) puude valgus- ja toitetingimuste parandamiseks ning metsa liigilise koosseisu kujundamiseks (valgustusraie); 2) ${thinning}; 3) metsa sanitaarse seisundi parandamiseks (sanitaarraie).`;
 const section41 = "(1) Metsaomanik või tema esindaja (edaspidi esitaja) esitab Keskkonnaametile metsateatise: 1) kavandatava raie kohta, välja arvatud valgustusraie ja käesoleva seaduse § 28 lõikes 4 nimetatud raie, kui seda kavandatakse riigi julgeoleku, sealhulgas sõjalise riigikaitse tagamiseks; 2) metsaregistrisse kandmata oluliste metsakahjustuste kohta.";
 const sectionXml = (number, heading, content) => `<paragrahv id="para${number}"><kuvatavNr>§ ${number}.</kuvatavNr><paragrahvPealkiri>${heading}</paragrahvPealkiri><loige><tavatekst>${content}</tavatekst></loige></paragrahv>`;
-const xml = `<?xml version="1.0"?><oigusakt><metaandmed><vastuvoetud><aktikuupaev>2006-06-07</aktikuupaev></vastuvoetud></metaandmed>${sectionXml(28, "Raied", section28)}${sectionXml(41, "Metsateatis", section41)}</oigusakt>`;
+const syntheticRegrowth = "(1) Raiesmik loetakse uuenenuks, kui hektaril kasvab vähemalt 1600 puud. (2) Puud peavad olema elujõulised ja paiknema ühtlaselt.";
+const xml = `<?xml version="1.0"?><oigusakt><metaandmed><vastuvoetud><aktikuupaev>2006-06-07</aktikuupaev></vastuvoetud></metaandmed>${sectionXml(28, "Raied", section28)}${sectionXml(41, "Metsateatis", section41)}${sectionXml(75, "Metsa uuenenuks lugemiseks nõutav puude minimaalne arv hektaril", syntheticRegrowth)}</oigusakt>`;
 
 function lawFeed(url) {
   const version = "112052026020";
@@ -184,5 +185,29 @@ test("compound ranking retains both current purpose and notice sections on page 
     const nonmatch = "Millal tuleb esitada metsateatis ja kuidas seda menetletakse?";
     const unrelated = rankPublicSearchCandidates(nonmatch, [notice], { intentDocuments: [purpose, notice], now });
     assert.equal(unrelated.some((source) => source.id === purpose.id), false);
+  });
+});
+
+test("current topical law takes priority over an unrelated statistical plan", async () => {
+  await withCurrentLaw(({ now, notice }) => {
+    const catalogue = officialServiceCatalogueDocuments();
+    const section = catalogue.find((source) => source.id === "law-metsaseadus-para75");
+    const statistics = catalogue.find((source) => source.id === "forest-smi-2025-tables");
+    assert.ok(section);
+    assert.ok(statistics);
+    const query = "Millal loetakse mets uuenenuks ja kui palju peab kasvama noori puid?";
+    const documents = [statistics, section];
+    const ranked = rankPublicSearchCandidates(query, documents, { intentDocuments: documents, now });
+    assert.equal(ranked[0].id, section.id);
+    assert.equal(ranked[0].content, syntheticRegrowth);
+    assert.equal(selectAnswerEvidence(query, ranked, { now }), null);
+
+    const area = "Kui palju on Eestis metsamaad?";
+    assert.equal(selectAnswerEvidence(area, documents, { now })?.directDocumentId, statistics.id);
+    const expired = { ...section, _lawVersionId: "obsolete" };
+    const stale = rankPublicSearchCandidates(query, [statistics, expired], { intentDocuments: [statistics, expired], now });
+    assert.notEqual(stale[0]?._focusedLawTopic, true);
+    const unrelated = rankPublicSearchCandidates(query, [statistics, notice], { intentDocuments: [statistics, notice], now });
+    assert.notEqual(unrelated[0]?._focusedLawTopic, true);
   });
 });

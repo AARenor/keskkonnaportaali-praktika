@@ -3,7 +3,7 @@ import { sourceEvidenceBinding } from "./source-identity.mjs";
 import { finalizeVisibleAnswerWitnesses } from "./search_answer_evidence.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { blockedFollowUpAssessment, isContinuationFollowUp } from "./retrieval_context.mjs";
-import { normalize } from "./search_query_terms.mjs";
+import { forestEvidenceIntent, normalize } from "./search_query_terms.mjs";
 import { composeSearchResponse } from "./search_response.mjs";
 import { projectSourceCopy, sourceEvidenceEligibility } from "./source-registry.mjs";
 
@@ -17,17 +17,21 @@ const BOUNDARY_NAVIGATION = "Keskkonnaportaali rakenduses Andmed ja kaart ava Ka
 
 // The context contains approved questions, not the previous answer or click.
 // A reference to a map therefore cannot identify which application was shown.
-export function isForestMapContinuation(question, context) {
-  const root = String(context || "").split(" → ")[0];
-  if (!root || blockedFollowUpAssessment(root, question, []) || !isContinuationFollowUp(question)) return false;
-  const topic = normalize(context);
+export function isProtectedBoundaryMapContinuation(question) {
   const text = normalize(question);
-  return /\bmetsaregistr\w*/u.test(topic)
+  return (isContinuationFollowUp(question) || /\b(?:sellelt|sellele|sellel|selles|sellega|sellest)\b/u.test(text))
     && /\b(?:kaart|kaard)\w*/u.test(text)
     && /\b(?:kaitseal|kaitstav)\w*/u.test(text)
     && /\bpiir(?!ang)\w*/u.test(text)
     && !/\b(?:raie|raiet|raiuda|tohib|lubat|luba|omanik|kuulub|kinnistu|aasta|seisuga)\w*/u.test(text)
     && (String(question).match(/\?/gu) || []).length <= 1;
+}
+
+export function isForestMapContinuation(question, context) {
+  const root = String(context || "").split(" → ")[0];
+  if (!root || blockedFollowUpAssessment(root, question, []) || !isProtectedBoundaryMapContinuation(question)) return false;
+  const topic = normalize(context);
+  return /\bmetsaregistr\w*/u.test(topic) || forestEvidenceIntent(root)?.kind === "property-forest-data";
 }
 
 // Only the exact publisher passage surviving the ordinary evidence-copy gate

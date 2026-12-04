@@ -1282,6 +1282,25 @@ test("a rule question gets the law section its heading names, and only that one"
   assert.equal(topicalLawSection("mis on kokkuveotee", sections), null);
 });
 
+test("law selection reaches sections after unrelated catalogue entries", () => {
+  const unrelated = Array.from({ length: 512 }, (_, index) => ({ id: `page-${index}` }));
+  const regrowth = {
+    id: "regrowth",
+    summary: "Metsa uuenenuks lugemiseks nõutav puude minimaalne arv hektaril",
+    content: "(1) Raiesmik loetakse uuenenuks, kui hektaril kasvab vähemalt 1600 puud.",
+    _lawSection: true,
+  };
+  const clearcut = {
+    id: "clearcut",
+    summary: "Lageraie",
+    content: "(1) Lageraie korral jäetakse 20–70 seemnepuud ühe hektari kohta.",
+    _lawSection: true,
+  };
+  const documents = [...unrelated, regrowth, clearcut];
+  assert.equal(topicalLawSection("millal loetakse raiesmik uuenenuks, mitu puud peab hektaril kasvama", documents)?.id, "regrowth");
+  assert.deepEqual(lawNumberSections("mitu seemnepuud tuleb jätta männikus", documents).map((document) => document.id), ["clearcut"]);
+});
+
 test("a law count reaches the model from a section its heading does not name", () => {
   const section = (id, summary, content) => ({ id, summary, content, _lawSection: true });
   const clearcut = section("clearcut", "Lageraie", "(1) Lageraie korral raiutakse raielangilt ühe aasta jooksul kõik puud, välja arvatud: 1) seemnepuudeks jäetavad 20–70 hajali paiknevat mändi ühe hektari kohta; 3) säilikpuud tüvepuidu kogumahuga vähemalt viis tihumeetrit ühe hektari kohta. (2) Seemnepuid ei jäeta, kui langil on elujõuline järelkasv.");

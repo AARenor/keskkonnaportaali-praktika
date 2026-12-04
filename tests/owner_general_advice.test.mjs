@@ -4,6 +4,79 @@ import test from "node:test";
 import { assessSearchQuery } from "../server/search_query_assessment.mjs";
 import { canonicalizePublicSearchQuery } from "../server/search_query_canonicalization.mjs";
 import { containsPrivatePersonLookup, hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
+import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { resolvePublicForestryIntent } from "../server/forestry-public.mjs";
+import { composeScopeResponse } from "../server/search_response.mjs";
+
+test("ambiguous privacy assessment requests neutral clarification", () => {
+  const query = "Kui palju kahju tegi minu metsas tulevane torm?";
+  const result = composeScopeResponse(query, {
+    kind: "out-of-scope",
+    reason: "personal-data-lookup",
+    clarification: "Eraisiku andmeid ei kuvata.",
+  });
+  assert.equal(result.answer.title, "Palun täpsusta küsimust");
+  assert.doesNotMatch(result.answer.intro, /eraisiku|isiku|kinnistu/iu);
+  assert.equal(result.sources.length, 0);
+});
+
+test("complete national ownership share questions use the public metric without releasing private residuals", () => {
+  for (const query of [
+    "Kui suur osa Eesti metsast kuulub eraomanikele?",
+    "Mitu protsenti Eesti metsamaast kuulub eraomanikele?",
+    "Kui palju Eesti metsamaad kuulub eraomanikele?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.equal(minimizePublicProviderQuery(query), query, query);
+    assert.equal(resolvePublicForestryIntent(query)?.kind, "forest-ownership-share", query);
+  }
+  for (const query of [
+    "Kui suur osa Eesti metsast kuulub eraomanikele? Kellele kuulub mari tamme mets?",
+    "Kui suur osa Eesti metsast kuulub eraomanikele, mari tamm?",
+    "Kui suur osa Eesti metsast kuulub eraomanikele 12345:678:9012?",
+    "Kui suur osa Eesti metsast kuulub eraomanikele Ж?",
+  ]) {
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+  }
+});
+
+test("targeted private owner and address lookups retain the privacy refusal", async () => {
+  const originalFetch = globalThis.fetch;
+  let outboundRequests = 0;
+  globalThis.fetch = async () => {
+    outboundRequests += 1;
+    throw new Error("private query must not reach an external provider");
+  };
+  try {
+    for (const query of [
+      "Kes on metsakinnistu omanik aadressil Näite tänav 7?",
+      "Leia mari tamme metsakinnistu aadress.",
+      "Kellele kuulub mari tamme mets?",
+    ]) {
+      assert.equal(containsPrivatePersonLookup(query), true, query);
+      assert.equal(minimizePublicProviderQuery(query), "", query);
+      const result = await searchEnvironmentLive(query);
+      assert.equal(result.answer.title, "Eraisiku andmeid otsing ei kuva", query);
+      assert.match(result.answer.intro, /ei aita tuvastada/iu, query);
+      assert.equal(result.sources.length, 0, query);
+    }
+    assert.equal(outboundRequests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("generic owner narrative is removed before an independent public question", () => {
+  const question = "Millised puuliigid kasvavad niiskel mullal?";
+  const query = `Mul on mets. ${question}`;
+  assert.equal(containsPrivatePersonLookup(query), false);
+  assert.equal(minimizePublicProviderQuery(query), question);
+
+  // A non-domain question with unconsumed lowercase name-shaped text must not
+  // become a provider query merely because the owner preamble was removed.
+  const withName = "Mul on mets. Kuidas hinnata mari tamme tormikahjustust?";
+  assert.equal(minimizePublicProviderQuery(withName), "");
+});
 
 const ADVICE = [
   [

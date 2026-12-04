@@ -75,6 +75,141 @@ test("a causal use of the modal can reach independently grounded forest evidence
   assert.deepEqual(response.answer.introCitations, [1]);
 });
 
+test("a sourced qualitative comparison cannot reverse its condition or change its outcome", async (t) => {
+  const source = officialServiceCatalogueDocuments().find((item) => item.id === "forest-condition-review");
+  const query = "Mida näitab metsa ökoloogiline seisund?";
+  const passage = "Ökoloogiline seisund näitab antud lähenemise puhul looduslikkuse gradienti – mida parem seisund, seda kõrgem looduslikkus, mis samas ei pruugi tähendada puistu kõrget majanduslikku väärtust.";
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const paraphrase = "Selle lähenemise puhul näitab metsa ökoloogiline seisund puistu looduslikkust.";
+  const supported = await runWithProposal(query, [source], paraphrase);
+  assert.equal(supported.called, true);
+  assert.equal(supported.verdict.answer?.intro, paraphrase, supported.verdict.rejectionDetail);
+  assert.equal(supported.response.answer.intro, paraphrase);
+  assert.deepEqual(supported.response.answer.introCitations, [1]);
+  assert.ok(supported.response.sources[0].evidenceExcerpt.includes(passage));
+  const copied = await runWithProposal(query, [source], passage);
+  assert.equal(copied.called, true);
+  assert.equal(copied.verdict.answer?.intro, passage);
+  assert.equal(copied.response.answer.intro, passage);
+  assert.notEqual(copied.response.answer.eyebrow, "AI koondvastus");
+
+  for (const proposed of [
+    "Mida halvem on metsa ökoloogiline seisund, seda looduslikum on puistu.",
+    "Metsa parem ökoloogiline seisund tähendab majanduslikult väärtuslikumat puistut.",
+    "Kui metsa ökoloogiline seisund on parem, on puistud majanduslikult väärtuslikumad.",
+    "Ökoloogiline seisund näitab antud lähenemise puhul looduslikkuse gradienti – mida parem seisund, seda kõrgem looduslikkus, mis samas tähendab puistu kõrget majanduslikku väärtust.",
+  ]) {
+    const rejected = await runWithProposal(query, [source], proposed);
+    assert.equal(rejected.called, true);
+    assert.equal(rejected.verdict.answer, null, proposed);
+    assert.deepEqual(rejected.verdict.acceptedClaims, []);
+    assert.equal(rejected.verdict.rejectionReason, "local-rejected");
+    assert.equal(rejected.response.answer.intro, passage);
+    assert.deepEqual(rejected.response.answer.introCitations, [1]);
+    assert.notEqual(rejected.response.answer.eyebrow, "AI koondvastus");
+    assert.ok(rejected.response.sources[0].evidenceExcerpt.includes(passage));
+  }
+});
+
+test("a sample survey definition keeps its measured object and uses only its cited acronym", async (t) => {
+  const source = officialServiceCatalogueDocuments().find((item) => item.id === "smi");
+  const query = "Mis on statistiline metsainventuur?";
+  const passage = "Statistiline metsainventuur (SMI; ingl National Forest Inventory, NFI) on valikuuring, mille raames mõõdetakse üleriigiliselt proovitükke.";
+  const fullName = "Statistiline metsainventuur on valikuuring, mille käigus mõõdetakse üleriigiliselt proovitükke.";
+  const acronym = "SMI on valikuuring, mille raames mõõdetakse üleriigiliselt proovitükke.";
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const proposed of [fullName, acronym]) {
+    const { response, called, verdict } = await runWithProposal(query, [source], proposed);
+    assert.equal(called, true);
+    assert.equal(verdict.answer?.intro, proposed, verdict.rejectionDetail);
+    assert.equal(response.answer.intro, proposed);
+    assert.deepEqual(response.answer.introCitations, [1]);
+    assert.ok(response.sources[0].evidenceExcerpt.includes(passage));
+  }
+
+  for (const proposed of [
+    "Statistiline metsainventuur on valikuuring, mille käigus mõõdetakse üleriigiliselt kõiki puid.",
+    "Statistiline metsainventuur on valikuuring, mille käigus mõõdetakse üleriigiliselt kõiki proovitükke.",
+    "Statistiline metsainventuur on valikuuring, mille käigus mõõdetakse üleriigiliselt metsaeraldisi.",
+    "Statistiline metsainventuur on valikuuring, mille käigus mõõdab RMK üleriigiliselt proovitükke.",
+  ]) {
+    const { response, called, verdict } = await runWithProposal(query, [source], proposed);
+    assert.equal(called, true);
+    assert.equal(verdict.answer, null, proposed);
+    assert.deepEqual(verdict.acceptedClaims, []);
+    assert.equal(response.answer.intro, passage);
+    assert.notEqual(response.answer.eyebrow, "AI koondvastus");
+    assert.deepEqual(response.answer.introCitations, [1]);
+  }
+});
+
+test("sampling and census claims keep the cited actor, object and population in the same clause", () => {
+  const query = "Metsaseire";
+  const sampled = "Keskkonnaagentuur loendab metsaseire valikuuringus valitud linde.";
+  const census = "Keskkonnaagentuur loendab metsaseire käigus kõiki pesitsevaid linde.";
+  const candidate = (intro, evidence) => {
+    const sources = evidence.map((content, index) => ({
+      citation: index + 1,
+      title: "Metsaseire metoodika",
+      url: `https://keskkonnaagentuur.ee/metsaseire-fixture-${index}`,
+      content,
+      evidencePolicy: "claim-specific",
+      _answerEvidenceEligible: true,
+    }));
+    return validateGroundedAnswer({
+      intro, intro_citations: sources.map((source) => source.citation), parts: [],
+    }, { sources, answer: { title: query, intro: "", introCitations: [], parts: [] } }, query, buildEvidencePack({ sources, query }));
+  };
+  assert.notEqual(candidate("Keskkonnaagentuur loendab valikuuringus valitud linde metsaseire käigus.", [sampled]).answer, null);
+  assert.notEqual(candidate("Metsaseire käigus loendab Keskkonnaagentuur kõiki pesitsevaid linde.", [census]).answer, null);
+  for (const intro of [
+    "Keskkonnaagentuur loendab metsaseire valikuuringus kõiki pesitsevaid linde.",
+    "Keskkonnaagentuur loendab metsaseire valikuuringus linde.",
+    "Keskkonnaagentuur loendab metsaseire valikuuringus valitud loomi.",
+    "Keskkonnaagentuur loendab metsaseire käigus kõiki linde.",
+    "Kõiki linde loendatakse metsaseires.",
+    "Metsaomanikud loendavad metsaseire valikuuringus valitud linde.",
+    "Keskkonnaamet loendab metsaseire valikuuringus valitud linde.",
+  ]) {
+    const rejected = candidate(intro, [sampled, census]);
+    assert.equal(rejected.answer, null, intro);
+    assert.deepEqual(rejected.acceptedClaims, []);
+  }
+});
+
+test("a definition gets its acronym from its own cited body only", () => {
+  const query = "Mis on riiklik metsalindude seire?";
+  const intro = "RMS on riiklik seireprogramm.";
+  const sources = [{
+    citation: 1,
+    title: "Riiklik metsalindude seire (RMS)",
+    url: "https://keskkonnaagentuur.ee/metsaseire-fixture",
+    content: intro,
+    evidencePolicy: "claim-specific",
+    _answerEvidenceEligible: true,
+  }, {
+    citation: 2,
+    title: "Metsaseire metoodika",
+    url: "https://keskkonnaagentuur.ee/metsaseire-fixture-two",
+    content: `Riiklik metsalindude seire (RMS) on riiklik seireprogramm. ${intro}`,
+    evidencePolicy: "claim-specific",
+    _answerEvidenceEligible: true,
+  }];
+  const draft = { sources, answer: { title: query, intro: "", introCitations: [], parts: [] } };
+  const pack = buildEvidencePack({ sources, query });
+  assert.equal(pack.entries.length, 2);
+  assert.match(pack.entries[1].content, /Riiklik metsalindude seire \(RMS\)/u);
+  const supplied = { intro, intro_citations: [1], parts: [] };
+  const rejected = validateGroundedAnswer(supplied, draft, query, pack);
+  assert.equal(rejected.answer, null);
+  assert.deepEqual(rejected.acceptedClaims, []);
+  const supported = validateGroundedAnswer({ ...supplied, intro_citations: [2] }, draft, query, pack);
+  assert.equal(supported.answer?.intro, intro, supported.rejectionDetail);
+  assert.deepEqual(supported.answer?.introCitations, [2]);
+});
+
 test("a causal-source passage cannot establish legal permission to light a fire", async () => {
   const source = officialServiceCatalogueDocuments().find((item) => item.id === "forest-condition-review");
   const { response, verdict } = await runWithProposal(

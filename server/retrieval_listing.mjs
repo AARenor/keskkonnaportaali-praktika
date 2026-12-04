@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { normalizeSearchFilters } from "./corpus_query.mjs";
 import { projectOpenQuestionEvidenceCopy } from "./evidence-pack.mjs";
-import { prepareOpenQuestionAlignment } from "./open_question_alignment.mjs";
+import { openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent } from "./search_query_terms.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
 import { publicSourceAllowed } from "./citation-policy.mjs";
 import { resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { sourceCanSupportPublicCitation, projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS } from "./source-registry.mjs";
+import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { clean } from "./retrieval_deduplication.mjs";
 
 const PUBLIC_ITEM_FIELDS = [
@@ -96,12 +97,13 @@ export function publicSearchListing(listing = {}, options = {}) {
 export function evidenceDocumentsFromListing(listing = {}, options = {}) {
   const now = options?.now ?? Date.now();
   const query = options?.query;
-  const alignment = query && !forestEvidenceIntent(query) ? prepareOpenQuestionAlignment(query) : null;
+  const alignment = query && !forestEvidenceIntent(query) ? openQuestionAlignmentForSources(query, listing.items) : null;
   return (listing.items || [])
     .filter((item) => ["official", "reviewed"].includes(item.sourceTier)
       && !LEGACY_ANSWER_FIXTURE_IDS.has(item.id)
       && item.retrieval !== "official-federated-search"
-      && sourceCanSupportPublicCitation(item, options).eligible)
+      && sourceCanSupportPublicCitation(item, options).eligible
+      && guidanceEvidenceAppliesToQuery(item, query, { now }))
     .map((item) => ({
       item,
       // The first projection spends the publisher budget. A supported open

@@ -2,7 +2,7 @@ import { acceptedClaim } from "./delivered-outcome.mjs";
 import { evidencePackMatchesSources } from "./evidence-pack.mjs";
 import { answersAskedDuration, asksForDuration, asksForPreciseQuantity, hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
 import { DOMAIN_ROOTS, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { answersAskedHectares, namesAskedAreaKind, namesDefinitionTerm, statesAskedAge, statesAskedTime } from "./answer_coverage.mjs";
+import { answersAskedHectares, citedDefinitionExpansion, namesAskedAreaKind, namesDefinitionTerm, statesAskedAge, statesAskedTime } from "./answer_coverage.mjs";
 import { comparisonSubjectCoverage } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
 import {
@@ -210,6 +210,80 @@ function coordinatedImpactCoverage(query, text) {
   return { covered: facets.length - missing.length, missing };
 }
 
+// Asking why an observation is useful does not require the answer to repeat
+// the act of observing. Other actions, such as treating or removing something,
+// are not interchangeable with observation and keep the normal coverage rule.
+const OBSERVATION_ACTION = /^(?:jalg(?:ida|ima|ides)|seir(?:ata|ama|ates)|kontroll(?:ida|ima|ides)|uur(?:ida|ima|ides)|vaadel(?:da|ma|des)|vaata(?:ma|mine)|moot(?:a|ma|es)|hinn(?:ata|ama|ates)|analuus(?:ida|ima|ides))$/u;
+const WHY_AUXILIARY = /^(?:miks|tasub|tasuks|peaks(?:in|id|ime|ite)?|tuleks|tuleb|vajalik|oluline)$/u;
+const CAUSAL_OUTCOME = /^(?:pohjust|tekita|kaasne|tulene|soodusta|ohust|kahjust|levi|suuren|vahen|kahan|halven|paran|havi|hukku|sure|kuiv)\w*(?:b|vad|da|ta|ma|takse|nud)$/u;
+const PROCESS_VERB_ENDING = /^(?:b|vad|da|ta|ma|takse|nud)$/u;
+
+function observationTopicCovered(clause, root, query) {
+  if (root === "jarel" || root === "parast") {
+    const asked = query.split(/\s+/u);
+    const at = asked.indexOf(root);
+    const event = root === "jarel" ? asked[at - 1] : asked[at + 1];
+    if (at >= 0 && event && queryTerms(event).length) {
+      const words = clause.split(/\s+/u);
+      return words.some((word, index) => (
+        (word === "parast" && words[index + 1] && answerHasRoot(words[index + 1], event))
+        || ((word === "jarel" || word === "jargselt") && words[index - 1] && answerHasRoot(words[index - 1], event))
+      ));
+    }
+  }
+  if (answerHasQuestionRoot(clause, root, query)) return true;
+  // Some process nouns are derived from verbs, for example a word ending
+  // in "ikut" can name the process expressed by a verb ending in "ida".
+  const stem = root.replace(/k(?:ut|us|ust|ule|uga|u|s|id|ite|ist|ile)?$/u, "");
+  return stem !== root && stem.length >= 4
+    && clause.split(/\s+/u).some((word) => (
+      word.startsWith(stem) && PROCESS_VERB_ENDING.test(word.slice(stem.length))
+    ));
+}
+
+function observationReasonClauses(sentence) {
+  const clauses = [];
+  let previous = "";
+  for (const rawPart of sentence.split(/[,;:]/u)) {
+    const part = normalize(rawPart);
+    if (/^(?:sest|kuna|mistottu|seetottu)\s+(?:ta|tema|nad|need|see|sealt)\b/u.test(part) && previous) {
+      clauses.push(`${previous} ${part}`);
+    }
+    const tokens = part.split(/\s+/u);
+    let start = 0;
+    for (let index = 0; index + 2 < tokens.length; index += 1) {
+      if (!/^(?:ja|ning)$/u.test(tokens[index])
+        || !/^[a-z]{3,}$/u.test(tokens[index + 1])
+        || !/^(?:voib|saab|on|oli|[a-z]{3,}(?:b|vad|takse))$/u.test(tokens[index + 2])) continue;
+      clauses.push(tokens.slice(start, index).join(" "));
+      start = index + 1;
+    }
+    previous = tokens.slice(start).join(" ");
+    clauses.push(previous);
+  }
+  return clauses;
+}
+
+function observationReasonCoverage(text, query) {
+  const asked = normalize(query);
+  if (!/^miks\s/u.test(asked) || /\d|\b(?:ei|pole|mitte|kui|juhul|tingimus\w*|tohi\w*|lubat\w*)\b/u.test(asked)) return null;
+  const words = asked.split(/\s+/u);
+  if (words.filter((word) => OBSERVATION_ACTION.test(word)).length !== 1) return null;
+  // Do not turn a negated claim into a positive causal reason. Leave those
+  // questions and answers to the existing coverage and grounding checks.
+  if (/\b(?:ei|pole|mitte)\b/u.test(normalize(text))) return null;
+  const subject = words.filter((word) => !OBSERVATION_ACTION.test(word) && !WHY_AUXILIARY.test(word)).join(" ");
+  const roots = queryTerms(subject).filter((root) => !QUESTION_FORM_ROOTS.has(root));
+  if (!roots.length || roots.length > 8) return null;
+  return splitTextPassages(text).flatMap(observationReasonClauses).some((clause) => {
+    const tokens = clause.split(/\s+/u);
+    const outcomeAt = tokens.findIndex((word) => CAUSAL_OUTCOME.test(word));
+    return outcomeAt >= 0
+      && tokens.slice(outcomeAt + 1).some((word) => word.length >= 3)
+      && roots.every((root) => observationTopicCovered(clause, root, subject));
+  });
+}
+
 export function assertAnswerAddressesQuery(text, query, label, options) {
   answerCoverageResult(text, query, label, options);
   return true;
@@ -389,6 +463,11 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
       if (!impact.covered) throw new Error(`LLM ${label} does not answer the requested intent`);
       return impact.missing;
     }
+  }
+  const observationReason = observationReasonCoverage(text, query);
+  if (observationReason !== null) {
+    if (!observationReason) throw new Error(`LLM ${label} does not give a causal reason for the requested observation`);
+    return true;
   }
   const matched = roots.filter((root) => answerHasQuestionRoot(answer, root, query));
   // A synthesis explains the asked aspect instead of repeating its wording:
@@ -796,7 +875,9 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   const queryRelevantParts = contextualSteps?.size
     ? groundedParts.filter((part) => procedureOrder(part) >= 0)
     : directlyRelevantParts;
-  if (!namesDefinitionTerm(query, finalIntro)) {
+  const definitionExpansion = namesDefinitionTerm(query, finalIntro) ? "" : citedDefinitionExpansion(query, finalIntro, evidencePack.entries
+    .filter((entry) => finalIntroCitations.includes(entry.citation)).map((entry) => entry.content));
+  if (!definitionExpansion && !namesDefinitionTerm(query, finalIntro)) {
     throw new Error("LLM introduction does not name the defined term");
   }
   const remainingGroundedParts = promotedPart
@@ -825,7 +906,7 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   // A measured lead need not repeat a method that its retained part explains;
   // rejected fields, headings and notes cannot supply the missing facet.
   const synthesis = draft?.evidence?.answerIntent === "multi-source-synthesis";
-  const answerText = [finalIntro, ...finalParts.map((part) => part.text)].join(" ");
+  const answerText = [definitionExpansion, finalIntro, ...finalParts.map((part) => part.text)].join(" ");
   const coverage = independentQuestionCoverage(answerText, query)
     ?? answerCoverageResult(answerText, query, "answer", {
       synthesis,

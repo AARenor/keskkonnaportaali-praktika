@@ -3,6 +3,7 @@ import test from "node:test";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { isForestMapContinuation } from "../server/forest_map_followup.mjs";
 import { blockedFollowUpAssessment, contextualRetrievalQuery, conversationContext } from "../server/retrieval_context.mjs";
 import { finalizeFollowUpResult } from "../server/search_followup_result.mjs";
 import { publicSearchListing } from "../server/retrieval_listing.mjs";
@@ -34,8 +35,8 @@ test("only permitted protected dataset passages gain map facet relevance", () =>
   }
 });
 
-async function runFollowUp({ includeRoute = true, includeLayer = true, includeBoundary = true, withheldLayer = false, previousAnswers = [] } = {}) {
-  const retrievalQuery = contextualRetrievalQuery(ROOT, QUESTION, []);
+async function runFollowUp({ root = ROOT, question = QUESTION, includeRoute = true, includeLayer = true, includeBoundary = true, withheldLayer = false, previousAnswers = [] } = {}) {
+  const retrievalQuery = contextualRetrievalQuery(root, question, []);
   const catalogue = officialServiceCatalogueDocuments().filter((source) =>
     (includeRoute || source.id !== ROUTE)
     && (includeLayer || source.id !== LAYER)
@@ -50,27 +51,27 @@ async function runFollowUp({ includeRoute = true, includeLayer = true, includeBo
   const events = [];
   const run = createSearchJobRun({
     kind: "follow-up",
-    scope: { question: QUESTION, retrievalQuery, page: 1, pageSize: 12, filters: {}, blockedAssessment: blockedFollowUpAssessment(ROOT, QUESTION, []) },
+    scope: { question, retrievalQuery, page: 1, pageSize: 12, filters: {}, blockedAssessment: blockedFollowUpAssessment(root, question, []) },
     clientKey: "forest-map-followup-fixture",
     acquireSlot: async () => () => {},
     listing: async () => listing,
     answerFollowUp: async ({ searchResults, ...options }) => {
-      const result = await searchEnvironmentLive(QUESTION, {
+      const result = await searchEnvironmentLive(question, {
         ...options,
         assessmentQuery: retrievalQuery,
         retrievalQuery,
-        rootContext: ROOT,
-        conversationContext: conversationContext(ROOT, []),
+        rootContext: root,
+        conversationContext: conversationContext(root, []),
         allowSafeEllipticalFollowUp: true,
         searchResults,
         useCache: false,
         recordSearch: async () => ({ status: "disabled" }),
         generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "degraded", reason: "local-rejected" } }),
       });
-      return finalizeFollowUpResult({ question: QUESTION, checkQuery: retrievalQuery, result, previousAnswers, listing: publicSearchListing(searchResults) });
+      return finalizeFollowUpResult({ question, checkQuery: retrievalQuery, result, previousAnswers, listing: publicSearchListing(searchResults) });
     },
-    fallbackAnswer: () => composeNoAnswerResponse(QUESTION),
-    blockedPayload: () => ({ ...composeNoAnswerResponse(QUESTION), searchResults: { total: 0, items: [] } }),
+    fallbackAnswer: () => composeNoAnswerResponse(question),
+    blockedPayload: () => ({ ...composeNoAnswerResponse(question), searchResults: { total: 0, items: [] } }),
     publishListing: publicSearchListing,
     emptyListing: () => ({ total: 0, items: [] }),
     flow: streamListingThenAnswer,
@@ -87,6 +88,36 @@ async function runFollowUp({ includeRoute = true, includeLayer = true, includeBo
 function answerText(result) {
   return [result.answer.intro, ...(result.answer.parts || []).map((part) => part.text)].join(" ");
 }
+
+test("a referential map followup retains the approved forest inventory context", async () => {
+  const root = "Sain metsatüki päranduseks. Kust vaatan, kas selle kohta on kehtivad metsa inventeerimisandmed, ja mida teha, kui andmeid pole?";
+  const question = "Kas sellelt kaardilt näen ka kaitseala piiri või on selle jaoks teine kaart?";
+  const result = await runFollowUp({ root, question });
+  assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
+  assert.match(answerText(result), /Kaitsealad.*välispiirid/iu);
+  assert.match(answerText(result), /Kaardikihid.*Kaitstavad loodusobjektid/iu);
+  assert.ok(result.sources.some((source) => source.id === BOUNDARY));
+  assert.doesNotMatch(answerText(result), /sellel kaardil on|eelmine kaart oli/iu);
+});
+
+for (const question of [
+  "Kas sellelt kaardilt näen kaitseala piiri?",
+  "Kas sellel kaardil on kaitseala piir?",
+]) {
+  test(`another map reference keeps the approved inventory topic: ${question}`, async () => {
+    const root = "Kust leian oma metsa inventeerimisandmed?";
+    const result = await runFollowUp({ root, question });
+    assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
+    assert.match(answerText(result), /Kaitsealad.*välispiirid/iu);
+    assert.ok(result.sources.some((source) => source.id === BOUNDARY));
+  });
+}
+
+test("unrelated prior topics or legal restriction followups do not inherit map guidance", () => {
+  assert.equal(isForestMapContinuation("Kas sellelt kaardilt näen kaitseala piiri?", "Mis on kliimamuutus?"), false);
+  assert.equal(isForestMapContinuation("Kas sellel kaardil näen kaitseala piiranguid?", ROOT), false);
+  assert.equal(isForestMapContinuation("Kas sellel kaardil tohib kaitsealal raiuda?", ROOT), false);
+});
 
 test("referential forest map question uses visible reviewed route and protected-area layer", async () => {
   const result = await runFollowUp();

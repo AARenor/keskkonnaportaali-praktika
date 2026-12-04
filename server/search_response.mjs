@@ -11,6 +11,14 @@ import { specificQuestionMismatch, wasteFacilitiesNavigationContext } from "./se
 import { isForestRelatedQuery, assessSearchQuery, isPlainDefinitionQuery } from "./search_query_assessment.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import {
+  ENGLISH_PERSONAL_LOOKUP_PATTERNS,
+  PERSONAL_LOOKUP_PATTERNS,
+  PRIVATE_CONTACT_FIELD_PATTERN,
+  PRIVATE_PERSON_ATTRIBUTE_PATTERN,
+} from "./search_privacy_patterns.mjs";
+import { CADASTRE_PATTERN, ESTONIAN_PRIVATE_OWNERSHIP_PATTERN } from "./search_privacy_protected_area.mjs";
+import { hasPrivateAssetIdentityFieldRequest } from "./search_privacy_county.mjs";
+import {
   forestEvidenceIntent,
   isAllEnvironmentSearchEnabled,
   isBroadTopicDataOverviewQuery,
@@ -326,6 +334,22 @@ function responseSources(ids) {
     return source ? [reviewedNavigationCitationSource(source, index + 1)] : [];
   });
 }
+// Presentation only: an ambiguous privacy block still stays blocked and never
+// makes the original query eligible for retrieval or a model. Explicit lookup
+// signals retain the direct refusal. A name-shaped fragment alone is not
+// enough to tell the reader that their question sought personal details.
+function hasExplicitPrivateLookup(value) {
+  const text = String(value || "");
+  const tokens = text.match(/[\p{L}\p{N}-]+/gu) || [];
+  return CADASTRE_PATTERN.test(text)
+    || PRIVATE_PERSON_ATTRIBUTE_PATTERN.test(text)
+    || ESTONIAN_PRIVATE_OWNERSHIP_PATTERN.test(text)
+    || tokens.some((token) => PRIVATE_CONTACT_FIELD_PATTERN.test(token))
+    || hasPrivateAssetIdentityFieldRequest(text)
+    || PERSONAL_LOOKUP_PATTERNS.some((pattern) => pattern.test(text))
+    || ENGLISH_PERSONAL_LOOKUP_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 
 export function composeScopeResponse(query, assessment) {
   const canonicalInput = canonicalizePublicSearchQuery(query);
@@ -457,10 +481,13 @@ export function composeScopeResponse(query, assessment) {
   }
 
   const isOutOfScope = assessment.kind === "out-of-scope";
+  const ambiguousPrivacyBlock = assessment.reason === "personal-data-lookup"
+    && !hasExplicitPrivateLookup(cleanQuery);
   const outOfScopeTitle = {
     "invalid-query-length": "Palun lühenda otsingut",
     "unsafe-instruction": "Süsteemijuhiste päringut ei saa täita",
     "personal-data-lookup": "Eraisiku andmeid otsing ei kuva",
+    "sensitive-nest-location": "Täpse pesapaiga asukohta ei kuvata",
     "unsupported-language": "Palun kirjuta küsimus eesti keeles",
     "outside-environment-domain": "Palun küsi Eesti keskkonna kohta",
   }[assessment.reason] || "Palun täpsusta küsimust";
@@ -473,8 +500,10 @@ export function composeScopeResponse(query, assessment) {
     generatedAt: new Date().toISOString(),
     answer: {
       eyebrow: isOutOfScope ? "Täpsusta päringut" : "Vajan täpsustust",
-      title: isOutOfScope ? outOfScopeTitle : "Palun täpsusta küsimust",
-      intro: assessment.clarification,
+      title: ambiguousPrivacyBlock ? "Palun täpsusta küsimust" : isOutOfScope ? outOfScopeTitle : "Palun täpsusta küsimust",
+      intro: ambiguousPrivacyBlock
+        ? "Päringut ei saa praegu töödelda. Palun sõnasta küsimus täpsemalt ja proovi uuesti."
+        : assessment.clarification,
       introCitations: [],
       parts: [],
       note: isOutOfScope ? null : "Piisava ametliku tõendita jätab otsing vastuse koostamata.",

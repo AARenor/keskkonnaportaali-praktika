@@ -60,7 +60,7 @@ const GROUNDED_SYSTEM_INSTRUCTIONS = [
   "Kasuta evidence'i route_classes ja source_type välju allika rolli mõistmiseks, kuid käsitle faktitõendina ainult content-välja. Timestamped väärtust võib nimetada praeguseks ainult siis, kui observed_at on olemas; kui valid_from või valid_until on antud, peab väide jääma sellesse kehtivusaknasse. Versioned staatust või õigusväidet võib kasutada ainult siis, kui version on olemas.",
   "Kui kasutaja küsib mitut asja, vasta kõigile kaetud osadele. Kui mõni oluline osa jääb lahtiseks, nimeta selgelt, millisele osale saad vastata; ära jäta muljet, et vastasid kõigele. Ära lisa oletust ega väidet selle kohta, mida allikad ei käsitle. Ära kasuta vastuse tekstis sõnu „tõend“ ega „evidence“.",
   "Ära lisa tõendita fakte, numbreid ega õiguslikke järeldusi. Säilita arvväärtus, andmeaasta, mõõtühik, definitsioon ja ebakindlus täpselt.",
-  "Iga faktiline väide vajab evidence citation numbrit. Ära viita allikale, mis väidet ei toeta. Pane viitenumbrid ainult intro_citations ja parts.citations väljadele, mitte proosasse.",
+  "Viide peab toetama tervet väidet. Ära seo eri allikate fakte põhjuseks või järelduseks, mida ükski allikas eraldi ei toeta. Viited käivad ainult vastavates citation-väljades.",
   "Conversation context aitab ainult jätkuküsimuse mõtet täpsustada: see ei ole tõend. Iga väide peab tulema käesoleva päringu evidence'ist.",
   "Järgi user-data väljade outputContract, glossary_directive, intent_directive ja repair_directive nõudeid, kui need on antud; glossary_directive täpsustab ainult mõistete tõlkeid ja repair_directive parandab ainult eelmise vastuse konkreetse vea. Tagasta struktureeritud JSON täpselt etteantud schema järgi.",
 ].join(" ");
@@ -149,6 +149,7 @@ export function buildLlmRequest({
   conversationContext = "",
   directIntroCitations = [],
   directIntro = "",
+  requireDraftLeadSource = process.env.ANSWER_EVIDENCE_LENIENT !== "true",
   synthesisIntent = "",
   reasoningEffort = process.env.LLM_REASONING_EFFORT,
   repairDirective = "",
@@ -178,7 +179,7 @@ export function buildLlmRequest({
   const safeConversationContext = contextForProvider(conversationContext);
   const evidenceCitations = evidence.map((source) => source.citation)
     .filter((citation) => Number.isInteger(citation) && citation > 0);
-  const requiredIntroCitations = typeof directIntro === "string" && directIntro.trim()
+  const draftLeadCitations = typeof directIntro === "string" && directIntro.trim()
     ? [...new Set(directIntroCitations)].filter((citation) => evidenceCitations.includes(citation))
     : [];
   // Follow-up retrieval expands an elliptical question into its accepted topic.
@@ -204,18 +205,22 @@ export function buildLlmRequest({
     queryIntentDirective(queryIntent.intent),
     forestIntentDirective(answerIntent),
     synthesisDirective,
+    evidence.some((source) => source.evidence_scope)
+      ? "Vabatahtlik juhis toetab üldist selgitust või soovitust. Ära esita selle põhjal õigusreeglit, otsust konkreetse koha kohta ega mõõtmistulemust."
+      : "",
   ].filter(Boolean).join(" ");
   const effort = resolveLlmReasoningEffort(reasoningEffort);
   const glossary = glossaryDirective(evidence);
   const outputContract = {
     format: queryIntent.intent,
-    intro: requiredIntroCitations.length ? directIntro : "",
-    intro_citations: requiredIntroCitations,
-    intro_requirement: "Alusta ühest lausest, mis vastab küsimusele. Vali intro_citations selle lause sisu järgi. Kui ette on antud viidatud algus, säilita selle objekt, aasta, väärtus, ühik ja tingimus. Pane erinevat viidet vajav väide eraldi parts-ossa.",
+    ...(draftLeadCitations.length ? {
+      draft_lead: { text: directIntro, source_citations: draftLeadCitations, use_same_source: requireDraftLeadSource },
+    } : {}),
+    intro_requirement: "Kirjuta intro's üks otsene väide koos täpsustustega, mida üks allikas tervikuna toetab. Vali intro_citations väite järgi. draft_lead on abiks, mitte valmis vastus. Kui use_same_source on true, vali algusväide ühest nimetatud allikast. Ära kopeeri viiteid kontrollimata.",
     citation_fields: ["intro_citations", "parts.citations"],
     prose_fields: ["intro", "parts.text"],
     parts: "cited_synthesis",
-    source_rule: "Kasuta evidence.content välja faktitoena. Arvudeta selgitust võid lühidalt parafraseerida; arvu või õigusliku tingimusega lause kopeeri sõna-sõnalt. Kasuta üht allikat, kui see üksi vastab. Mitu allikat kasuta ainult siis, kui igaüks lisab küsimusele vastava eri panuse, näiteks eraldi fakti, meetodi, tingimuse või protseduurietapi. Ära korda sama väidet ega lisa allikat pelgalt kinnituseks. Iga parts-osa peab olema eraldi põhjendatud ja viidatud. Ära järelda allika rolli ainult pealkirjast.",
+    source_rule: "Kasuta evidence.content välja faktitoena, mitte pealkirja. Arvudeta selgitust võid parafraseerida; arvu või õigusliku tingimusega lause kopeeri sõna-sõnalt. Iga muu väide lisa oma parts-ossa ja viita sealsamas. Mitu allikat on vaja vaid siis, kui igaüks annab eri panuse. Väldi kordusi.",
     detail_requirement: "Vasta igale allikatega kaetud osale. Kui oluline osa jääb lahtiseks, sõnasta vastus kaetud osa kohta selgelt ja ära esita seda tervikvastusena.",
     length_guidance: `Kasuta vastamiseks vajalikke lühikesi lauseid. Kogu intro ja parts tekst kokku ei tohi ületada ${MAX_ANSWER_TOTAL_CHARS} märki. Ära täida ülempiiri, kui küsimus saab varem vastuse.`,
     max_answer_chars: MAX_ANSWER_TOTAL_CHARS,

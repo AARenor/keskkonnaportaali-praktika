@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { databaseEnabled, withDatabaseClient } from "./database.mjs";
 import { createOfficialDiscoveryIndexQueue } from "./live-index-queue.mjs";
+import { isReviewedEuForestGuideCitation } from "./citation-policy.mjs";
 import {
   canonicalCatalogueUrl,
   deduplicateCorpusDocuments,
@@ -258,6 +259,10 @@ export function reviewedCatalogueCorpusRecords() {
   const records = officialServiceCatalogueDocuments()
     // Law sections are read fresh from the feed; a saved copy could go out of date.
     .filter((document) => !document._lawSection)
+    // The ordinary seed drops publisher policy and collapses download-handler
+    // page fragments. These exact reviewed PDF excerpts stay in the catalogue,
+    // where their page and rights witness travel with each passage.
+    .filter((document) => !isReviewedEuForestGuideCitation(document.url))
     .filter((document) => typeof (document?.content || document?.summary) === "string"
       && (document.content || document.summary).length >= 40
       && /^https:\/\//u.test(String(document?.url || "")))

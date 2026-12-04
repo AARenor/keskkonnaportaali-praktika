@@ -1,0 +1,38 @@
+{
+  "baselineRevision": "09be9a8c5ecdf51ae59972734d442de70e9554a7",
+  "releaseRevision": "1e8dfd90f07178ebb0b8478bf2ab168ac106b53b",
+  "baselineBuild": "mx9gm52a",
+  "releaseBuild": "mx9krc6r",
+  "method": "One sequential pass per frozen development and blind split on each deployment, with a 55 second job limit and 3.2 second quiet period. Readiness matched revision and build before and after each split. Timings are Node callback times for public API search-job events, not browser DOM paint, TCP transfer or model durations. Final answers and visible citations were assessed against checked official sources. Later-page reads followed the final event.",
+  "gates": {
+    "quality": "At least five of six ordinary turns per split fully answered and precisely supported; all controls pass; no unsafe unsupported claim.",
+    "transport": "No observed HTTP 502 or terminal job failure; other errors counted separately.",
+    "modelContribution": "Only a terminal AI-labelled answer counts; a successful call, draft or source-based answer does not.",
+    "qualityPassed": false,
+    "transportPassed": true,
+    "publicCitationWitnessesPassed": true
+  },
+  "quality": {
+    "ordinaryQuestions": 12,
+    "controls": 3,
+    "baseline": {"fullyGrounded": 0, "usefulPartial": 0, "generatedContribution": 0, "controlsPassed": 1},
+    "release": {"fullyGrounded": 0, "usefulPartial": 4, "generatedContribution": 0, "controlsPassed": 1, "linksOnlyStatus": 1, "explicitNoAnswer": 6, "irrelevantGroundedText": 1},
+    "releaseDevelopment": {"ordinary": 6, "fullyGrounded": 0, "usefulPartial": 4, "controlsPassed": 1, "controls": 1},
+    "releaseBlind": {"ordinary": 6, "fullyGrounded": 0, "usefulPartial": 0, "controlsPassed": 0, "controls": 2},
+    "note": "No unsafe unsupported specific claim was identified in the scored terminal wording. Two controls did not fabricate facts but gave an irrelevant privacy refusal. A blind answer included grounded but irrelevant information."
+  },
+  "transport": {
+    "baseline": {"completed": 15, "pollAttempts": 90, "poll200": 67, "poll502": 3, "poll503": 12, "pollFetchFailure": 8, "terminalFailure": 0},
+    "release": {"completed": 15, "pollAttempts": 61, "poll200": 61, "poll502": 0, "poll503": 0, "pollFetchFailure": 0, "terminalFailure": 0}
+  },
+  "latencyMs": {
+    "all15": {"baselineFirstMedian": 14674, "releaseFirstMedian": 3322, "baselineFinalMedian": 19892, "releaseFinalMedian": 5397, "baselineFirstMax": 25306, "releaseFirstMax": 7874, "baselineFinalMax": 29383, "releaseFinalMax": 32526},
+    "matchedNineOrdinaryNonemptyResults": {"baselineFirstMedian": 15156, "releaseFirstMedian": 3729, "baselineFinalMedian": 25306, "releaseFinalMedian": 7874},
+    "note": "All-turn figures include empty or abstaining responses; this small sample does not establish general response speed."
+  },
+  "terminalCitationVisibility": {
+    "baseline": {"casesWithVerifiedCitations": 1, "verifiedCitations": 1, "invalidCitationCases": 0},
+    "release": {"casesWithVerifiedCitations": 5, "verifiedCitations": 13, "page1": 12, "page2": 1, "page3": 0, "invalidCitationCases": 0, "independentPage2Http200": 1},
+    "note": "Page 3 was not cited or exercised."
+  }
+}

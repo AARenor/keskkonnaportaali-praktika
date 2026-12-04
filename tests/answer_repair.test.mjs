@@ -50,6 +50,18 @@ test("repair directives are fixed, bounded and only for recoverable rejections",
   assert.equal(isRepairableRejection("evidence-insufficient", ""), false);
 });
 
+test("intent and citation repairs put independent claims in their own cited fields", () => {
+  for (const reason of [
+    "LLM answer does not answer the requested intent",
+    "LLM answer does not name the question's subject",
+    "LLM introduction has no individually attributable citations",
+  ]) {
+    const directive = repairDirectiveFor("local-rejected", reason);
+    assert.match(directive, /üks\s+väide/iu, reason);
+    assert.match(directive, /parts\.citations/u, reason);
+  }
+});
+
 test("the repair directive reaches the provider prompt without raw model text", () => {
   const directive = repairDirectiveFor("local-rejected", "LLM answer does not answer the requested intent (0/1)");
   const request = buildLlmRequest({

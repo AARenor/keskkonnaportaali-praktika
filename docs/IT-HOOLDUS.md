@@ -259,6 +259,12 @@ Eraldatud kontrollis andis sama teenuse küsitluse ühendus enne muudatust `ECON
 
 04.12.2026 kohalik võrdlus eraldas andmebaasi ja rakenduse järjestuse. Samas piiratud andmestikus oli järjestamise mediaan 1324,5 ms enne ja 212,7 ms pärast; üheksa järjestus- ja skoorivõrdlust jäid samaks. See ei mõõtnud kogu kasutaja otsingut ega tõenda 502 kõrvaldamist. Eraldi kahe andmebaasinäite soojades kordustes oli järjestuspäring vastavalt 718 ja 656 ms ning 778 ja 804 ms; korduva koguarvu ja filtrite päringu eemaldamise mõõdetud kokkuhoid oli vastavalt 767 ja 743 ms. Indekseid ega skeemi ei muudetud. Need on kohalikud üksikmõõtmised, mitte tootmise jõudluslubadus ega tõend lõppvastuste samasusest.
 
+Eelmise väljalaske `1e8dfd90` [koondmõõtmine](../evaluation/forestry_release_1e8dfd90.json) võrdles 15 sünteetilist küsimust lähteversiooniga: 12 tavaküsimusest kasulike osavastuste arv muutus nullist neljaks, täielikult vastatuid oli mõlemal korral null. Lõppvastustes ei täheldatud uut mudelipanust. Kolmest kontrolljuhtumist läbis ühe, seega kvaliteedivärav ei läbinud. Küsitluse 502 vastuseid oli enne kolm 90 küsitluse kohta ja pärast null 61 küsitluse kohta; kõigi 15 esimese sündmuse mediaan muutus 14,7 sekundilt 3,3 sekundile. Kiire vastuseta teade ei tähenda kiiret sisulist vastust. [GitHubi juurutusjooks](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47440027609) kinnitab versiooni, mitte vastuse kvaliteeti.
+
+Sündmuste ajad mõõtis Node'i hindamisklient avaliku otsingutöö API tagasikutsetest. Need ei ole brauseri ekraanile joonistamise, TCP ülekande ega mudelikõne kestused. Eraldi brauseris tehtud käsitsi kontrollid ei kuulu sellesse ajamõõtmisse.
+
+See on konkreetse varasema väljalaske avalik mõõtmine. Praegused paranduskandidaadid ja eespool toodud kohalikud järjestusmõõtmised ei ole selle väljalaske kordus ega tõenda uut tootmistulemust. Uue versiooni õiguste, viidete ja tulemuste kontrolliks järgi ülaltoodud vastuvõtuproovi ning vea korral allpool toodud tagasipööramist.
+
 ### Väljalase ja tagasipööramine
 
 Enne väljalaset salvesta eelmise töötava versiooni SHA ja vajadusel turvaliselt runtime'i seaded. Läbi allpool nimetatud kohalikud kontrollid ning kinnita tootmises nii Coolify juurutuse lõpp kui ka avaliku health'i revisjon. Tee seejärel brauseris otsingu, vastuse, viidete ja lehitsemise proov; health üksi ei tõenda neid.

@@ -44,6 +44,7 @@ import { createServer } from "node:net";
 import { EventEmitter } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { observeSourcePolicy } from "../server/source_policy.mjs";
+import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
 import * as corpusParsing from "../server/corpus_document_parsing.mjs";
 import { sourceResourceKey } from "../server/source-identity.mjs";
 
@@ -1385,6 +1386,64 @@ test("the corpus backlog refreshes bodies before the seven day evidence window c
         `a valid restrictive witness (${control.key}) withholds copied use but stays witnessed`,
       );
     }
+
+    // An unsupported file must not consume a page slot, and a valid page whose
+    // query names a file remains an HTML candidate.
+    await admin.query("UPDATE practice_corpus_documents SET is_available = FALSE");
+    transport.requestedUrls.length = 0;
+    const emptyAt = new Date(Date.now() - 20 * DAY_MS).toISOString();
+    const fileAt = new Date(Date.now() - 30 * DAY_MS).toISOString();
+    const viewUrl = `${FIXTURE_ORIGIN}/et/mets/queue-view?filename=guide.pdf`;
+    const noarchiveUrl = `${FIXTURE_ORIGIN}/et/mets/queue-noarchive`;
+    const noindexUrl = `${FIXTURE_ORIGIN}/et/mets/queue-noindex`;
+    const wrongTypeUrl = `${FIXTURE_ORIGIN}/et/mets/queue-wrong-type`;
+    const pdfUrl = `${FIXTURE_ORIGIN}/et/mets/queue-file.pdf`;
+    for (const [label, url, fetchedAt] of [
+      ["view", viewUrl, emptyAt],
+      ["noarchive", noarchiveUrl, emptyAt],
+      ["noindex", noindexUrl, emptyAt],
+      ["wrong-type", wrongTypeUrl, emptyAt],
+      ["file", pdfUrl, fileAt],
+    ]) {
+      await insertRow(admin, {
+        externalId: `fixture-queue-${label}`,
+        url,
+        title: `Queue ${label}`,
+        content: "",
+        contentHash: sha256(""),
+        fetchedAt,
+        metadata: {},
+      });
+    }
+    const freshHtml = `<html><head><title>Fixture page</title></head><body><main><p>${PREVIOUS_BODY}</p></main></body></html>`;
+    transport.responses.set(viewUrl, { status: 200, contentType: "text/html; charset=utf-8", body: freshHtml });
+    transport.responses.set(noarchiveUrl, {
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: `<html><head><meta name="robots" content="noarchive"></head><body><main>${PREVIOUS_BODY}</main></body></html>`,
+    });
+    transport.responses.set(noindexUrl, {
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: `<html><head><meta name="robots" content="noindex"></head><body><main>${PREVIOUS_BODY}</main></body></html>`,
+    });
+    transport.responses.set(wrongTypeUrl, { status: 200, contentType: "application/pdf", body: PREVIOUS_BODY });
+    const queueRun = await corpusHydration.hydrateCorpusBacklog({ limit: 4, concurrency: 1, delayMs: 0 });
+    assert.equal(queueRun.status, "ready");
+    assert.equal(queueRun.hydrated, 1, "the query-bearing HTML page is read");
+    assert.equal(queueRun.skipped, 3, "noarchive, noindex and a non-HTML response do not count as hydration");
+    assert.equal(queueRun.errors, 0);
+    assert.ok(!transport.requestedUrls.includes(pdfUrl), "PDFs do not occupy the HTML worker queue");
+    const afterQueue = await readRows(admin);
+    assert.equal(afterQueue.get(viewUrl).metadata.hydrated, true);
+    assert.equal(afterQueue.get(viewUrl).metadata.source_policy.rightsReview.status, "unreviewed");
+    for (const url of [noarchiveUrl, noindexUrl, wrongTypeUrl, pdfUrl]) {
+      const row = afterQueue.get(url);
+      assert.equal(row.content, "", "a denied or unsupported read does not retain a body");
+      assert.equal(sourceCanSupportPublicCitation(corpusRuntime.publicSearchItem(row, true)).eligible, false);
+    }
+    assert.equal(afterQueue.get(noindexUrl).is_available, false);
+    assert.equal(afterQueue.get(pdfUrl).metadata.hydration_attempted_at, undefined, "the PDF is left to its own worker");
 
   } finally {
     if (admin) await admin.end().catch(() => undefined);

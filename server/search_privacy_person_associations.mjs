@@ -99,7 +99,15 @@ export function classifyPrivacyPersonAssociations(
   // leaving generic phrases such as "long-term managed woodland" public.
   const hasRoleLinkedNamedPrivateAssetAssociation = rawIdentityFragments.some((first, index) => {
     const second = rawIdentityFragments[index + 1];
-    if (!second
+    // A suitability verb and a stand-age adjective are not an owner's name.
+    // Suppress only this adjacent candidate; all other pairs and clauses are
+    // still scanned for a person linked to an asset.
+    const isStandSuitabilityPair = /^(?:kumb|milline|millised)$/iu.test(rawIdentityFragments[index - 1] || "")
+      && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(first)
+      && /^(?:noore|vana|keskealise)$/iu.test(second || "")
+      && /^puistu\w*$/iu.test(rawIdentityFragments[index + 2] || "");
+    if (isStandSuitabilityPair
+      || !second
       || !isRoleLinkedNameFragment(first)
       || !isRoleLinkedNameFragment(second)
       || isEcologicalCommonNamePair(first, second)) return false;

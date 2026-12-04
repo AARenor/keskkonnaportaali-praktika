@@ -20,6 +20,13 @@ function isPlainEcologicalResidenceDescriptionQuestion(value) {
         (word) => ECOLOGICAL_MODIFIER_PATTERN.test(word) || ECOLOGICAL_SUBJECT_PATTERN.test(word),
       ))) return true;
   }
+  // A species and a general habitat description are not a person's address.
+  // The whole question must be consumed, with no name or location residual.
+  const habitatMatch = text.match(
+    /^(?:millin\w*|mis)\s+on\s+([\p{L}-]+)\s+(?:tüüpilin\w*\s+|tuupilin\w*\s+)?elupaik(?:\s+(?:eestis|euroopas|baltikumis|metsades))?\??$/iu,
+  );
+  if (habitatMatch && !hasLossyUnicodeLetterOrNumber(text)
+    && ECOLOGICAL_SUBJECT_PATTERN.test(habitatMatch[1])) return true;
   const englishMatch = text.match(
     /^((?:[\p{L}-]+\s+){0,3}[\p{L}-]+)\s+(?:habitat|range|ecology)\s+(?:location|distribution|range|environment)(?:\s+(?:policy|guidance|description|data|map))?\??$/iu,
   );

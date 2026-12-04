@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { OFFICIAL_CITATION_ORIGINS, officialCitationUrlEligibility } from "./citation-policy.mjs";
+import { OFFICIAL_CITATION_ORIGINS, isReviewedEuForestGuideCitation, officialCitationUrlEligibility } from "./citation-policy.mjs";
 
 export const SOURCE_IDENTITY_VERSION = "source-identity-v1";
 const approvedAliases = new Map();
@@ -60,7 +60,7 @@ export function sourceComparisonWitnessKey(source = {}) {
   const resource = sourceResourceKey(source.url);
   if (!resource) return null;
   const url = new URL(source.url);
-  const match = /\.pdf$/iu.test(url.pathname)
+  const match = /\.pdf$/iu.test(url.pathname) || isReviewedEuForestGuideCitation(source.url)
     ? url.hash.slice(1).match(/(?:^|[&?])page=(\d{1,5})(?=&|$)/iu)
     : null;
   const page = match && Number(match[1]) > 0 ? Number(match[1]) : null;

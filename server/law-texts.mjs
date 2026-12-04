@@ -754,8 +754,10 @@ export function topicalLawSection(query, documents = []) {
 
   const sections = [];
   const seen = new Set();
-  for (const document of documents.slice(0, 512)) {
+  let lawCount = 0;
+  for (const document of documents) {
     if (!document?._lawSection) continue;
+    if (lawCount++ >= 512) break;
     const key = String(document.id || document.url || "");
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -848,8 +850,10 @@ export function lawNumberSections(query, documents = []) {
   )))];
   // The same section can come twice, once cut to a short copy; keep the fullest.
   const byKey = new Map();
-  for (const document of documents.slice(0, 512)) {
+  let lawCount = 0;
+  for (const document of documents) {
     if (!document?._lawSection) continue;
+    if (lawCount++ >= 512) break;
     const key = String(document.id || document.url || "");
     if (!key) continue;
     const kept = byKey.get(key);

@@ -13,8 +13,9 @@ import {
 import { answerDeadline, progressiveListingBudgetMs, searchDeadline } from "../server/request-budget.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { createSearchJobStore } from "../server/search_jobs.mjs";
-import { projectSearchListingCopy, publicSearchListing } from "../server/retrieval_listing.mjs";
+import { evidenceDocumentsFromListing, projectSearchListingCopy, publicSearchListing } from "../server/retrieval_listing.mjs";
 import { publicResponse } from "../server/search_public_response.mjs";
+import { minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
 import { reviewedNavigationCitationSource } from "../server/search_catalogue.mjs";
 import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
 import { answerHeading } from "../src/answer_title.js";
@@ -392,6 +393,7 @@ const ANSWER_SOURCE_EXPIRY = Symbol.for("keskkonnaportaal.answer-source-expiry")
 function storeHarness({
   now,
   answerSearch,
+  answerFollowUp,
   listing,
   kind = "search",
   listingWindow,
@@ -414,7 +416,7 @@ function storeHarness({
       emitted.push(options);
       return answerSearch ? answerSearch(options) : { ...FINAL_ANSWER };
     },
-    answerFollowUp: async () => ({ ...FINAL_ANSWER }),
+    answerFollowUp: async (options) => answerFollowUp ? answerFollowUp(options) : { ...FINAL_ANSWER },
     fallbackAnswer: fallbackAnswer
       ?? (({ reason }) => ({ answer: `varuvastus:${reason}`, sources: [] })),
     blockedPayload: blockedPayload
@@ -1075,6 +1077,101 @@ test("a mismatched cited snapshot is withdrawn even without a listing copy or ex
     assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
     assert.deepEqual(answer.answer.introCitations, []);
     assert.doesNotMatch(JSON.stringify(answer.answer), /Metsa uuendamist kirjeldab/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("the job rechecks a query-selected citation against the same source and context", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const query = "Kuidas aru saada, kas see loeb metsa uuenemiseks?";
+  const statement = "Mets loetakse uuenenuks, kui alal kasvab ühtlaselt piisavalt sobivaid puid.";
+  const source = storedJobSource({
+    now: clock.now,
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/uuenemise-tingimused",
+    summary: statement,
+  });
+  const [projected] = evidenceDocumentsFromListing({ items: [source] }, { query, now: clock.now });
+  assert.ok(projected, "the current source must admit the query-selected passage");
+  assert.equal(projected.summary ?? "", "", "the evidence projection spends its budget on the body");
+  assert.notEqual(source.summary, projected.summary, "the raw listing keeps its independent summary");
+  const card = publicResponse({
+    query,
+    answer: { eyebrow: "Kontrollitud vastus", title: "Metsa uuenemine", intro: statement, introCitations: [1], parts: [], note: "" },
+    sources: [{ ...projected, citation: 1, evidenceExcerpt: projected.content }],
+  }, { now: clock.now, copyNow: clock.now });
+  const altered = { ...source, content: "Mets loetakse uuenenuks, kui alal kasvab hoopis teine taimestik." };
+  for (const [label, ranked, request, context, kind, expected] of [
+    ["matching", source, query, query, "search", true],
+    ["follow-up", source, "Kas see loeb?", query, "follow-up", true],
+    ["changed", altered, query, query, "search", false],
+    ["other-context", source, "Kuidas hooldada noort metsa?", "Kuidas hooldada noort metsa?", "search", false],
+  ]) {
+    const listing = {
+      total: 1, page: 1, pageSize: 12, pageCount: 1, windowId: "query-projection-window",
+      items: [ranked], evidenceCandidates: [ranked],
+    };
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      kind,
+      scope: { question: request, retrievalQuery: context },
+      listing: async () => listing,
+      answerSearch: async () => card,
+      answerFollowUp: async () => card,
+    });
+    const { id, key } = jobId(`job-query-projection-${label}`);
+    try {
+      store.start({ id, key, kind, payload: { q: request }, clientKey: "client-1", run });
+      const response = await settleJob(store, id, key);
+      const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+      if (expected) {
+        assert.equal(answer.answer.intro, statement);
+        assert.deepEqual(answer.answer.introCitations, [1]);
+        assert.equal(answer.sources[0].listingRank, 1, "the same proof also locates the visible source");
+      } else {
+        assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+        assert.deepEqual(answer.answer.introCitations, []);
+      }
+      assert.doesNotMatch(JSON.stringify(response), /_sourcePolicy|source_policy|_contentHash|snapshotHash/u);
+    } finally {
+      await store.close();
+    }
+  }
+});
+
+test("the job rechecks a query-selected citation using the minimized owner context", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const question = "Sain metsatüki päranduseks. Kuidas aru saada, kas mets loetakse uuenenuks?";
+  const safeQuery = minimizePublicProviderQuery(question);
+  assert.ok(safeQuery && safeQuery !== question);
+  const statement = "Mets loetakse uuenenuks, kui alal kasvab ühtlaselt piisavalt sobivaid puid.";
+  const source = storedJobSource({
+    now: clock.now,
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/uuenemise-tingimused",
+    summary: statement,
+  });
+  const [projected] = evidenceDocumentsFromListing({ items: [source] }, { query: safeQuery, now: clock.now });
+  assert.ok(projected);
+  assert.equal(projected.summary ?? "", "");
+  const card = publicResponse({
+    query: safeQuery,
+    answer: { eyebrow: "Kontrollitud vastus", title: "Metsa uuenemine", intro: statement, introCitations: [1], parts: [], note: "" },
+    sources: [{ ...projected, citation: 1, evidenceExcerpt: projected.content }],
+  }, { now: clock.now, copyNow: clock.now });
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question, retrievalQuery: question },
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => card,
+  });
+  const { id, key } = jobId("job-query-projection-minimized");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: question }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.intro, statement);
+    assert.deepEqual(answer.answer.introCitations, [1]);
+    assert.doesNotMatch(JSON.stringify(response), /päranduseks|Sain metsatüki/u);
   } finally {
     await store.close();
   }

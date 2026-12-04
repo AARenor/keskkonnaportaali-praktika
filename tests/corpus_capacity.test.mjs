@@ -588,6 +588,32 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
       assert.deepEqual(selected, [emptyBodyUrl]);
     });
 
+    await t.test("file filtering uses the URL path rather than its query or fragment", async () => {
+      const pdfUrl = await insertDocument(admin, {
+        externalId: "capacity-filter-pdf",
+        path: "/et/capacity-file.PDF?download=1",
+        content: "",
+        fetchedAt: "2026-01-01T00:00:00.000Z",
+      });
+      const viewUrl = await insertDocument(admin, {
+        externalId: "capacity-filter-view",
+        path: "/et/capacity-view?filename=guide.pdf",
+        content: "",
+        fetchedAt: "2026-01-02T00:00:00.000Z",
+      });
+      const fragmentUrl = await insertDocument(admin, {
+        externalId: "capacity-filter-fragment",
+        path: "/et/capacity-fragment#guide.pdf",
+        content: "",
+        fetchedAt: "2026-01-03T00:00:00.000Z",
+      });
+      const candidates = [pdfUrl, viewUrl, fragmentUrl];
+      const html = await selectHydrationCandidates(admin, candidates, 2, { backlog: true, htmlOnly: true });
+      assert.deepEqual(html, [viewUrl, fragmentUrl], "the older PDF cannot take an HTML slot");
+      const pdf = await selectHydrationCandidates(admin, candidates, 2, { backlog: true, pdfOnly: true });
+      assert.deepEqual(pdf, [pdfUrl], "a query mentioning a PDF does not make a page a PDF");
+    });
+
     await t.test("retention closes stale running corpus runs with a bounded interrupted error", async () => {
       await admin.query(`
         INSERT INTO practice_corpus_runs (mode, status, started_at, finished_at, details)
