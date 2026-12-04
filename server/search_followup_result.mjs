@@ -32,11 +32,10 @@ export function finalizeFollowUpResult({ question, checkQuery = question, result
     source.id === "forest-register-workflow"
     && source.url === "https://www.keskkonnaamet.ee/kasiraamat-kohaliku-omavalitsuse-keskkonnaspetsialistile/kuidas-tootab-metsaregister"
     && result.answer?.introCitations?.includes(source.citation)
-    && (result.answer?.parts || []).some((part) => part.citations?.includes(source.citation)
-      && /kaitstava ala|kaitseal/iu.test(part.text)
-      && /käsitsi/iu.test(part.text)
-      && /tingimust/iu.test(part.text)
-      && /keelami/iu.test(part.text))
+    && /kaitstava ala|kaitseal/iu.test(result.answer?.intro || "")
+    && /käsitsi/iu.test(result.answer?.intro || "")
+    && /tingimust/iu.test(result.answer?.intro || "")
+    && /keelami/iu.test(result.answer?.intro || "")
   ));
   const supportedProtectedContinuation = Boolean(protectedSource)
     && isGenericProtectedNoticeFollowUp(question, checkQuery)

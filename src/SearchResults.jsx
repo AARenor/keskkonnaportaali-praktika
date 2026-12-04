@@ -442,6 +442,12 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
                     // chart, legend, note) stays readable. Only a stream that
                     // ended without any card falls back to a plain status.
                     const noWording = hasNoModelWording(turnAnswer);
+                    const partial = turnAnswer?.eyebrow === "Osaline vastus";
+                    const partialNote = partial
+                      ? String(turnAnswer.note || "").replace("See vastus kordab eelmises vastuses antud teavet.", "").trim()
+                      : "";
+                    const visiblePartialNote = partialNote && ![turnAnswer.intro, ...(turnAnswer.parts || []).map((part) => part.text)]
+                      .filter(Boolean).join(" ").includes(partialNote) ? partialNote : "";
                     const turnSources = noWording ? (turn.listing?.items || []).slice(0, 5) : [];
                     const turnListing = turnSources.length ? (
                       <div className="followup-answer">
@@ -469,14 +475,14 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
                         <div className="followup-question"><span>Teie</span><p>{turn.question}</p></div>
                         {noWording ? turnListing : null}
                         <div className="followup-answer">
-                          <span>{noWording ? turnAnswer.eyebrow || "AI koondvastus" : "Koondvastus"}</span>
+                          <span>{noWording || partial ? turnAnswer.eyebrow || "AI koondvastus" : "Koondvastus"}</span>
                           <h2 id={`followup-${turnIndex + 1}-title`} tabIndex={-1}>{answerHeading(turn.result, turn.question)}</h2>
                           <p>{turnAnswer.intro}{" "}{(turnAnswer.introCitations || []).map((citation) => <Citation key={citation} number={citation} sources={turn.result.sources} />)}</p>
                           {turn.result.chart ? <AnswerChart chart={turn.result.chart} citation={<Citation number={turn.result.chart.citation} sources={turn.result.sources} />} sourceDiffers={chartSourceDiffers(turnAnswer, turn.result.chart, turn.result.sources)} key={`${turn.result.chart.title}-${turn.result.chart.series.map((series) => series.id).join("|")}`} /> : null}
                           <AnswerParts Citation={Citation} answer={turnAnswer} headingLevel="h4" sources={turn.result.sources} />
                           <SourceActions sources={turn.result.sources} />
                           <SourceLegend sources={turn.result.sources} answer={turnAnswer} chart={turn.result.chart} />
-                          {noWording ? <AnswerNote note={turnAnswer.note} /> : null}
+                          {noWording || visiblePartialNote ? <AnswerNote note={noWording ? turnAnswer.note : visiblePartialNote} /> : null}
                         </div>
                       </section>
                     );

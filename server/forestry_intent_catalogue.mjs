@@ -72,7 +72,8 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     evidenceGroups: [
       ["metsa arengujärk"],
       ["puistu keskmine vanus"],
-      ["küpsusvanuseni või on sellest suurem"],
+      ["raiete kavandamisel"],
+      ["küpsusvanuseks ehk raievanuseks"],
       ["kaalutud vanuseid, mitte puude läbimõõtu"],
       ["lisa ei hinda, kas konkreetses metsas tohib raiuda"],
     ],

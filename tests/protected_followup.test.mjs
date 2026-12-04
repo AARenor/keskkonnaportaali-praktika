@@ -64,6 +64,7 @@ for (const question of [
     const result = await runFollowUp(question);
     const answer = [result.answer.intro, ...result.answer.parts.map((part) => part.text)].join(" ");
     assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
+    assert.match(result.answer.intro, /käsitsi.*tingimust.*keelami/iu);
     assert.match(answer, /kaitseala|kaitstava ala/iu);
     assert.match(answer, /piirang|kaitse-eeskir|vöönd/iu);
     assert.match(answer, /kontroll|sõltub|käsitsi/iu);
@@ -84,9 +85,10 @@ test("owner filing narrative is minimized before the protected area followup job
   assert.doesNotMatch(conversationContext(contextRoot, []), /ostsin|talvel/iu);
   const result = await runFollowUp(question, { contextRoot });
   assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
-  assert.match(result.answer.parts.map((part) => part.text).join(" "), /käsitsi.*tingimust.*keelami/iu);
+  assert.match(result.answer.intro, /käsitsi.*tingimust.*keelami/iu);
   const source = result.sources.find((item) => item.id === "forest-register-workflow");
   assert.ok(source);
+  assert.ok(result.answer.introCitations.includes(source.citation));
   assert.match(source.evidenceExcerpt, /käsitsi.*tingimust.*keelami/iu);
 });
 

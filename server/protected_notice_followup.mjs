@@ -45,9 +45,9 @@ export function composeProtectedNoticeFollowUp(question, context, documents = []
     ...result.answer,
     eyebrow: "Keskkonnaameti juhis",
     title: "Üldine juhis metsateatise kohta kaitsealal",
-    intro: notice,
+    intro: limitation,
     introCitations: [1],
-    parts: [{ title: "", text: limitation, citations: [1] }],
+    parts: [],
   };
   return result;
 }

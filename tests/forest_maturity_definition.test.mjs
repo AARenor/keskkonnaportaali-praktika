@@ -24,9 +24,10 @@ test("mature forest wording retrieves and cites the official age classification"
       recordSearch: () => {},
       generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: {} }),
     });
-    assert.match(response.answer.intro, /^[^.]*metsa arengujärk[^.]*puistu keskmine vanus[^.]*küpsusvanuseni/u, query);
+    assert.match(response.answer.intro, /^[^.]*metsa arengujärk[^.]*puistu keskmine vanus[^.]*raiete kavandamisel[^.]*vanusepiirini/u, query);
     const text = [response.answer.intro, ...(response.answer.parts || []).map((part) => part.text)].join(" ");
-    assert.match(text, /küpsusvanuseni või on sellest suurem/u, query);
+    assert.match(text, /vanusepiirini või selle ületanud/u, query);
+    assert.match(text, /küpsusvanuseks ehk raievanuseks/u, query);
     assert.match(text, /kaalutud vanuseid, mitte puude läbimõõtu/u, query);
     assert.match(text, /lisa ei hinda, kas konkreetses metsas tohib raiuda/iu, query);
     assert.doesNotMatch(text, /ei anna iseenesest raieluba/u, query);

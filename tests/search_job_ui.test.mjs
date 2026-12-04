@@ -929,6 +929,71 @@ test("a follow-up without model wording keeps its own listing before the fallbac
   }
 });
 
+test("a cited partial follow-up shows its evidence limit without repeating internal notes", async () => {
+  const transport = createJobTransport();
+  globalThis.__praktikaSearchJobs = transport;
+  try {
+    const { App } = await loadPages();
+    const renderer = createRenderer(reactInternals);
+    const startSearch = find(renderer.render(App, {}), (element) => element.props?.searchInputRef !== undefined).props.onSearch;
+    transport.queue(emits(
+      { type: "results", searchResults: listingOf() },
+      { type: "answer", result: answerOf("Metsateatis", "metsateatis") },
+    ));
+    await startSearch("metsateatis");
+    const page = find(renderer.render(App, {}), (element) => typeof element.props?.onHome === "function");
+    const SearchResults = page.type;
+    const pageProps = page.props;
+    const ask = async (question, answer) => {
+      transport.queue(emits({ type: "answer", result: answer }));
+      find(renderer.render(SearchResults, pageProps), (element) => element.props?.id === "answer-followup-input")
+        .props.onChange({ target: { value: question } });
+      find(renderer.render(SearchResults, pageProps), (element) => element.props?.className === "followup-form")
+        .props.onSubmit({ preventDefault() {} });
+      await settle();
+    };
+    const limit = "Need sätted ei ütle, kui kiiresti või edukalt mets uueneb.";
+    const repeated = "See vastus kordab eelmises vastuses antud teavet.";
+    const partial = factualAnswerOf("Turberaie ja metsa uuenemine", "Järgmine raiejärk sõltub metsa uuenemisest.", FIRST_RESULT);
+    partial.answer.eyebrow = "Osaline vastus";
+    partial.answer.note = `${limit} ${repeated}`;
+    await ask("Kuidas mets uueneb?", partial);
+    const html = renderToStaticMarkup(renderer.render(SearchResults, pageProps));
+    const turn = html.slice(indexOfMarkup(html, "Kuidas mets uueneb?"));
+    assert.match(turn, />Osaline vastus</u);
+    assert.match(turn, /Järgmine raiejärk sõltub metsa uuenemisest/u);
+    assert.match(linkIn(turn, FIRST_RESULT)?.opening || "", /class="citation"/u);
+    assert.equal(countMarkup(turn, limit), 1);
+    assert.doesNotMatch(turn, /See vastus kordab eelmises vastuses antud teavet/u);
+
+    const complete = factualAnswerOf("Metsa pindala", "Metsamaa pindala muutus.", FIRST_RESULT);
+    complete.answer.note = "Sisemine märkus.";
+    await ask("Kui suur on pindala?", complete);
+    const finalHtml = renderToStaticMarkup(renderer.render(SearchResults, pageProps));
+    const completeTurn = finalHtml.slice(indexOfMarkup(finalHtml, "Kui suur on pindala?"));
+    assert.match(completeTurn, />Koondvastus</u);
+    assert.doesNotMatch(completeTurn, /Sisemine märkus/u);
+
+    const duplicate = factualAnswerOf("Metsa uuenemine", limit, FIRST_RESULT);
+    duplicate.answer.eyebrow = "Osaline vastus";
+    duplicate.answer.note = limit;
+    await ask("Mida sätted ei ütle?", duplicate);
+    const duplicateHtml = renderToStaticMarkup(renderer.render(SearchResults, pageProps));
+    const duplicateTurn = duplicateHtml.slice(indexOfMarkup(duplicateHtml, "Mida sätted ei ütle?"));
+    assert.equal(countMarkup(duplicateTurn, limit), 1, "an evidence limit already in the answer is not repeated");
+
+    const generic = factualAnswerOf("Metsa andmed", "Andmed pärinevad ametlikust allikast.", FIRST_RESULT);
+    generic.answer.eyebrow = "Osaline vastus";
+    generic.answer.note = "Vastuses kasutatakse ainult kuvatud ametlikke allikaid. Õigusliku või asukohapõhise otsuse puhul kontrolli alati algallikat.";
+    await ask("Mis andmed on olemas?", generic);
+    const genericHtml = renderToStaticMarkup(renderer.render(SearchResults, pageProps));
+    const genericTurn = genericHtml.slice(indexOfMarkup(genericHtml, "Mis andmed on olemas?"));
+    assert.doesNotMatch(genericTurn, /Vastuses kasutatakse ainult kuvatud ametlikke allikaid/u);
+  } finally {
+    delete globalThis.__praktikaSearchJobs;
+  }
+});
+
 test("a cited fallback extract keeps its citation and legend after the listing", async () => {
   const transport = createJobTransport();
   globalThis.__praktikaSearchJobs = transport;
