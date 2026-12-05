@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { reviewView } from "../scripts/evaluate_forestry_acceptance.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
@@ -136,16 +141,46 @@ test("an unknown previous map is not asserted from untrusted previous answer tex
   assert.doesNotMatch([answerText(result), result.answer.note].join(" "), /suvaline erarakendus/iu);
 });
 
+async function renderedFollowUpParts(result) {
+  const vite = await createServer({
+    configFile: false, root: fileURLToPath(new URL("../", import.meta.url)), logLevel: "silent",
+    esbuild: { jsx: "automatic" }, server: { middlewareMode: true, hmr: false, watch: null }, appType: "custom",
+  });
+  try {
+    const [{ default: AnswerParts }, { Citation }] = await Promise.all([
+      vite.ssrLoadModule("/src/AnswerParts.jsx"),
+      vite.ssrLoadModule("/src/AnswerSources.jsx"),
+    ]);
+    return renderToStaticMarkup(createElement(AnswerParts, { ...result, Citation, headingLevel: "h4" }));
+  } finally {
+    await vite.close();
+  }
+}
+
+function capturedMapReference(result) {
+  const capture = reviewView(result, new Set(result.sources), { followUp: true });
+  assert.equal(capture.note, undefined);
+  assert.equal(capture.invalidCitation, false);
+  const reference = capture.sections.find((section) => section.title === "Varem nimetatud kaart");
+  assert.ok(reference, "the reader-visible capture must contain the context section");
+  assert.deepEqual(reference.refs, [], "the current map citation is not proof of the earlier exchange");
+  return reference.text;
+}
+
 test("the forest registry named in the previous answer is distinguished from the verified boundary viewer", async () => {
   const result = await runFollowUp({
     root: "Kust leian oma metsa inventeerimisandmed?",
     question: "Kas sellel kaardil on kaitseala piir?",
     previousAnswers: ["Oma metsa inventeerimisandmete vaatamiseks kasuta riiklikku Metsaregistrit ehk Metsaportaali."],
   });
-  assert.match(result.answer.note, /Kui mõtled eelmises vastuses nimetatud Metsaportaali/iu);
-  assert.match(result.answer.note, /ei saa kinnitada.*teine.*Andmed ja kaart/iu);
-  assert.doesNotMatch(result.answer.note, /Kas mõtlesid|piire ei (?:ole|kuvata)/iu);
-  assert.match(result.answer.note, /(?:ei|ega) anna raieluba/iu);
+  const reference = capturedMapReference(result);
+  assert.match(reference, /Kui mõtled eelmises vastuses nimetatud Metsaportaali/iu);
+  assert.match(reference, /ei saa (?:ma )?kinnitada.*teise kaardi.*Andmed ja kaart/iu);
+  assert.doesNotMatch(reference, /Kas mõtlesid|piire ei (?:ole|kuvata)/iu);
+  assert.match(reference, /(?:ei|ega) anna raieluba/iu);
+  const html = await renderedFollowUpParts(result);
+  assert.ok(html.includes(reference));
+  assert.match(html, /Kaitsealad on kaitsealade välispiirid/u);
   assert.ok(result.sources.some((source) => source.id === BOUNDARY && source.actionUrl === "https://register.keskkonnaportaal.ee/register"));
 });
 
@@ -153,8 +188,12 @@ test("the most recent single known viewer can be the same verified map", async (
   const result = await runFollowUp({
     previousAnswers: ["Ava Metsaportaal.", "Kihte saad vaadata rakenduses Andmed ja kaart."],
   });
-  assert.match(result.answer.note, /Kui mõtled eelmises vastuses nimetatud vaadet Andmed ja kaart.*samas vaates/iu);
-  assert.doesNotMatch(result.answer.note, /Metsaportaal|Kas mõtlesid/iu);
+  const reference = capturedMapReference(result);
+  assert.match(reference, /Kui mõtled eelmises vastuses nimetatud vaadet Andmed ja kaart.*sama vaate/iu);
+  assert.doesNotMatch(reference, /Metsaportaal|Kas mõtlesid/iu);
+  const html = await renderedFollowUpParts(result);
+  assert.ok(html.includes(reference));
+  assert.match(html, /Kaardikihid.*Kaitstavad loodusobjektid/u);
 });
 
 test("multiple named maps in the latest answer remain ambiguous", async () => {
@@ -170,8 +209,9 @@ test("map identity alone cannot substantiate the requested protected boundaries"
     includeBoundary: false,
     previousAnswers: ["Ava rakendus Andmed ja kaart."],
   });
-  assert.match(result.answer.note, /Kui mõtled eelmises vastuses nimetatud vaadet Andmed ja kaart.*ei saa.*kinnitada/iu);
-  assert.doesNotMatch([answerText(result), result.answer.note].join(" "), /välispiirid|samas vaates/iu);
+  const reference = capturedMapReference(result);
+  assert.match(reference, /Kui mõtled eelmises vastuses nimetatud vaadet Andmed ja kaart.*ei saa.*kinnitada/iu);
+  assert.doesNotMatch(answerText(result), /välispiirid|samas vaates/iu);
 });
 
 for (const question of [

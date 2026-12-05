@@ -34,30 +34,36 @@ const KNOWN_MAPS = [
 
 // The client history is a reference hint, not proof of what a map displays.
 // Only the latest answer is considered; never echo arbitrary history text.
-export function forestBoundaryMapReferenceNote(result, previousAnswers) {
+export function forestBoundaryMapReferencePart(result, previousAnswers) {
   const note = result?.answer?.note;
-  if (note !== UNKNOWN_MAP_NOTE && note !== PARTIAL_MAP_NOTE) return note;
+  if (note !== UNKNOWN_MAP_NOTE && note !== PARTIAL_MAP_NOTE) return null;
   const previous = previousAnswers.at(-1);
-  if (typeof previous !== "string") return note;
+  if (typeof previous !== "string") return null;
   const bounded = previous.slice(0, 4_000);
   const text = normalize(bounded);
-  if (/\bvoi\s+(?:(?:ava|kasuta|vaata)\s+)?(?:teist|teise|muud|monda muud)\s+kaar(?:t|d)\w*/u.test(text)) return note;
+  if (/\bvoi\s+(?:(?:ava|kasuta|vaata)\s+)?(?:teist|teise|muud|monda muud)\s+kaar(?:t|d)\w*/u.test(text)) return null;
   const urls = [...bounded.matchAll(/https?:\/\/[^\s<>"']+/giu)]
     .map(([url]) => url.replace(/[),.;]+$/u, ""));
   // An additional URL could be a differently named viewer. Do not select one
   // of several possible destinations without knowing which the user meant.
-  if (urls.some((url) => !KNOWN_MAPS.some((map) => url === map.url))) return note;
+  if (urls.some((url) => !KNOWN_MAPS.some((map) => url === map.url))) return null;
   const named = KNOWN_MAPS.filter((map) => urls.includes(map.url) || map.title.test(text));
-  if (named.length !== 1) return note;
+  if (named.length !== 1) return null;
   const [referent] = named;
   const verifiedViewer = note === UNKNOWN_MAP_NOTE && (result.sources || []).some((source) => (
     source.url === BOUNDARY_URL && source.actionUrl === BOUNDARY_VIEWER_URL
     && [result.answer.introCitations || [], ...result.answer.parts.map((part) => part.citations || [])]
       .some((citations) => citations.includes(source.citation))
   ));
-  if (!verifiedViewer) return `Kui mõtled ${referent.reference}, ei saa ma kasutatud allikatest kinnitada, kas selles vaates kaitseala piir on näha.`;
-  if (referent.url === BOUNDARY_VIEWER_URL) return `Kui mõtled ${referent.reference}, saad kaitseala piiri vaadata samas vaates. ${MAP_SCOPE_NOTE}`;
-  return `Kui mõtled ${referent.reference}, ei saa kinnitada, kas kaitseala piir on seal näha. Piiri kontrollimiseks on olemas teine ametlik vaade: Andmed ja kaart. ${MAP_SCOPE_NOTE}`;
+  const prefix = `Kui mõtled ${referent.reference},`;
+  const clarification = !verifiedViewer
+    ? `${prefix} ei saa ma kasutatud allikatest kinnitada, kas selles vaates kaitseala piir on näha.`
+    : referent.url === BOUNDARY_VIEWER_URL
+      ? `${prefix} käib allolev juhis sama vaate kohta. ${MAP_SCOPE_NOTE}`
+      : `${prefix} ei saa ma kinnitada, kas kaitseala piir on seal näha. Allolev juhis käib teise kaardi, Andmed ja kaart, kohta. ${MAP_SCOPE_NOTE}`;
+  // This conditional explanation points to the separately cited action.
+  // Its current-map source does not attest to the conversation history.
+  return { title: "Varem nimetatud kaart", text: clarification, citations: [], role: "context" };
 }
 
 export function isProtectedBoundaryMapContinuation(question) {
