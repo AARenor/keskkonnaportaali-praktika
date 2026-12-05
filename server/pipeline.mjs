@@ -16,11 +16,12 @@ import {
   hydrateOfficialDocuments,
 } from "./integrations.mjs";
 import { selectInventoryReadings } from "./inventory_reading.mjs";
+import { selectNumericInclusionReading } from "./numeric_inclusion_reading.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
-import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
+import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
 import { openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
-import { selectRetainedImpactReading } from "./retained_impact_reading.mjs";
+import { retainedImpactMissingFacets, selectRetainedImpactReading } from "./retained_impact_reading.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -182,7 +183,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v125-retained-passages";
+export const SEARCH_RESPONSE_REVISION = "answer-v126-numeric-sentence";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -1191,7 +1192,11 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
     }
   }
   const missingFacets = reading.missingFacets || [];
-  const missingNote = missingFacets.length
+  const missingFactors = reading.factorReading ? missingFacets.filter((index) => index !== reading.conditionIndex) : [];
+  const missingNote = reading.factorReading ? [
+    missingFactors.length ? `Leitud lõik ei selgita ${missingFactors.length === 1 ? "teguri" : "tegurite"} ${missingFactors.map((index) => `nr ${index}`).join(" ja ")} mõju.` : "",
+    missingFacets.includes(reading.conditionIndex) ? "Leitud lõik ei kinnita, et kirjeldatud mõju kehtib küsitud tingimustes." : "",
+  ].filter(Boolean).join(" ") : missingFacets.length
     ? `Vastuseta jäi küsimuse ${missingFacets.length === 1 ? "osa" : "osad"} ${missingFacets.map((index) => `nr ${index}`).join(", ")}.`
     : "";
   const witnessed = finalizeVisibleAnswerWitnesses({
@@ -1210,6 +1215,7 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
   if (witnessed.answer.intro !== reading.text || !answerCardAnswersQuery(witnessed, query)
     || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
   witnessed.evidence.openReadingCoverageQuery = reading.coverageQuery;
+  if (reading.impactReading) witnessed.evidence.openImpactRetained = true;
   if (missingFacets.length) witnessed.evidence.openImpactMissingFacets = missingFacets;
   return witnessed;
 }
@@ -1289,6 +1295,36 @@ function composeGeneralPassageReading(query, retained, total) {
   draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] };
   draft.evidence = { ...draft.evidence, generalPassageReading: true, sourceEvidencePack: pack };
   return draft;
+}
+
+function composeNumericInclusionReading(query, retained, total) {
+  const reading = selectNumericInclusionReading(query, retained);
+  if (!reading) return null;
+  const draft = composeSearchResponse(query, [reading.document], {
+    answerable: true, evidenceKind: "reviewed-official-source", total,
+  });
+  const source = draft.sources[0];
+  const pack = buildEvidencePack({
+    query, sources: draft.sources,
+    plan: {
+      kind: "numeric-inclusion-reading", requiredRoles: ["open-passage"], requiredOnly: true,
+      roleWitnesses: { "open-passage": {
+        documentId: source.id, ...sourceEvidenceBinding(source), passages: [reading.sentence],
+      } },
+    },
+  });
+  if (!pack.complete || !evidencePackMatchesSources(pack, draft.sources)) return null;
+  const checked = finalizeVisibleAnswerWitnesses({
+    ...draft,
+    answer: {
+      ...draft.answer, eyebrow: reading.classification ? "Allikapõhine vastus" : "Osaline vastus",
+      intro: reading.text, introCitations: [source.citation], parts: [],
+      note: reading.classification ? "" : "Allika väljavõte ei kinnita, kas küsitud rühm on arvu sees.",
+    },
+    evidence: { ...draft.evidence, intentTemplate: true, sourceEvidencePack: pack },
+  }, query, pack);
+  if (checked.answer.intro !== reading.text || !answerClaimsHaveVisibleWitnesses(checked)) return null;
+  return rememberValidatedCompoundAnswer(checked, query);
 }
 
 /** Internal draft builder. Its source admission metadata remains private. */
@@ -1926,10 +1962,78 @@ export async function createPortalDraft(query, {
       if (independent) return independent;
     }
   }
-  const hasSubstantiveAnswer = finalized.answer?.eyebrow !== NO_ANSWER_EYEBROW
+  const hasVisibleAnswer = finalized.answer?.eyebrow !== NO_ANSWER_EYEBROW
     && Boolean(finalized.answer?.introCitations?.length || finalized.answer?.parts?.some((part) => part.citations?.length))
     && !repeatsOffTargetLead(finalized, finalized.answer?.intro)
-    && answerClaimsHaveVisibleWitnesses(finalized) && answerCardAnswersQuery(finalized, retrievalQuery);
+    && answerClaimsHaveVisibleWitnesses(finalized);
+  const hasSubstantiveAnswer = hasVisibleAnswer && answerCardAnswersQuery(finalized, retrievalQuery);
+  let hasVerifiedImpact = false;
+  if (mayReadOrdinary && !forestBalance && !plannedEvidence?.requiresStrictScopeEvidence
+    && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.requiredOnly
+    && !plannedEvidence?.missingEvidenceRequirements?.length && !finalized.evidence?.intentTemplate
+    && !String(finalized.evidence?.kind || "").startsWith("structured-") && statesAskedTime(query, "")) {
+    const impact = coordinatedImpactFacets(query, { verbFirst: true });
+    if (impact) {
+      const covered = new Set();
+      if (hasVisibleAnswer) {
+        const fields = [finalized.answer?.intro, ...(finalized.answer?.parts || []).map((part) => part.text)].filter(Boolean);
+        for (const field of fields) {
+          const passages = splitTextPassages(field);
+          for (let at = 0; at < passages.length; at += 1) {
+            const preceding = at > 0 ? [passages[at - 1]] : [];
+            const missing = retainedImpactMissingFacets(impact, passages[at], preceding);
+            if (missing === null) continue;
+            for (let index = 1; index <= impact.facets.length; index += 1) {
+              if (!missing.includes(index)) covered.add(index);
+            }
+          }
+        }
+      }
+      const labeledPartial = finalized.answer?.eyebrow === "Osaline vastus"
+        && Boolean(finalized.answer?.note || finalized.clarification);
+      hasVerifiedImpact = covered.size === impact.facets.length || (covered.size > 0 && labeledPartial);
+      if (impactReading && impactReading.answer.eyebrow !== NO_ANSWER_EYEBROW) {
+        const retainedMissing = impactReading.evidence?.openImpactMissingFacets || [];
+        const retainsCurrent = [...covered].every((index) => !retainedMissing.includes(index));
+        const retainedCount = impact.facets.length - retainedMissing.length;
+        // Never exchange an answer for one that loses a proved facet.
+        if (retainsCurrent && (covered.size === 0 || retainedCount > covered.size
+          || (covered.size < impact.facets.length && !labeledPartial))) return impactReading;
+      } else if (hasVisibleAnswer && covered.size === 0 && !plannedEvidence?.strong) {
+        // A source can discuss both topics without establishing their
+        // requested relation. Keep its admissible pack for model validation,
+        // but do not publish that unrelated extract as a factual answer.
+        return {
+          ...finalized,
+          answer: { ...finalized.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+          clarification: null,
+        };
+      }
+    }
+  }
+  if (hasVisibleAnswer && !hasVerifiedImpact && mayReadOrdinary && asksForImpact(query) && !forestBalance
+    && !plannedEvidence?.requiresStrictScopeEvidence && !plannedEvidence?.requiredRoles?.length
+    && !plannedEvidence?.requiredOnly && !plannedEvidence?.missingEvidenceRequirements?.length
+    && !finalized.evidence?.intentTemplate && !String(finalized.evidence?.kind || "").startsWith("structured-")) {
+    let answersImpact = true;
+    try {
+      assertAnswerAddressesQuery(answerCardText(finalized), query);
+    } catch {
+      answersImpact = false;
+    }
+    if (!answersImpact) {
+      // The top typed page can describe a method without answering an impact
+      // question. Keep only the real retained evidence for a checked model
+      // answer; never publish that method as the requested causal explanation.
+      const general = composeGeneralPassageReading(query, retained, Number(listing.total || 0));
+      if (general) return general;
+      return {
+        ...finalized,
+        answer: { ...finalized.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+        clarification: null,
+      };
+    }
+  }
   if (!hasSubstantiveAnswer && mayReadOrdinary && intentCovered && !comparisonSubjects(query).length
     && !forestBalance && !plannedEvidence?.strong && !plannedEvidence?.requiresStrictScopeEvidence
     && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.requiredOnly
@@ -1946,6 +2050,15 @@ export async function createPortalDraft(query, {
   }
   if (openReading && finalized.answer?.eyebrow === NO_ANSWER_EYEBROW
     && (!shouldGenerateGroundedAnswer(finalized) || !finalized.evidence.sourceEvidencePack?.complete)) return openReading;
+  if (!hasSubstantiveAnswer && query === retrievalQuery && !compoundPlan && !forestBalance
+    && !plannedEvidence?.strong && !plannedEvidence?.requiresStrictScopeEvidence
+    && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.requiredOnly
+    && !plannedEvidence?.missingEvidenceRequirements?.length && !finalized.evidence?.intentTemplate
+    && !String(finalized.evidence?.kind || "").startsWith("structured-")
+    && !comparisonSubjects(query).length && assessSearchQuery(query).kind === "answerable") {
+    const numeric = composeNumericInclusionReading(query, retainedOrdinaryEvidence(listing), Number(listing.total || 0));
+    if (numeric) return numeric;
+  }
   return finalized;
 }
 
@@ -2579,6 +2692,7 @@ async function searchWithinBudget(cleanQuery, {
     attempt: visibleRejected && llmResult.attempt
       ? { ...llmResult.attempt, reason: "visible-rejected" } : llmResult.attempt,
     evidenceKind, cacheEligible, publishedBindings, deterministicBindings,
+    preserveCheckedImpact: deterministicDraft.evidence?.openImpactRetained === true,
     // This pack contains only the checked source sentence, which did not prove
     // the listed facets. A model rewrite cannot turn that partial into a full answer.
     preserveCheckedPartial: Array.isArray(deterministicDraft.evidence?.openImpactMissingFacets)

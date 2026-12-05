@@ -4,6 +4,7 @@ import { answersAskedDuration, asksForDuration, asksForPreciseQuantity, hasCompl
 import { DOMAIN_ROOTS, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { answersAskedHectares, citedDefinitionExpansion, namesAskedAreaKind, namesDefinitionTerm, statesAskedAge, statesAskedTime } from "./answer_coverage.mjs";
 import { comparisonSubjectCoverage } from "./comparison_query.mjs";
+import { conditionalDifferenceCoverage } from "./conditional_difference.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
 import {
   MAX_ANSWER_INTRO_CHARS,
@@ -182,6 +183,12 @@ export function answersAskedEstonianPlace(query, text) {
 
 const IMPACT_QUESTION = /\b(?:mojutab|mojutavad|moju)\b/u;
 const IMPACT_RELATION = /\b(?:moju|muut|suuren|vahen|kaasne|kahjust|halven|paran|tihenda|tekita|pohjusta|soodusta|ohusta|moodusta)\w*/u;
+const IMPACT_COORDINATION = / (?:ja|ning) /u;
+const INESSIVE_WORD = /[aeiou]s$/u;
+
+export function isImpactProcessNoun(word) {
+  return word.endsWith("mist") && IMPACT_RELATION.test(word);
+}
 
 function recognizedFacetRoot(root) {
   if (DOMAIN_ROOTS.has(root)) return root;
@@ -189,13 +196,46 @@ function recognizedFacetRoot(root) {
   return DOMAIN_ROOTS.has(stem) ? stem : "";
 }
 
+function coordinatedImpactCauses(head, tail, predicate) {
+  if (predicate !== "mojutavad" || !(head === "kuidas" || head.startsWith("kuidas "))) return null;
+  const verbFirst = head === "kuidas";
+  const factors = (verbFirst ? tail : head.slice("kuidas ".length)).split(IMPACT_COORDINATION);
+  if (factors.length < 2 || factors.length > 3) return null;
+  let effect = tail;
+  if (verbFirst) {
+    // The subject list precedes one common object. A multiword final
+    // subject here has no certain boundary with that object.
+    const last = factors.pop();
+    const boundary = last.indexOf(" ");
+    if (boundary < 1) return null;
+    factors.push(last.slice(0, boundary));
+    if (factors.some((word) => word.includes(" ") || queryTerms(word).at(0) !== word)) return null;
+    effect = last.slice(boundary + 1);
+  } else if (IMPACT_COORDINATION.test(effect)) return null;
+  const words = effect.split(" ");
+  let boundary = words.length;
+  while (boundary > 1 && INESSIVE_WORD.test(words[boundary - 1])) boundary -= 1;
+  // An agreeing locative phrase is a separate requested setting. Leave
+  // other qualifiers in the object so an unmatched one cannot disappear.
+  const condition = words.length - boundary >= 2 ? words.slice(boundary).join(" ") : "";
+  if (condition) effect = words.slice(0, boundary).join(" ");
+  const targets = condition ? [...factors, condition] : factors;
+  const facets = targets.map(queryTerms);
+  if (!queryTerms(effect).length || facets.some((roots) => !roots.length)) return null;
+  return { direction: "causes", predicate, effect, targets, facets, condition,
+    conditionIndex: condition ? targets.length : null };
+}
+
 export function coordinatedImpactFacets(query, { verbFirst = false } = {}) {
   const normalized = normalize(query);
   const frame = IMPACT_QUESTION.exec(normalized);
   if (!frame) return null;
-  const targets = normalized.slice(frame.index + frame[0].length).trim().split(/\s+(?:ja|ning)\s+/u);
-  if (targets.length < 2) return null;
+  const tail = normalized.slice(frame.index + frame[0].length).trim();
   let head = normalized.slice(0, frame.index).trim();
+  const inverse = verbFirst ? coordinatedImpactCauses(head, tail, frame[0]) : null;
+  if (inverse) return inverse;
+  const targets = tail.split(IMPACT_COORDINATION);
+  if (targets.length < 2) return null;
   let causeRoots = queryTerms(head);
   if (!causeRoots.length && verbFirst && frame[0] !== "moju") {
     // Use this form only when the first two words mark a standalone
@@ -325,7 +365,7 @@ function answersInformationKind(text, query) {
 }
 
 
-function answerCoverageResult(text, query, label = "answer", { synthesis = false, allowPartialComparison = false } = {}) {
+function answerCoverageResult(text, query, label = "answer", { synthesis = false, allowPartialComparison = false, hasConditionalDifference = false } = {}) {
   const answerIntent = forestEvidenceIntent(query);
   const causalModal = isCausalModalQuestion(query);
   const roots = queryTerms(query)
@@ -464,6 +504,7 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
     && (!/\bkeskeal\w*/u.test(answer) || !/\bosakaal\w*/u.test(answer) || !hasDirection)) {
     throw new Error(`LLM ${label} does not explain the requested middle-aged forest share direction`);
   }
+  if (hasConditionalDifference) return true;
   const comparison = comparisonSubjectCoverage(query, splitTextPassages(text));
   if (comparison.subjects.length) {
     if (!comparison.missing.length) return true;
@@ -928,10 +969,18 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   // rejected fields, headings and notes cannot supply the missing facet.
   const synthesis = draft?.evidence?.answerIntent === "multi-source-synthesis";
   const answerText = [definitionExpansion, finalIntro, ...finalParts.map((part) => part.text)].join(" ");
+  const conditionalDifference = conditionalDifferenceCoverage(query, [
+    { text: finalIntro, citations: finalIntroCitations },
+    ...finalParts,
+  ], evidencePack);
+  if (conditionalDifference === false) {
+    throw new Error("LLM answer changes a cited subtraction relationship or its condition");
+  }
   const coverage = independentQuestionCoverage(answerText, query)
     ?? answerCoverageResult(answerText, query, "answer", {
       synthesis,
       allowPartialComparison: synthesis,
+      hasConditionalDifference: conditionalDifference === true,
     });
   if ([finalIntro, ...finalParts.map((part) => part.text)].filter(Boolean).join("\n").length > MAX_ANSWER_TOTAL_CHARS) {
     throw new Error("LLM final answer exceeds the configured character limit");

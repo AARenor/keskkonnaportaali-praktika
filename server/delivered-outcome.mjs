@@ -70,6 +70,15 @@ function sameBoundSources(left, right, leftBindings, rightBindings) {
   )));
 }
 
+// For a single retained witness, words and punctuation carry the original
+// conditions. Only the equivalent Estonian conjunction can change; a shorter
+// or re-ordered model sentence may silently widen the source's claim.
+function sameRetainedWording(left, right) {
+  const normalize = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim()
+    .replace(/(?<=\s)(?:ja|ning)(?=\s)/gu, "ja");
+  return normalize(left) === normalize(right);
+}
+
 function dropsCheckedRelation(query, baselineFields, acceptedFields, publishedFields, publishedBindings, deterministicBindings) {
   if (!acceptedFields.length || acceptedFields.length !== publishedFields.length
     || openAnswerShowsRequestedRelation(query, baselineFields.map((field) => field.text).join(" ")) !== true
@@ -82,14 +91,19 @@ function dropsCheckedRelation(query, baselineFields, acceptedFields, publishedFi
   });
 }
 
-export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, deterministicBindings = {}, resolvePartialContribution, preserveCheckedPartial = false }) {
+export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, deterministicBindings = {}, resolvePartialContribution, preserveCheckedPartial = false, preserveCheckedImpact = false }) {
   const privateAttempt = attempt ? {
     provider: String(attempt.provider || "deterministic-current-evidence").slice(0, 160),
     status: String(attempt.status || "degraded").slice(0, 40),
     reason: REASONS.has(attempt.reason) ? attempt.reason : "provider-error",
   } : undefined;
   const baselineFields = answerFields(deterministicResponse?.answer);
-  const acceptedSurvivors = answerFields(publishedResponse?.answer).filter((field) => {
+  const publishedFields = answerFields(publishedResponse?.answer);
+  const rejectedImpact = preserveCheckedImpact && (!publishedFields.length || publishedFields.some((field) => (
+    !baselineFields.some((baseline) => sameBoundSources(field, baseline, publishedBindings, deterministicBindings)
+      && sameRetainedWording(field.text, baseline.text))
+  )));
+  const acceptedSurvivors = publishedFields.filter((field) => {
     const hash = claimTextHash(field.text);
     const bindings = field.citations.map((citation) => publishedBindings[citation]);
     return bindings.length > 0 && bindings.every(Boolean) && acceptedClaims.some((claim) => (
@@ -101,7 +115,9 @@ export function deliveredOutcome({ publishedResponse, deterministicResponse, det
       )))
     ));
   });
-  const novelAccepted = privateAttempt?.status === "ready" && privateAttempt.provider !== "deterministic-current-evidence"
+  // A checked single-witness impact may only retain identical wording or the
+  // equivalent conjunction above. Neither adds a factual contribution.
+  const novelAccepted = !preserveCheckedImpact && privateAttempt?.status === "ready" && privateAttempt.provider !== "deterministic-current-evidence"
     ? acceptedSurvivors.filter((field) => !repeatsBaseline(field.text, baselineFields)) : [];
   const partial = novelAccepted.length && resolvePartialContribution
     ? resolvePartialContribution(novelAccepted) : null;
@@ -109,14 +125,15 @@ export function deliveredOutcome({ publishedResponse, deterministicResponse, det
   const attempted = privateAttempt && privateAttempt.reason !== "not-applicable";
   const answerProvider = contribution ? privateAttempt?.provider || "deterministic-current-evidence" : "deterministic-current-evidence";
   const answerStatus = contribution ? "ready" : attempted ? "degraded" : "not-applicable";
+  if (rejectedImpact && privateAttempt?.status === "ready") privateAttempt.reason = "visible-rejected";
   if (privateAttempt && !contribution && privateAttempt.reason === "none") {
     privateAttempt.reason = acceptedSurvivors.length || !acceptedClaims.length
       ? "no-new-contribution" : "visible-rejected";
   }
   const checkedPartial = preserveCheckedPartial && deterministicResponse?.answer?.eyebrow === "Osaline vastus";
   const droppedRelation = !contribution && dropsCheckedRelation(deterministicResponse?.query, baselineFields,
-    acceptedSurvivors, answerFields(publishedResponse?.answer), publishedBindings, deterministicBindings);
-  const delivered = (!contribution && (resolvePartialContribution || checkedPartial)) || droppedRelation
+    acceptedSurvivors, publishedFields, publishedBindings, deterministicBindings);
+  const delivered = rejectedImpact || (!contribution && (resolvePartialContribution || checkedPartial || preserveCheckedImpact)) || droppedRelation
     ? { ...deterministicResponse, usage_telemetry: publishedResponse.usage_telemetry }
     : publishedResponse;
   const previousNote = checkedPartial ? String(deterministicResponse.answer.note || "").trim() : "";

@@ -145,6 +145,34 @@ function causalSides(value) {
   return orderedCausalSides(left, right, passive ? leftCase === "sest" : !objectCase(leftCase));
 }
 
+// Exact extracts need an identifiable subject and bounded objects, not all
+// words to the right of a causal verb. Reuse the same case-aware direction
+// check as ordinary explanations; decline uncertain active constructions.
+export function retainedImpactOperands(value) {
+  const marker = DIRECTED_CAUSE.exec(value);
+  if (!marker) return null;
+  const before = value.slice(0, marker.index).trimEnd();
+  const after = value.slice(marker.index + marker[0].length).trim();
+  if (DIRECTED_CAUSE.test(before) || DIRECTED_CAUSE.test(after)) return null;
+  const sides = causalSides(value);
+  if (!sides) return null;
+  if (marker[0] === "tingitud") {
+    // “X has changed, which is probably due to Y.” Only the subject of
+    // the antecedent is a proved effect, not another topic in the clause.
+    const antecedent = before.replace(CAUSAL_AUXILIARY, "").trimEnd();
+    const verb = antecedent.indexOf(" on ");
+    if (verb < 1 || !antecedent.endsWith(" mis") || /\b(?:ja|ning)\b/u.test(antecedent)) return null;
+    return { cause: sides.cause, effects: [antecedent.slice(0, verb)], relative: true };
+  }
+  if (!/^pohjust(?:ab|avad|as|asid)$/u.test(marker[0])) return null;
+  const effects = sides.effect.split(/ (?:ja|ning) /u);
+  if (effects.some((effect) => {
+    const last = effect.split(" ").at(-1);
+    return processCase(last) !== "st" && !/(?:[aeiou]t|ust)$/u.test(last);
+  })) return null;
+  return { cause: sides.cause, effects, relative: false };
+}
+
 function requestedCausalSides(asked) {
   if (!asked.startsWith("miks ") || !(DIRECTED_CAUSE.test(asked) || NOMINAL_CAUSE.test(asked))) return undefined;
   return causalSides(asked.slice(5));

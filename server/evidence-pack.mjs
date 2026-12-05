@@ -381,6 +381,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   }
   const generalReading = plan?.kind === "general-passage-reading";
   const descriptionReading = plan?.kind === "reviewed-open-description";
+  const numericReading = plan?.kind === "numeric-inclusion-reading";
   const inventoryReadings = plan?.kind === "scoped-inventory-reading" ? selectInventoryReadings(query, sources, now) : null;
   const alignment = generalReading || requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
     ? null
@@ -410,9 +411,18 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
       || plan.roleWitnesses?.["open-passage"]?.documentId !== source.id
       || JSON.stringify(plan.roleWitnesses.subject.passages) !== JSON.stringify([description.subject])
       || JSON.stringify(plan.roleWitnesses["open-passage"].passages) !== JSON.stringify(description.passages))) return false;
+    const numericSentence = numericReading ? plan?.roleWitnesses?.["open-passage"]?.passages?.[0] : null;
+    if (numericReading && (source.evidenceScope != null || plan?.requiredOnly !== true
+      || requiredRoles.length !== 1 || requiredRoles[0] !== "open-passage"
+      || plan.roleWitnesses?.["open-passage"]?.documentId !== source.id
+      || plan.roleWitnesses?.["open-passage"]?.passages?.length !== 1
+      || !numericSentence || !hasCompleteSentenceEnding(numericSentence)
+      || passageText(numericSentence) !== splitTextPassages(numericSentence).join(" ")
+      || instructionPassage(numericSentence))) return false;
     const copy = inventory ? projectReadingEvidence(source, [inventory.text], now, { disjoint: true })
       : generalReading ? reading?.copy : descriptionReading
       ? projectReadingEvidence(source, [description.subject, ...description.passages], now, { disjoint: true })
+      : numericReading ? projectReadingEvidence(source, [numericSentence], now)
       : plan?.kind === "ordinary-open-reading" ? projectReadingEvidence(source, plan.roleWitnesses?.["open-passage"]?.passages || [], now)
       : alignment
         ? projectOpenQuestionEvidenceCopy(source, { alignment, now })
@@ -431,8 +441,9 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     const windows = inventory ? [{ text: inventory.text, order: 0, score: 0 }] : generalReading
       ? [{ ...reading.window, order: 0 }]
       : descriptionReading ? descriptionPassages.map((text, order) => ({ text, order, score: 0 }))
+        : numericReading ? [{ text: numericSentence, order: 0, score: 0 }]
         : alignment ? rawWindows(copy.fields, query, alignment) : null;
-    if ((generalReading || descriptionReading || alignment) && !windows?.length) return false;
+    if ((generalReading || descriptionReading || numericReading || alignment) && !windows?.length) return false;
     copies.set(source, { copy, windows });
     return true;
   });
@@ -484,7 +495,8 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   for (const role of requiredRoles) {
     const witness = plan?.roleWitnesses?.[role];
     const record = records.find((candidate) => candidate.source.id === witness?.documentId);
-    const passages = (witness?.passages || []).map(passageText);
+    const passages = numericReading ? (witness?.passages || []).map((passage) => String(passage).normalize("NFKC").replace(/\s+/gu, " ").trim())
+      : (witness?.passages || []).map(passageText);
     const registryRole = role === "forest-register-access";
     const registryPassages = registryRole && record
       ? forestRegisterAccessPassages(record.source, plan?.kind)

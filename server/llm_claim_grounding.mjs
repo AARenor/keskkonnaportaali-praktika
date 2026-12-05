@@ -961,7 +961,7 @@ function numericSubjectScope(value, { generated = false } = {}) {
   return scope;
 }
 
-function atomicTokensShareInflection(left, right) {
+export function atomicTokensShareInflection(left, right) {
   if (left.startsWith("entity:") || right.startsWith("entity:")) return left === right;
   const rightForms = entityInflectionForms(right);
   return [...entityInflectionForms(left)].some((form) => rightForms.has(form));

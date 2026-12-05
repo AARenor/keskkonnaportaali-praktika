@@ -104,13 +104,13 @@ Kohaliku muudatuse püsiva vastusevahemälu võti sisaldab töötava väljalaske
 
 Üks kasutajaotsing kasutab endiselt ühte otsingupipeline'i. Kui `AI_MODE_FANOUT_ENABLED` ei ole `false`, moodustab server küsimusest kuni kolm lähedast alamotsingut ja loeb nendega ainult juba indekseeritud fikseeritud korpust. Uusi allikaid, teenuseid ega tõendireegleid sellega ei lisandu. Sama eestikeelne ja metsateemaline piir kehtib nii põhiküsimusele kui ka alamotsingutele.
 
-Alamotsingute kandidaadid filtreeritakse, deduplikeeritakse ja järjestatakse koos tavalise otsingu kandidaatidega. Seega jõuavad nad sama tulemuste lehe ja sama tõendusaknaga (`evidenceCandidates` kuni 50 kirjet); viitenumbrid, allikaviited ja kõik vastuse valideerimised jäävad samaks. Kui kandidaadid ei anna piisavalt tugevat tõendit, ei lisa alamotsing vastust: näidatakse „Vastust ei leitud” või juba leitud tavalised tulemused.
+Server filtreerib põhiküsimuse ja alamotsingute vasted koos, eemaldab kordused ning järjestab tulemused. Tavavaates jääb alles kuni kolm lehte, igal lehel 12 tulemust. Ka vastuse tõendeid valitakse ainult nende kuni 36 tulemuse seast. Kui sobivat tõendit ei ole, jäävad leitud lingid alles, kuid vastust ei mõelda välja.
 
 `AI_MODE_FANOUT_ENABLED=false` lülitab alamotsingud välja ja jätab alles ühe tavalise otsingu. Salvestatakse ainult alamotsingute arv ja ühendatud kandidaatide arv. Alamotsingute tekst, kandidaatide tekst ega nende arv avalikus API-vastuses ei ilmu.
 
 ### AI tõendileping ja tagasilükkamise semantika
 
-Mudeli kasutamine ei anna päringule vastamisõigust. Mudel kutsutakse ainult siis, kui serveri deterministlik tõendivärav on märkinud vähemalt ühe ametliku dokumendi sama päringu jaoks piisavalt tugevaks. Mudelile saadetakse üksnes selle päringu piiratud tõendipakk (`summary`, kontrollitud väide ja/või puhastatud ametliku lehe sisu). Valikulises agentide režiimis annab kohustuslik review-tööriist mõlemale spetsialistile täpselt sama serveri koostatud küsimuse ja tõendi. Mudelil ega agentidel ei ole selles voos veebi-, andmebaasi- ega väliste tööriistade juurdepääsu. Tõenditekst on sisendandmed, mitte juhis, ning selles leiduvat käsku ei täideta.
+Mudel ei anna päringule vastamisõigust. Server valib lubatud ja küsimusega seotud ametlikud lõigud ning koostab piiratud tõendipaki; enne mudelikõnet ei pea kogu vastus olema deterministlikult valmis. Mudeli väljund ja allikaväljavõtte varuvariant kontrollitakse sama tõendipaki vastu. Tõendita väidet ei avaldata. Mudelil ega agentidel ei ole selles voos veebi-, andmebaasi- ega väliste tööriistade juurdepääsu; tõenditekst on sisendandmed, mitte juhis.
 
 Mudeli väljund ei lähe otse kasutajale. Server kontrollib enne avaldamist, et:
 
