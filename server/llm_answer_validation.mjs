@@ -175,6 +175,11 @@ function askedEstonianPlace(query) {
   return base.length >= 3 ? base : "";
 }
 
+export function answersAskedEstonianPlace(query, text) {
+  const place = askedEstonianPlace(query);
+  return !place || normalizeMunicipalityText(text).replace(/\s+/gu, "").includes(place);
+}
+
 const IMPACT_QUESTION = /\b(?:mojutab|mojutavad|moju)\b/u;
 const IMPACT_RELATION = /\b(?:moju|muut|suuren|vahen|kaasne|kahjust|halven|paran|tihenda|tekita|pohjusta|soodusta|ohusta|moodusta)\w*/u;
 
@@ -323,8 +328,7 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
   }
   // A question about Saaremaa or Võru vald is not answered by an Estonia-wide
   // figure. The answer must speak about the place the question names.
-  const namedPlace = askedEstonianPlace(query);
-  if (namedPlace && !normalizeMunicipalityText(text).replace(/\s+/gu, "").includes(namedPlace)) {
+  if (!answersAskedEstonianPlace(query, text)) {
     throw new Error(`LLM ${label} does not speak about the place the question names`);
   }
   if (!answersAskedDuration(query, text)) {

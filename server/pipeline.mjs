@@ -5,6 +5,7 @@ import { composeProtectedNoticeFollowUp, protectedLandGuidance } from "./protect
 import { composeForestMapFollowUp } from "./forest_map_followup.mjs";
 import { naturalRegenerationGuidance, shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
 import { exactSourceDurationFallback } from "./exact_source_duration_fallback.mjs";
+import { exactSourceRelationFallback } from "./exact_source_relation_fallback.mjs";
 import { practicalForestryGuidance } from "./practical_forestry_guidance.mjs";
 import { withLandUseShareChart } from "./land-use-share.mjs";
 import { readSearchCache, recordSearch } from "./database.mjs";
@@ -14,7 +15,7 @@ import {
   hydrateOfficialDocuments,
 } from "./integrations.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
-import { assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
+import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence } from "./evidence-pack.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
@@ -1726,7 +1727,25 @@ function withoutOffTargetAnswer(draft, query) {
   // An area figure does not answer a question about the growing stock.
   const wrongSmiFigure = statesSmiFigure && /tagavara|üldvaru/iu.test(query) && !/tagavara|üldvaru|\bm3\b|m³|tihumeet/iu.test(answerCardText(draft));
   if (answerCardAnswersQuery(draft, query) && !wrongSmiFigure
-    && (!statesSmiFigure || asksOnlyForestAmount(query))) return draft;
+    && (!statesSmiFigure || asksOnlyForestAmount(query))) {
+    // A cited general source can still help, but it does not establish that
+    // the same effect was observed in the county or municipality requested.
+    if (SOURCE_EXTRACT_EYEBROWS.has(draft.answer.eyebrow)
+      && !answersAskedEstonianPlace(query, answerCardText(draft))) {
+      if (answerClaimsHaveVisibleWitnesses(draft)) {
+        return {
+          ...draft,
+          answer: { ...draft.answer, eyebrow: "Osaline vastus" },
+          clarification: [
+            draft.clarification,
+            "Allikas ei kinnita, kas see kehtib ka küsitud piirkonnas.",
+          ].filter(Boolean).join(" "),
+        };
+      }
+    } else {
+      return draft;
+    }
+  }
   return {
     ...draft,
     answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] },
@@ -2080,7 +2099,8 @@ async function searchWithinBudget(cleanQuery, {
     draft = withoutRawLawSection(deterministicDraft);
   }
   if (modelStarted && (!llmResult.answer || visibleRejected) && draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
-    const candidate = exactSourceDurationFallback(retrievalQuery, deterministicDraft, evidencePack);
+    const candidate = exactSourceDurationFallback(retrievalQuery, deterministicDraft, evidencePack)
+      || exactSourceRelationFallback(retrievalQuery, deterministicDraft, evidencePack);
     if (candidate && draftMatchesListingAndFilters(candidate, searchResults, filters)) {
       const checked = finalizeVisibleAnswerWitnesses(candidate, retrievalQuery, evidencePack);
       let answersQuestion = false;

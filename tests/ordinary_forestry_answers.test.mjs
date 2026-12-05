@@ -6,6 +6,7 @@ import { buildEvidencePack } from "../server/evidence-pack.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { extractAnswersQuery } from "../server/answer_coverage.mjs";
 import { minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
+import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
 
 const registry = officialServiceCatalogueDocuments().find((source) => source.id === "metsaregister");
 const registryFacts = "Metsaregister sisaldab metsainventeerimise, metsateatiste, metsauuenduse, metsakaitseekspertiiside ja välitööde andmeid.";
@@ -411,4 +412,33 @@ test("a route-only item cannot become model evidence", async () => {
   assert.deepEqual(response.answer.introCitations || [], []);
   assert.deepEqual(response.answer.parts || [], []);
   assert.doesNotMatch(response.answer.intro, /Ürask kahjustab metsa/u);
+});
+
+test("a Europe-wide forest effect is only partial for a named Estonian county", async () => {
+  const source = reviewedEuForestGuideDocuments().find((item) => item.id === "eu-forest-guide-page-30");
+  const query = "Kuidas mõjutab sõraliste toitumisega seotud surve metsauuendust Harjumaal?";
+  const response = await searchEnvironmentLive(query, {
+    deadlineAt: Date.now() + 6_500,
+    searchResults: listing([source]),
+    useCache: false,
+    recordSearch: async () => ({ status: "disabled" }),
+    generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }),
+  });
+  assert.equal(response.answer.eyebrow, "Osaline vastus");
+  assert.match(response.answer.intro, /Euroopa metsades/u);
+  assert.deepEqual(response.answer.introCitations, [1]);
+  assert.equal(response.sources[0].id, source.id);
+  assert.match(response.clarification, /Allikas ei kinnita, kas see kehtib ka küsitud piirkonnas/u);
+  assert.doesNotMatch(response.answer.intro, /Harju/iu);
+
+  const general = await searchEnvironmentLive("Kuidas mõjutab sõraliste toitumisega seotud surve metsauuendust?", {
+    deadlineAt: Date.now() + 6_500,
+    searchResults: listing([source]),
+    useCache: false,
+    recordSearch: async () => ({ status: "disabled" }),
+    generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }),
+  });
+  assert.notEqual(general.answer.eyebrow, "Osaline vastus");
+  assert.deepEqual(general.answer.introCitations, [1]);
+  assert.ok(!general.clarification);
 });
