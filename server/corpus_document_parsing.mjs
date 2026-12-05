@@ -564,9 +564,12 @@ export function parseOfficialSitemapDocument(xml) {
       }
     }).get().filter(Boolean);
     const entries = [...new Map(links.map((entry) => [entry.url, entry])).values()];
-    return { indexUrls: [], entries, entryCount: links.length, rejectedCount: links.length - entries.length };
+    // A set of links from HTML can aid discovery, but cannot prove absence.
+    return { indexUrls: [], entries, entryCount: links.length, rejectedCount: links.length - entries.length, authoritative: false };
   }
   const $ = load(source, { xmlMode: true });
+  const roots = $.root().children();
+  let authoritative = roots.length === 1 && roots.is("urlset, sitemapindex");
   const sitemapEntries = $("sitemap");
   const indexUrls = sitemapEntries.map((_, element) => {
     const value = cleanText($(element).find("loc").text());
@@ -582,7 +585,10 @@ export function parseOfficialSitemapDocument(xml) {
     const value = cleanText($(element).find("loc").text());
     try {
       const url = canonicalCatalogueUrl(value);
-      if (!url) return null;
+      if (!url) {
+        authoritative = false;
+        return null;
+      }
       const parsedUrl = new URL(url);
       if (!OFFICIAL_HOSTS.has(parsedUrl.hostname)) return null;
       // Public search is Estonian-only. Other language trees are still
@@ -590,6 +596,7 @@ export function parseOfficialSitemapDocument(xml) {
       if (/^\/(?:en|ru|sv|fi|de|lv|lt)\//u.test(parsedUrl.pathname)) return null;
       return { url, lastmod: cleanText($(element).find("lastmod").text()) || null };
     } catch {
+      authoritative = false;
       return null;
     }
   }).get().filter(Boolean);
@@ -598,6 +605,7 @@ export function parseOfficialSitemapDocument(xml) {
     entries,
     entryCount: urlEntries.length,
     rejectedCount: urlEntries.length - entries.length,
+    authoritative: authoritative && sitemapEntries.length === indexUrls.length,
   };
 }
 

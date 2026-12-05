@@ -116,19 +116,25 @@ export async function syncPortalCorpus({
         try {
           const crawled = await crawlOfficialSitemap(source);
           officialSitemapDocuments.push(...crawled.documents);
-          details.officialSitemaps[new URL(source.url).hostname] = {
-            pages: crawled.pages,
-            discovered: crawled.documents.length,
-          };
+          let retirementEligible = false;
           if (crawled.documents.length) {
             const officialUpsert = await upsertDocuments(client, crawled.documents, runId);
             totals.discovered += crawled.documents.length;
             totals.indexed += officialUpsert.indexed;
             totals.capacityDropped += officialUpsert.capacityDropped;
+            retirementEligible = crawled.complete === true
+              && officialUpsert.capacityDropped === 0
+              && officialUpsert.indexed === crawled.documents.length;
           }
+          details.officialSitemaps[new URL(source.url).hostname] = {
+            succeeded: true,
+            pages: crawled.pages,
+            discovered: crawled.documents.length,
+            retirementEligible,
+          };
         } catch (error) {
           const category = corpusFailureCategory(error);
-          details.officialSitemaps[new URL(source.url).hostname] = { category };
+          details.officialSitemaps[new URL(source.url).hostname] = { succeeded: false, category };
           addCorpusFailure(details.sitemapErrorCategories, category);
           totals.errors += 1;
         }
@@ -264,10 +270,10 @@ export async function syncPortalCorpus({
         if (retired.rowCount) corpusListingWindows.clear({ sourcePolicyChanged: true });
       }
 
-      // Retire pages that a successfully crawled official sitemap no longer
-      // lists. Hosts whose sitemap failed are left untouched.
+      // Only a complete, fully persisted sitemap can prove a page disappeared.
+      // Failed or partial discovery can still leave useful rows from other hosts.
       const crawledOfficialHosts = Object.entries(details.officialSitemaps)
-        .filter(([, value]) => !value.error)
+        .filter(([, value]) => value.retirementEligible === true)
         .map(([hostname]) => hostname);
       if (crawledOfficialHosts.length) {
         const hostPatterns = [...new Set(crawledOfficialHosts.flatMap((hostname) => {

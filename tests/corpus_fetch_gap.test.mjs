@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
@@ -38,10 +38,12 @@ function installSyntheticTransport(routes) {
     };
     return request;
   };
+  syncBuiltinESMExports();
   return {
     requestedUrls,
     restore() {
       httpsModule.request = originalRequest;
+      syncBuiltinESMExports();
     },
   };
 }
@@ -76,6 +78,7 @@ test("official sitemap keeps URL entries that sit beside sitemap index entries",
   try {
     const { crawlOfficialSitemap } = await import(CORPUS_FETCH_MODULE_URL);
     const result = await crawlOfficialSitemap({ url: ROOT, sourceKey: "official-sitemap", delayMs: 0 });
+    assert.equal(result.complete, true);
     assert.deepEqual(
       result.documents.map((document) => document.url).sort(),
       [CHILD_PAGE, ROOT_PAGE].sort(),
@@ -85,6 +88,52 @@ test("official sitemap keeps URL entries that sit beside sitemap index entries",
       result.documents.find((document) => document.url === ROOT_PAGE)?.modifiedAt,
       "2026-11-20T00:00:00.000Z",
     );
+  } finally {
+    transport.restore();
+  }
+});
+
+function fixtureSitemapRoutes(root, child) {
+  const xml = (body) => ({ status: 200, contentType: "application/xml", body });
+  return {
+    [`${ORIGIN}/robots.txt`]: {
+      status: 200,
+      contentType: "text/plain",
+      body: "User-agent: *\nAllow: /\n",
+    },
+    [ROOT]: xml(root),
+    ...(child === undefined ? {} : { [CHILD]: xml(child) }),
+  };
+}
+
+for (const [description, childUrls, childBody] of [
+  ["an unreadable child", [CHILD], "<html><title>Temporary error</title></html>"],
+  ["an out of scope child", ["https://example.test/child.xml"], undefined],
+  ["the per document child reference cap", Array(80).fill(CHILD).concat(`${ORIGIN}/unseen-child.xml`), "<urlset/>"],
+]) {
+  test(`official sitemap is incomplete after ${description}`, { timeout: 10_000 }, async () => {
+    const children = childUrls.map((url) => `<sitemap><loc>${url}</loc></sitemap>`).join("");
+    const root = `<sitemapindex>${children}<url><loc>${ROOT_PAGE}</loc></url></sitemapindex>`;
+    const transport = installSyntheticTransport(fixtureSitemapRoutes(root, childBody));
+    try {
+      const { crawlOfficialSitemap } = await import(CORPUS_FETCH_MODULE_URL);
+      const result = await crawlOfficialSitemap({ url: ROOT, sourceKey: "official-sitemap", delayMs: 0 });
+      assert.deepEqual(result.documents.map(({ url }) => url), [ROOT_PAGE]);
+      assert.equal(result.complete, false);
+    } finally {
+      transport.restore();
+    }
+  });
+}
+
+test("official sitemap is incomplete when the final page exceeds its document cap", { timeout: 45_000 }, async () => {
+  const entries = Array.from({ length: 50_001 }, (_, index) => `<url><loc>${ORIGIN}/fixture/${index}</loc></url>`).join("");
+  const transport = installSyntheticTransport(fixtureSitemapRoutes(`<urlset>${entries}</urlset>`));
+  try {
+    const { crawlOfficialSitemap } = await import(CORPUS_FETCH_MODULE_URL);
+    const result = await crawlOfficialSitemap({ url: ROOT, sourceKey: "official-sitemap", delayMs: 0 });
+    assert.equal(result.documents.length, 50_000);
+    assert.equal(result.complete, false);
   } finally {
     transport.restore();
   }

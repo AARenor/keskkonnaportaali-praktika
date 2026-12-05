@@ -102,6 +102,7 @@ export async function fetchCorpusText(url, {
     const controller = new AbortController();
     const boundedTimeoutMs = Math.max(250, Math.min(Number(timeoutMs) || 15_000, 30_000));
     const timer = setTimeout(() => controller.abort(), boundedTimeoutMs);
+    let retryable = true;
     try {
       const response = await requestText(requestedUrl, {
         approvedOrigins,
@@ -118,6 +119,11 @@ export async function fetchCorpusText(url, {
         assertRedirectAllowed,
       });
       if (response.status < 200 || response.status >= 300) {
+        // Permanent refusals and missing resources cannot recover on an immediate retry.
+        // This fetch has no deferred queue, so return failure rather than ignoring Retry-After.
+        retryable = response.status !== 403 && response.status !== 404 && response.status !== 410
+          && !((response.status === 429 || response.status === 503)
+            && transportHeaderValues(response.headers, "retry-after").some((value) => value.trim() !== ""));
         const error = new Error(`Corpus source returned ${response.status}`);
         // The message stays the same for every caller; the annotated fields are
         // read only where a status is itself an answer.
@@ -149,7 +155,7 @@ export async function fetchCorpusText(url, {
       lastError = error;
       // A publisher's refusal is an answer, not a transient transport failure,
       // so asking again would only knock on the same closed door.
-      if (error?.code === "CORPUS_ROBOTS_DISALLOWED") break;
+      if (!retryable || error?.code === "CORPUS_ROBOTS_DISALLOWED") break;
       if (attempt < maximumRetries) await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
     } finally {
       clearTimeout(timer);
@@ -372,6 +378,7 @@ export async function crawlOfficialSitemap({ url, sourceKey, delayMs = 120 } = {
   const seenSitemaps = new Set();
   const queue = [url];
   let pages = 0;
+  let complete = true;
   while (queue.length) {
     if (pages >= MAX_OFFICIAL_SITEMAP_PAGES) throw new Error("Official sitemap exceeds the configured page limit");
     if (documents.length >= MAX_OFFICIAL_SITEMAP_DOCUMENTS) throw new Error("Official sitemap exceeds the configured document limit");
@@ -384,13 +391,17 @@ export async function crawlOfficialSitemap({ url, sourceKey, delayMs = 120 } = {
       assertRedirectAllowed: portalRobotsRedirectGate,
     });
     const parsed = parseOfficialSitemapDocument(response.text);
+    complete &&= parsed.authoritative;
     pages += 1;
     // A sitemap document can advertise both child indexes and pages. Read its
     // own pages first; expanding the indexes must not discard them.
     for (const entry of parsed.entries) {
       if (seenUrls.has(entry.url)) continue;
       seenUrls.add(entry.url);
-      if (documents.length >= MAX_OFFICIAL_SITEMAP_DOCUMENTS) break;
+      if (documents.length >= MAX_OFFICIAL_SITEMAP_DOCUMENTS) {
+        complete = false;
+        break;
+      }
       documents.push(normalizeDocument({
         sourceKey,
         url: entry.url,
@@ -402,7 +413,9 @@ export async function crawlOfficialSitemap({ url, sourceKey, delayMs = 120 } = {
       }));
     }
     if (parsed.indexUrls.length) {
-      queue.push(...parsed.indexUrls.filter((child) => !seenSitemaps.has(child)).slice(0, MAX_OFFICIAL_SITEMAP_PAGES));
+      const children = parsed.indexUrls.filter((child) => !seenSitemaps.has(child));
+      if (children.length > MAX_OFFICIAL_SITEMAP_PAGES) complete = false;
+      queue.push(...children.slice(0, MAX_OFFICIAL_SITEMAP_PAGES));
       continue;
     }
     if (!parsed.entries.length) {
@@ -411,7 +424,7 @@ export async function crawlOfficialSitemap({ url, sourceKey, delayMs = 120 } = {
     }
     if (delayMs > 0 && queue.length) await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  return { documents, pages, sitemaps: seenSitemaps.size };
+  return { documents, pages, sitemaps: seenSitemaps.size, complete };
 }
 
 export async function crawlPortalSitemap({ delayMs = 120 } = {}) {
