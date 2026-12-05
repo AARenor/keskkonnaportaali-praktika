@@ -86,6 +86,17 @@ let circuitOpenUntil = 0;
 let consecutiveTimeouts = 0;
 let activeRequests = 0;
 
+function groundedAnswerAdmission(continuesRequest = false) {
+  if (!apiKey || String(process.env.LLM_ENABLED || "true").toLowerCase() === "false") return "disabled";
+  if (Date.now() < circuitOpenUntil) return "circuit-open";
+  if (!continuesRequest && activeRequests >= maxConcurrentRequests) return "capacity-fallback";
+  return null;
+}
+
+export function canStartGroundedAnswer() {
+  return groundedAnswerAdmission() === null;
+}
+
 
 
 
@@ -115,15 +126,8 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
   });
   const evidencePack = externalModelEvidencePack(options.evidencePack, draft?.sources);
   if (!evidencePack) return rejected("degraded", "evidence-insufficient");
-  if (!apiKey || String(process.env.LLM_ENABLED || "true").toLowerCase() === "false") {
-    return rejected("disabled", "disabled");
-  }
-  if (Date.now() < circuitOpenUntil) {
-    return rejected("circuit-open", "capacity");
-  }
-  if (!continuesRequest && activeRequests >= maxConcurrentRequests) {
-    return rejected("capacity-fallback", "capacity");
-  }
+  const admission = groundedAnswerAdmission(continuesRequest);
+  if (admission) return rejected(admission, admission === "disabled" ? "disabled" : "capacity");
 
   if (!continuesRequest) activeRequests += 1;
   try {

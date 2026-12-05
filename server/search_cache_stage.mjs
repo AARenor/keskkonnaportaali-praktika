@@ -4,8 +4,10 @@ import { buildIntentAnswer } from "./answer_templates.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
 import { cacheHitUsageTelemetry } from "./search_usage_projection.mjs";
-import { projectSourceCacheCopy, SOURCE_EVIDENCE_COPY_CHARS } from "./source-registry.mjs";
-import { publicSourceWitnessKey } from "./source-identity.mjs";
+import { projectSourceCacheCopy, sourceCanSupportPublicCitation, sourceCopyPermission, SOURCE_EVIDENCE_COPY_CHARS } from "./source-registry.mjs";
+import { publicSourceWitnessKey, sourceComparisonWitnessKey, sourceEvidenceBinding } from "./source-identity.mjs";
+import { evidenceDocumentsFromListing, stablePublicResultId } from "./retrieval_listing.mjs";
+import { admittedAnswerSourceProof } from "./search_public_response.mjs";
 import { publicDeploymentRevision } from "./version.mjs";
 
 const deployedRevision = publicDeploymentRevision();
@@ -57,6 +59,54 @@ function validCacheEntry(entry, listing, filters, validate, now) {
     && typeof validate === "function"
     && validate(entry.response, listing, filters);
 }
+
+// Cache projections cannot reproduce the original evidence snapshot. Rebuild
+// it only from a currently retained row that still matches the admitted proof.
+function currentProofSources(response, proof, listing, query, now) {
+  const candidates = new Set([
+    ...(Array.isArray(listing?.items) ? listing.items : []),
+    ...(Array.isArray(listing?.evidenceCandidates) ? listing.evidenceCandidates.slice(0, 36) : []),
+  ]);
+  const rebuilt = new Map();
+  for (const entry of proof) {
+    let matched = null;
+    for (const source of candidates) {
+      if (sourceComparisonWitnessKey(source) !== entry.witnessKey) continue;
+      const permission = sourceCopyPermission(source, { purpose: "evidence", now });
+      if (!sourceCanSupportPublicCitation(source, { now }).eligible || !permission.permitted
+        || (permission.binding ?? null) !== entry.policyBinding
+        || !projectSourceCacheCopy(source, { now }).permitted) return null;
+      const [projected] = evidenceDocumentsFromListing({ items: [source] }, { now });
+      const [selected] = evidenceDocumentsFromListing({ items: [source] }, { now, query });
+      const original = [source, projected, selected].find((candidate) => {
+        if (!candidate) return false;
+        const binding = sourceEvidenceBinding(candidate);
+        return binding.witnessKey === entry.witnessKey && binding.version === entry.version
+          && binding.snapshotHash === entry.snapshotHash;
+      });
+      if (!original) return null;
+      if (stablePublicResultId(source) === entry.id && source.url === entry.url
+        && source.locator === entry.locator) matched = original;
+    }
+    if (!matched) return null;
+    rebuilt.set(entry.citation, matched);
+  }
+  return {
+    ...response,
+    sources: response.sources.map((source) => {
+      const current = rebuilt.get(source.citation);
+      return current ? { ...current, citation: source.citation, evidenceExcerpt: source.evidenceExcerpt } : source;
+    }),
+  };
+}
+
+function cacheProof(response) {
+  const proof = admittedAnswerSourceProof(response);
+  return proof?.map(({ citation, id, url, locator, witnessKey, version, snapshotHash, policyBinding }) => ({
+    citation, id, url, locator, witnessKey, version, snapshotHash, policyBinding,
+  })) || null;
+}
+
 function cacheHitResponse(response, query) {
   return {
     ...answerWithCurrentIntentMetadata(response, query),
@@ -79,6 +129,7 @@ export function writeSearchAnswerCache({
   if (boundedExpiry <= now) return false;
   return answerCache.set(answerCacheKey(query, revision), {
     response: structuredClone(response),
+    proof: cacheProof(response),
     expiresAt: boundedExpiry,
   });
 }
@@ -234,7 +285,11 @@ export async function readSearchAnswerCache({
   const now = Date.now();
   const local = answerCache.get(key);
   if (validCacheEntry(local, listing, filters, validate, now)) {
-    return cacheHitResponse(local.response, query);
+    if (!local.proof) return cacheHitResponse(local.response, query);
+    const current = currentProofSources(local.response, local.proof, listing, query, now);
+    if (current) return cacheHitResponse(current, query);
+    answerCache.delete(key);
+    return null;
   }
   if (local) answerCache.delete(key);
   if (typeof readCache !== "function") return null;

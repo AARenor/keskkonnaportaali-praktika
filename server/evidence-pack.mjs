@@ -473,9 +473,81 @@ function readingWithinPublisherCap(candidate, selected) {
   }, Infinity);
   return records.reduce((total, item) => total + item.window.text.length, 0) <= cap;
 }
+function readingWords(value) {
+  return normalize(value).split(" ").filter((word) => word.length >= 4);
+}
+
+function readingWordForms(word) {
+  return [...new Set([
+    word,
+    ...claimTokens(word),
+    ...(word.length >= 5 && /[aeiouy]$/u.test(word) ? [word.slice(0, -1)] : []),
+  ])].filter((form) => form.length >= 4);
+}
+
+function extendGeneralReading(query, ranked, selected, now) {
+  const terms = [...new Set(readingWords(query).filter((word) => !STOP_WORDS.has(word)))];
+  const forms = new Map();
+  const strengths = new Map();
+  const wordForms = (word) => {
+    if (!forms.has(word)) forms.set(word, readingWordForms(word));
+    return forms.get(word);
+  };
+  const strength = (term, word) => {
+    const key = `${term}\0${word}`;
+    if (strengths.has(key)) return strengths.get(key);
+    let score = term === word ? 1 : tokensShareStem(term, word) ? 0.85 : 0;
+    if (!score) {
+      for (const first of wordForms(term)) {
+        for (const second of wordForms(word)) {
+          if (first === second) score = Math.max(score, 0.82);
+          else if (first.startsWith(second) || first.endsWith(second)
+            || second.startsWith(first) || second.endsWith(first)) score = Math.max(score, 0.68);
+        }
+      }
+    }
+    strengths.set(key, score);
+    return score;
+  };
+  const coverage = (term, words) => words.reduce((best, word) => Math.max(best, strength(term, word)), 0);
+  const eligible = ranked.filter(({ source }) => (
+    permitsExternalModelCopy(source, sourceCopyPermission(source, { purpose: "evidence", now, strict: true }))
+  )).map((candidate) => {
+    const body = readingWords(candidate.window.text);
+    const title = readingWords(metadataText(candidate.source.title, 500));
+    return {
+      ...candidate,
+      coverage: terms.map((term) => [coverage(term, body), coverage(term, title)]),
+    };
+  });
+  const weights = terms.map((_, index) => Math.log((eligible.length + 1)
+    / (eligible.filter((candidate) => candidate.coverage[index].some(Boolean)).length + 1)));
+  for (const candidate of eligible) {
+    candidate.readingScore = candidate.coverage.reduce(
+      (sum, [body, title], index) => sum + weights[index] * (body + 0.25 * title), 0,
+    );
+  }
+  eligible.sort((left, right) => right.readingScore - left.readingScore || left.order - right.order);
+  let total = selected.reduce((sum, candidate) => sum + candidate.window.text.length, 0);
+  for (const candidate of eligible) {
+    if (selected.length >= 8) break;
+    if (selected.some((item) => item.witness === candidate.witness)
+      || total + candidate.window.text.length > SOURCE_EVIDENCE_COPY_CHARS) continue;
+    const sameResource = selected.filter((item) => item.resource === candidate.resource);
+    if (sameResource.some((item) => !sameReviewedReadingWork(item, candidate)
+      || item.source.url === candidate.source.url
+      || item.copy.policy.artifactHash === candidate.copy.policy.artifactHash
+      || readingWindowsOverlap(item, candidate))
+      || !readingWithinPublisherCap(candidate, selected)) continue;
+    selected.push(candidate);
+    total += candidate.window.text.length;
+  }
+  return selected;
+}
 
 
-export function selectGeneralReadingSources(query, candidates, { now = Date.now() } = {}) {
+
+export function selectGeneralReadingSources(query, candidates, { now = Date.now(), wide = false, onPrepare } = {}) {
   if (!allowsGeneralModelReading(query)) return [];
   const additionalRoots = queryTerms(query)
     .filter((root) => !STOP_WORDS.has(root) && !["mets", "keskkond", "andmed", "lubatavus"].includes(root));
@@ -542,7 +614,10 @@ export function selectGeneralReadingSources(query, candidates, { now = Date.now(
     if (!best) break;
     selected.push(best);
   }
-  return selected.map(({ source }) => source);
+  if (typeof onPrepare === "function") {
+    onPrepare(() => extendGeneralReading(query, ranked, [...selected], now).map(({ source }) => source));
+  }
+  return (wide ? extendGeneralReading(query, ranked, selected, now) : selected).map(({ source }) => source);
 }
 
 function projectReadingEvidence(source, passages, now, { disjoint = false } = {}) {
@@ -636,7 +711,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     return true;
   });
   const selectedSources = [...eligible.filter((source) => requiredIds.has(source.id)), ...eligible.filter((source) => !requiredIds.has(source.id))]
-    .slice(0, generalReading ? 3 : MAX_SOURCES);
+    .slice(0, generalReading ? (plan?.wide === true ? 8 : 3) : MAX_SOURCES);
   const records = selectedSources.map((source) => {
     const eligibility = sourceCanSupportPublicCitation(source);
     const binding = sourceEvidenceBinding(source);

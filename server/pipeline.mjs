@@ -20,7 +20,7 @@ import { selectNumericInclusionReading } from "./numeric_inclusion_reading.mjs";
 import { selectCountedComponentReading } from "./counted_component_reading.mjs";
 import { measurementPeriodMatches } from "./measurement_period.mjs";
 import { numberOccurrences } from "./numeric_occurrences.mjs";
-import { generateGroundedAnswer } from "./llm.mjs";
+import { canStartGroundedAnswer, generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion, validateGroundedAnswer } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, externalModelEvidencePack, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
 import { allowsGeneralModelReading, allowsGeneralReading, citedPropositionCoverage, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
@@ -1312,17 +1312,63 @@ function retainedOrdinaryEvidence(listing) {
       && resultMatchesFilters(source, listing?.appliedFilters || {}));
 }
 
+const generalReadingMenus = new WeakMap();
+
 function composeGeneralPassageReading(query, retained, total) {
-  const sources = selectGeneralReadingSources(query, retained);
+  let prepareMenu;
+  const sources = selectGeneralReadingSources(query, retained, {
+    onPrepare: (prepare) => { prepareMenu = prepare; },
+  });
   if (!sources.length) return null;
   const draft = composeSearchResponse(query, sources, {
     answerable: true, evidenceKind: "broad-grounded-answer", total,
   });
   const pack = buildEvidencePack({ sources: draft.sources, query, plan: { kind: "general-passage-reading" } });
   if (!pack.complete || pack.entries.length !== draft.sources.length || !evidencePackMatchesSources(pack, draft.sources)) return null;
+  if (prepareMenu) generalReadingMenus.set(pack, prepareMenu);
   draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] };
-  draft.evidence = { ...draft.evidence, generalPassageReading: true, sourceEvidencePack: pack };
+  draft.evidence = { ...draft.evidence, generalPassageReading: true, generalReadingMenu: true, sourceEvidencePack: pack };
   return draft;
+}
+
+// The larger menu exists only for this one provider attempt. The original
+// draft remains the timeout, stream and deterministic fallback snapshot.
+function generalReadingProviderMenu(query, draft) {
+  const anchors = draft.sources || [];
+  const selected = generalReadingMenus.get(draft.evidence.sourceEvidencePack)?.() || [];
+  if (!anchors.length || anchors.some((source, index) => (
+    sourceWitnessKey(source) !== sourceWitnessKey(selected[index])
+  ))) return null;
+  const extras = selected.slice(anchors.length);
+  if (!extras.length) return null;
+  const buildMenu = (sources) => {
+    const candidatePack = buildEvidencePack({
+      sources, query, plan: { kind: "general-passage-reading", wide: true },
+    });
+    const external = externalModelEvidencePack(candidatePack, sources);
+    return candidatePack.complete && external && external.entries.length === sources.length
+      && external.entries.every((entry) => entry.content)
+      && evidencePackMatchesSources(external, sources) ? external : null;
+  };
+  let sources = [...anchors, ...extras.map((source, index) => ({
+    ...source, citation: anchors.length + index + 1,
+  }))];
+  let pack = buildMenu(sources);
+  if (!pack) {
+    sources = anchors;
+    for (const source of extras) {
+      const candidateSources = [...sources, { ...source, citation: sources.length + 1 }];
+      const candidatePack = buildMenu(candidateSources);
+      if (!candidatePack) continue;
+      sources = candidateSources;
+      pack = candidatePack;
+    }
+  }
+  if (!pack || sources === anchors) return null;
+  return {
+    draft: { ...draft, sources, evidence: { ...draft.evidence, sourceEvidencePack: pack } },
+    pack,
+  };
 }
 
 // Keep the admitted ordinary reader window intact so an adjacent qualification
@@ -2643,11 +2689,12 @@ async function searchWithinBudget(cleanQuery, {
   const modelStarted = canGenerate
     && llmAttemptCeilingMs >= 500
     && passesLawDraftGate;
-  const providerDraft = modelStarted ? modelStartingDraft(draft) : null;
-  // Give the ordinary reader exactly the already reduced provider packet.
-  // Its later recovery may not inspect a wider local pack.
-  const providerEvidencePack = modelStarted && draft.evidence?.generalPassageReading
-    ? externalModelEvidencePack(evidencePack, providerDraft.sources) : evidencePack;
+  const providerMenu = modelStarted && draft.evidence?.generalReadingMenu
+    && (generateAnswer !== generateGroundedAnswer || canStartGroundedAnswer())
+    ? generalReadingProviderMenu(retrievalQuery, draft) : null;
+  const providerDraft = modelStarted ? modelStartingDraft(providerMenu?.draft || draft) : null;
+  const providerEvidencePack = providerMenu?.pack || (modelStarted && draft.evidence?.generalPassageReading
+    ? externalModelEvidencePack(evidencePack, providerDraft.sources) : evidencePack);
   if (modelStarted && typeof onModelStart === "function") onModelStart();
   let llmResult = modelStarted
     ? await generateAnswer(cleanQuery, providerDraft, {
@@ -2691,12 +2738,15 @@ async function searchWithinBudget(cleanQuery, {
     return "repeats-off-target-lead";
   };
   if (llmResult.answer) {
+    const modelEvidencePack = providerMenu?.pack || evidencePack;
     let modelDraft = rebindAnswerCitationsToVisibleWitnesses(attachEvidenceExcerpts({
       ...structuredClone(deterministicDraft),
-      sources: deterministicDraft.sources,
-      evidence: deterministicDraft.evidence,
+      sources: providerMenu ? providerMenu.draft.sources : deterministicDraft.sources,
+      evidence: providerMenu
+        ? { ...deterministicDraft.evidence, sourceEvidencePack: modelEvidencePack }
+        : deterministicDraft.evidence,
       answer: structuredClone(llmResult.answer),
-    }, retrievalQuery, evidencePack));
+    }, retrievalQuery, modelEvidencePack));
     visibleCheck = checkVisible(modelDraft);
     // One cited source can carry a forest-notice filing sentence beside the
     // facts the reader asked for. Drop only that sentence and re-check what
@@ -2723,6 +2773,7 @@ async function searchWithinBudget(cleanQuery, {
     }
     visibleRejected = Boolean(visibleCheck);
     draft = visibleRejected ? withoutRawLawSection(deterministicDraft) : modelDraft;
+    if (!visibleRejected && providerMenu) evidencePack = providerMenu.pack;
   } else {
     draft = withoutRawLawSection(deterministicDraft);
   }
@@ -2761,12 +2812,13 @@ async function searchWithinBudget(cleanQuery, {
     && cleanQuery === retrievalQuery && draft.answer?.eyebrow === NO_ANSWER_EYEBROW
     && deterministicDraft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
     const candidate = recoverOrdinaryReading(
-      retrievalQuery, providerDraft, deterministicDraft, providerEvidencePack, searchResults, filters, checkVisible,
+      retrievalQuery, modelStartingDraft(deterministicDraft), deterministicDraft,
+      externalModelEvidencePack(evidencePack, deterministicDraft.sources), searchResults, filters, checkVisible,
     );
     if (candidate) {
       draft = candidate;
       deterministicDraft = candidate;
-      evidencePack = providerEvidencePack;
+      evidencePack = candidate.evidence.sourceEvidencePack;
       recoveredReading = true;
       llmResult = {
         ...llmResult,

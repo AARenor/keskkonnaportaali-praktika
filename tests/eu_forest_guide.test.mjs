@@ -168,3 +168,78 @@ test("a public search job ranks and cites the checked deadwood passage", async (
   assert.ok(cited.locator.includes(EU_FOREST_GUIDE_META.licenseUrl));
   assert.equal(safeExternalHref(cited.url), PAGE_26);
 });
+
+test("a cached reviewed guide citation survives a second detached search job", async () => {
+  const listing = rankedListing(QUERY);
+  let modelCalls = 0;
+  const records = [];
+  const runJob = async (currentListing = listing) => {
+    const events = [];
+    const run = createSearchJobRun({
+      kind: "search",
+      scope: { question: QUERY, retrievalQuery: QUERY, page: 1, pageSize: 12, filters: FILTERS },
+      clientKey: "cache-fixture",
+      acquireSlot: async () => () => {},
+      listing: async () => currentListing,
+      listingRetentionProbe: () => () => true,
+      publishListing: publicSearchListing,
+      emptyListing: () => ({ total: 0, page: 1, pageSize: 12, pageCount: 0, hasMore: false, items: [] }),
+      answerSearch: (options) => searchEnvironmentLive(QUERY, {
+        ...options,
+        useCache: true,
+        recordSearch: async (record) => { records.push(record); return { status: "disabled" }; },
+        readCache: async () => null,
+        generateAnswer: async (modelQuery, draft, { evidencePack }) => {
+          modelCalls += 1;
+          const entry = evidencePack.entries.find((candidate) => candidate.url === PAGE_26);
+          if (!entry) return {
+            answer: null, acceptedClaims: [],
+            attempt: { provider: "offline-fixture", status: "degraded", reason: "evidence-insufficient" },
+          };
+          const intro = "Lagupuit täidab metsaökosüsteemis olulist rolli, pakkudes looduslikku elupaika.";
+          const verdict = validateGroundedAnswer({ intro, intro_citations: [entry.citation], parts: [] }, draft, modelQuery, evidencePack);
+          assert.ok(verdict.answer, verdict.rejectionDetail);
+          return {
+            ...verdict,
+            attempt: { provider: "offline-fixture", status: "ready", reason: "none" },
+          };
+        },
+      }),
+      fallbackAnswer: () => ({ answer: null, sources: [] }),
+      blockedPayload: () => ({ searchResults: { total: 0, items: [] }, answer: null }),
+      flow: streamListingThenAnswer,
+      listingDeadline: (startedAt) => startedAt + 20_000,
+      listingWindow: () => 1_000,
+      answerDeadline: (now) => now + 20_000,
+      transportReserveMs: 250,
+    });
+    await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, payload }) });
+    return events.find((event) => event.type === "answer")?.payload?.result;
+  };
+  const first = await runJob();
+  assert.ok(first.sources.some((source) => source.url === PAGE_26));
+  assert.equal(records[0]?.answerStatus, "ready", `first answer status: ${records[0]?.answerStatus}; provider: ${records[0]?.answerProvider}; attempt: ${records[0]?.attempt?.reason}`);
+  const second = await runJob();
+  assert.equal(modelCalls, 1, "the second job must use the in-memory cache");
+  assert.equal(second.usage_telemetry.status, "cache_hit");
+  assert.match(second.answer.intro, /Lagupuit/u);
+  const cited = second.sources.find((source) => source.url === PAGE_26);
+  assert.ok(cited, "the original reviewed passage must survive cache replay");
+  assert.ok(second.answer.introCitations.includes(cited.citation));
+  assert.doesNotMatch(JSON.stringify(second), /_sourcePolicy|_catalogueReviewedAt|snapshotHash/u);
+  const revoke = (source) => source.url === PAGE_26 ? {
+    ...source,
+    _sourcePolicy: { ...source._sourcePolicy, rightsReview: { status: "unreviewed", reference: null } },
+  } : source;
+  const changed = {
+    ...listing,
+    items: listing.items.map(revoke),
+    evidenceCandidates: listing.evidenceCandidates.map(revoke),
+  };
+  const afterRevocation = await runJob(changed);
+  assert.notEqual(afterRevocation.usage_telemetry.status, "cache_hit");
+  assert.notEqual(afterRevocation.answer.intro, second.answer.intro);
+  assert.ok(!afterRevocation.sources.some((source) => (
+    source.url === PAGE_26 && (source.evidenceExcerpt || source.summary)
+  )), "a revoked guide must not publish its cached passage");
+});
