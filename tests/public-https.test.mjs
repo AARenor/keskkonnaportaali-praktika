@@ -582,12 +582,15 @@ test("grounding audit accepts only the exact reviewed EU PDF and checked page lo
   const page26 = `${pdf}#page=26`;
   assert.equal(AUDIT_CITATION_ORIGINS.has("https://op.europa.eu"), false);
   assert.deepEqual(auditCitationTarget(page26), { kind: "reviewed-guide", fetchUrl: pdf, page: 26 });
+  for (const page of [23, 27, 31]) {
+    assert.deepEqual(auditCitationTarget(`${pdf}#page=${page}`), { kind: "reviewed-guide", fetchUrl: pdf, page });
+  }
   for (const { page } of EU_FOREST_GUIDE_PASSAGES) {
     assert.equal(auditCitationTarget(`${pdf}#page=${page}`)?.page, page);
   }
   const rejected = [
     pdf,
-    `${pdf}#page=27`,
+    `${pdf}#page=25`,
     `${pdf}#page=026`,
     `${pdf}&extra=1#page=26`,
     `${pdf.replace("language=et", "language=en")}#page=26`,
