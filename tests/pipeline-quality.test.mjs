@@ -154,6 +154,28 @@ test('open explanations retain distinct equally relevant evidence without unrela
   assert.equal(extract.split(cause).length - 1, 1, 'summary and body duplication must not repeat a fact');
 });
 
+test('a rhetorical question is never the answer lead', () => {
+  const meta = 'Kui meie eelmine blogipostitus rääkis sellest, kuidas netojuurdekasvu ja raie tasakaal on vaid üks jätkusuutlikku metsamajandust kirjeldav näitaja, siis tänases sissekandes selgitame, mida tähendab jätkusuutlik raiemaht?';
+  const answer = 'Jätkusuutlik metsamajandus tähendab metsade majandamist viisil, mis hoiab alles nende mitmekesisuse, tootlikkuse ja uuenemisvõime.';
+  const extract = directEvidenceExtract('Mis on jätkusuutlik metsamajandus?', {
+    summary: meta,
+    content: [meta, answer].join(' '),
+  }, null, { requireSubject: true });
+  assert.doesNotMatch(extract, /blogipostitus|selgitame, mida tähendab/u);
+  assert.match(extract, /mitmekesisuse|tootlikkuse/u);
+});
+
+test('a page heading is not the answer to a broad question', () => {
+  const heading = 'Kuidas metsaloodus, loomad ja linnud talvel elavad?';
+  const body = 'Eesti metsades elavad paljud linnud, näiteks metsis, rähn ja käbilind.';
+  const extract = directEvidenceExtract('Millised linnud elavad Eesti metsades?', {
+    summary: heading,
+    content: [heading, body].join(' '),
+  }, null, { requireSubject: true });
+  assert.doesNotMatch(extract, /\?/u);
+  assert.match(extract, /metsis, rähn ja käbilind/u);
+});
+
 test('a focused measurement keeps the requested value instead of appending neighboring years', () => {
   const extract = directEvidenceExtract('jäätmete ringlussevõtu määr 2023', {
     summary: 'Olmejäätmete ringlussevõtu määr oli 2022. aastal 32%.',

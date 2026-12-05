@@ -156,7 +156,8 @@ test("notice filing is an ordered cited procedure and does not claim parcel perm
   ]) {
     const answer = buildIntentAnswer({ query, intent: "procedure", topic: "forest_notice", sources: [noticeGuidance] });
     assert.equal(answer.format, "procedure", query);
-    assert.match(answer.intro, /^Esitamise sammud Metsaregistris:/u, query);
+    assert.match(answer.intro, /^Metsateatise esitamiseks tuleb Metsaregistris teha järgmised sammud:/u, query);
+    assert.doesNotMatch(answer.intro, /\?/u, query);
     assert.deepEqual(answer.parts.filter((part) => part.role === "step").map((part) => part.step), [1, 2, 3, 4], query);
     assert.ok(answer.parts.filter((part) => part.role === "step").every((part) => part.citations[0] === 3), query);
     assert.match(answer.note, /ei kinnita konkreetse kinnistu raieluba/u, query);

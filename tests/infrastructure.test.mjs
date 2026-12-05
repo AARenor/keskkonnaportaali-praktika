@@ -7727,8 +7727,8 @@ test("home links and the 320px quick bar keep accessible names, contrast and ref
   ]);
   assert.match(app, /aria-label=\{`Ava artikkel: \$\{card\.title\}`\}/u);
   assert.match(app, /aria-label=\{`Ava uudis: \$\{item\.title\}`\}/u);
-  assert.match(styles, /--brand-700:\s*#0073b8/u);
-  assert.match(styles, /--brand-600:\s*#007dbb/u);
+  assert.match(styles, /--brand-700:\s*#006eb5/u);
+  assert.match(styles, /--brand-600:\s*#1b7fc4/u);
   assert.match(styles, /--green:\s*#008849/u);
   assert.match(styles, /body\s*\{[^}]*min-width:\s*0;/su);
   assert.match(styles, /@media \(max-width: 720px\)[\s\S]*?\.quick-links\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/u);

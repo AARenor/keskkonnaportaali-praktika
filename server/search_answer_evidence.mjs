@@ -275,6 +275,20 @@ function alternatePlannedWindow(query, document, plan, plannedText) {
 }
 
 
+// A heading or a blog lead is written as a question. It names the topic
+// without answering it, so it must never become the evidence the reader sees.
+// The same goes for the blog's own lead-in sentence about an earlier post: it
+// talks about the article, not about the forest.
+const META_DISCOURSE_LEAD = /^(?:kui\s+)?(?:meie\s+)?(?:eelmine|varasem|eelmises|varasemas|viimane|viimases)\s+(?:blogi)?postitus/iu;
+const ARTICLE_META_LEAD = /^(?:selles|käesolevas|tänases|selle|käesoleva)\s+(?:artiklis|postituses|sissekandes|blogipostituses|loos)\b|\bblogipostitus\b/iu;
+
+function nonAnswerPassage(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return true;
+  if (/\?\s*[”"'’)\]]*$/u.test(text)) return true;
+  return META_DISCOURSE_LEAD.test(text) || ARTICLE_META_LEAD.test(text);
+}
+
 export function directEvidenceExtract(query, document, plannedEvidence = null, { requireSubject = false } = {}) {
   const subjects = queryTerms(query).filter((root) => specialistSubjectVariants(root));
   // The generic extract must answer the same subject the broad evidence gate
@@ -317,6 +331,7 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
     .map((value) => plannedEvidence?.kind === "forest-area" && !hasCompleteSentenceEnding(value)
       ? `${value}.` : value)
     .filter((value) => value.length >= 20 && hasCompleteSentenceEnding(value))
+    .filter((value) => !nonAnswerPassage(value))
     .reduce((extract, passage) => {
       const joined = [extract, passage].filter(Boolean).join(" ");
       return joined.length <= 520 ? joined : extract;
@@ -339,7 +354,11 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
     // Semicolon windows can start mid-sentence. Do not attach a dependent
     // lowercase clause to a different lead sentence and change its subject.
     .filter((value) => !requireSubject || /^[„“"'([]*[\p{Lu}\d]/u.test(value))
-    .filter((value) => value.length >= 35 && value.length <= 520 && hasCompleteSentenceEnding(value));
+    .filter((value) => value.length >= 35 && value.length <= 520 && hasCompleteSentenceEnding(value))
+    // A question heading or a blog's own lead-in names the topic without
+    // answering it. Never ship it as the excerpt, even when it is the only
+    // passage that matches every word of the question.
+    .filter((value) => !nonAnswerPassage(value));
   // The source's own data year is stated for every sentence on it, so a
   // sentence is not preferred just because it happens to repeat that year.
   const dataYear = /^(?:19|20)\d{2}$/u.test(String(document?.dataYear || "")) ? String(document.dataYear) : "";

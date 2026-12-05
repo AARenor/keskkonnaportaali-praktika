@@ -304,8 +304,12 @@ function noticeProcedure(query, sources) {
   const asksReviewDuration = isNoticeReviewDurationQuestion(query);
   if (asksReviewDuration && !asksNoticeFilingProcedure(query)) return null;
   const citation = citationOf(source);
-  const procedureIntro = sourceText(source).match(/Esitamise sammud Metsaregistris:/iu)?.[0] || "";
-  if (!procedureIntro) return null;
+  const procedureHeading = sourceText(source).match(/Esitamise sammud Metsaregistris:/iu)?.[0] || "";
+  if (!procedureHeading) return null;
+  // The guide prints the steps under a colon heading. A card lead is a
+  // sentence, so the heading becomes reviewed connective copy; every step
+  // below is still the guide's own wording with its citation.
+  const procedureIntro = "Metsateatise esitamiseks tuleb Metsaregistris teha järgmised sammud:";
   const steps = procedureSteps(sourceText(source)).filter((item) => item.step >= 1 && item.step <= 4);
   const expectedSteps = [
     /ava\s+metsaregister/iu,
@@ -324,7 +328,7 @@ function noticeProcedure(query, sources) {
     ["Töödega võib alustada 10 päeva pärast raiet lubavat otsust", " ning raie tuleb teha 24 kuu jooksul metsateatise metsaregistris registreerimisest."],
     ["Raietöödega võib alustada 10 päeva möödumisel raiet lubavast otsusest", " ja raietöid võib teha 24 kuu jooksul."],
   ].find(([start, remainder]) => sourceText(source).includes(start + remainder))?.[0] || "";
-  const selectedEvidence = [procedureIntro, ...steps.map((item) => item.text), propertyGuide, reviewDuration].join(" ");
+  const selectedEvidence = [procedureHeading, ...steps.map((item) => item.text), propertyGuide, reviewDuration].join(" ");
   if (!answersNoticeQualifiers(query, selectedEvidence)) return null;
   return answer({
     eyebrow: "Keskkonnaameti metsateatise juhis",

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, LoaderCircle, Search, Sparkles, X } from "lucide-react";
+import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
 import { PRIMARY_SEARCH_SUGGESTIONS, primarySuggestionsForValue, suggestionsForValue, shouldFetchRemoteSuggestions } from "./search-suggestions.js";
 
 function comparableQuestion(value) {
@@ -125,7 +125,6 @@ export default function SearchForm({ initialValue = "", onSearch, busy, variant 
   return (
     <form className={`search-form search-form--${variant}`} onSubmit={submit} role="search">
       <div className="search-control">
-        <Search aria-hidden="true" className="search-control__leading" size={21} />
         <input
           ref={inputRef}
           aria-activedescendant={activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined}
@@ -161,7 +160,7 @@ export default function SearchForm({ initialValue = "", onSearch, busy, variant 
           disabled={busy || !value.trim()}
           type="submit"
         >
-          {busy ? <LoaderCircle aria-hidden="true" className="spin" size={19} /> : <Sparkles aria-hidden="true" size={18} />}
+          {busy ? <LoaderCircle aria-hidden="true" className="spin" size={19} /> : <Search aria-hidden="true" size={19} />}
           <span>{busy ? "Otsin" : "Küsi"}</span>
         </button>
         {!busy && focused && suggestions.length ? (

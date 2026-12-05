@@ -17,7 +17,6 @@ import {
   MapPinned,
   Menu,
   Search,
-  Sparkles,
   X,
   Youtube,
 } from "lucide-react";
@@ -476,7 +475,6 @@ function Hero({ onSearch, busy, searchInputRef }) {
     <section className="hero" aria-labelledby="hero-title">
       <div className="hero__shade" />
       <div className="shell hero__content">
-        <p className="hero__practice"><Sparkles size={16} /> Uus praktikaversioon</p>
         <h1 id="hero-title">Eesti keskkonna andmete portaal</h1>
         <p className="hero__subtitle">Üks värav kõikidele keskkonnaandmetele</p>
         <SearchForm busy={busy} inputRef={searchInputRef} onSearch={onSearch} />

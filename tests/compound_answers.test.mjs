@@ -121,7 +121,7 @@ test("the natural definition and filing question cites each claim and keeps the 
 test("reversed asks keep filing before the cited definition", async () => {
   const { law, notice } = fixtures();
   const response = await search("Kuidas esitada metsateatist ja mis on lageraie?", [law, notice]);
-  assert.match(response.answer.intro, /Esitamise sammud Metsaregistris/iu);
+  assert.match(response.answer.intro, /Metsateatise esitamiseks tuleb Metsaregistris/iu);
   assertSteps(response);
   const definitionAt = response.answer.parts.findIndex((part) => /Lageraie korral raiutakse/iu.test(part.text));
   assert.ok(definitionAt > response.answer.parts.findLastIndex((part) => part.role === "step"));

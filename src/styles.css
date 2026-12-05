@@ -1,30 +1,30 @@
 @font-face {
-  font-family: "Roboto Local";
-  src: url("/assets/roboto.woff2") format("woff2");
+  font-family: "Rubik Local";
+  src: url("/assets/rubik.woff2") format("woff2");
   font-display: swap;
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 300 900;
 }
 
 :root {
-  --brand-900: #003b86;
-  --brand-850: #004495;
+  --brand-900: #003087;
+  --brand-850: #003b9f;
   --brand-800: #0057a6;
-  --brand-700: #0073b8;
-  --brand-600: #007dbb;
-  --brand-100: #e9f7fc;
+  --brand-700: #006eb5;
+  --brand-600: #1b7fc4;
+  --brand-100: #e8f6fe;
   --brand-50: #f4fbfe;
   --cyan: #42b8e5;
-  --ink: #263f50;
-  --muted: #5d6b74;
-  --line: #c9d5dc;
-  --soft: #eef6fa;
+  --ink: #53565a;
+  --muted: #6d7074;
+  --line: #d7dde1;
+  --soft: #f2f7fa;
   --purple: #9d45b5;
   --green: #008849;
   --white: #fff;
   --shadow: 0 14px 40px rgba(0, 54, 98, 0.14);
   color: var(--ink);
-  font-family: "Roboto Local", Roboto, Arial, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -87,7 +87,7 @@ p {
 h1,
 h2,
 h3 {
-  font-family: "Roboto Local", Roboto, Arial, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
 }
 
 :focus-visible {
@@ -132,7 +132,7 @@ h3 {
 
 .eyebrow {
   color: var(--brand-700);
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 0.77rem;
   font-weight: 700;
   letter-spacing: 0.075em;
@@ -141,7 +141,7 @@ h3 {
 
 .quick-bar {
   height: 45px;
-  background: #e7f7fd;
+  background: var(--brand-100);
   color: var(--brand-900);
   font-size: 0.9rem;
 }
@@ -202,7 +202,7 @@ h3 {
 .brand-bar {
   position: relative;
   z-index: 60;
-  height: 80px;
+  height: 74px;
   background: var(--brand-900);
   color: #fff;
 }
@@ -226,7 +226,7 @@ h3 {
   border: 1px solid rgba(255, 255, 255, 0.45);
   border-radius: 999px;
   color: #d9f4ff;
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -260,7 +260,7 @@ h3 {
 .main-nav {
   position: relative;
   z-index: 55;
-  height: 63px;
+  height: 58px;
   background: var(--brand-700);
   color: #fff;
 }
@@ -284,9 +284,9 @@ h3 {
   padding: 0 2px;
   background: none;
   color: #fff;
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 1rem;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -366,7 +366,7 @@ h3 {
 
 .hero {
   position: relative;
-  height: 515px;
+  height: 514px;
   background: url("/assets/portal-hero-2026.jpg") center 50% / cover no-repeat;
   color: #fff;
 }
@@ -374,7 +374,7 @@ h3 {
 .hero__shade {
   position: absolute;
   inset: 0;
-  background: rgba(26, 43, 39, 0.48);
+  background: rgba(60, 60, 60, 0.5);
 }
 
 .hero__content {
@@ -387,37 +387,21 @@ h3 {
   text-align: center;
 }
 
-.hero__practice {
-  position: absolute;
-  top: 26px;
-  right: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 0;
-  padding: 7px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.56);
-  border-radius: 999px;
-  background: rgba(0, 59, 134, 0.58);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
 .hero h1 {
-  margin-bottom: 33px;
-  font-size: clamp(2.9rem, 4.2vw, 4.05rem);
+  margin-bottom: 28px;
+  font-size: clamp(2.6rem, 4.66vw, 4rem);
   font-weight: 700;
-  line-height: 1.06;
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.38);
+  line-height: 1;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
 }
 
 .hero__subtitle {
-  margin-bottom: 39px;
-  font-family: "Roboto Local", Roboto, sans-serif;
-  font-size: clamp(1.6rem, 2.4vw, 2.15rem);
+  margin-bottom: 34px;
+  font-family: "Rubik Local", Rubik, sans-serif;
+  font-size: clamp(1.5rem, 2.62vw, 2.25rem);
+  font-weight: 400;
   line-height: 1.2;
+  color: rgba(255, 255, 255, 0.96);
 }
 
 .search-form {
@@ -429,24 +413,18 @@ h3 {
 .search-control {
   position: relative;
   display: flex;
-  min-height: 58px;
+  min-height: 48px;
   align-items: center;
-  border: 1px solid #c9d9e4;
+  border: 1px solid var(--brand-900);
   border-radius: 4px;
   background: #fff;
-  box-shadow: 0 12px 30px rgba(0, 25, 54, 0.17);
+  box-shadow: 0 2px 10px rgba(0, 25, 54, 0.12);
   color: var(--ink);
 }
 
 .search-control:focus-within {
-  border-color: #005f8c;
-  box-shadow: 0 0 0 3px #fff, 0 0 0 6px #006a96, 0 14px 34px rgba(0, 25, 54, 0.2);
-}
-
-.search-control__leading {
-  flex: 0 0 auto;
-  margin-left: 18px;
-  color: var(--brand-700);
+  border-color: var(--brand-900);
+  box-shadow: 0 0 0 3px rgba(0, 48, 135, 0.18);
 }
 
 .search-control input {
@@ -458,11 +436,11 @@ h3 {
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 1.03rem;
+  font-size: 1rem;
 }
 
 .search-control input::placeholder {
-  color: #6c7680;
+  color: var(--muted);
 }
 
 .search-control__clear {
@@ -474,20 +452,30 @@ h3 {
 .search-submit {
   align-self: stretch;
   display: inline-flex;
-  min-width: 106px;
+  width: 52px;
+  flex: 0 0 52px;
   align-items: center;
   justify-content: center;
   gap: 8px;
   border: 0;
-  padding: 0 18px;
-  background: var(--brand-700);
-  color: #fff;
-  font-weight: 700;
+  padding: 0;
+  background: #fff;
+  color: var(--ink);
   cursor: pointer;
 }
 
 .search-submit:hover:not(:disabled) {
-  background: var(--brand-900);
+  background: var(--brand-100);
+  color: var(--brand-900);
+}
+
+.search-submit span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .search-submit:disabled {
@@ -580,22 +568,20 @@ h3 {
 .search-starters__title {
   margin-right: 4px;
   color: #fff;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .search-starters button {
-  border: 1px solid rgba(255, 255, 255, 0.55);
-  border-radius: 999px;
-  padding: 7px 13px;
-  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: 30px;
+  padding: 8px 16px;
+  background: transparent;
   color: #fff;
   cursor: pointer;
-  font-size: 0.86rem;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  font-size: 0.875rem;
 }
 
 .search-starters button:hover,
@@ -607,10 +593,9 @@ h3 {
 
 .search-form__hint {
   margin: 10px 0 0;
-  color: #fff;
-  font-size: 0.9rem;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 0.8125rem;
   text-align: right;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
 }
 
 .portal-tiles {
@@ -662,7 +647,7 @@ h3 {
   z-index: 1;
   max-width: 90%;
   margin-top: 62px;
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 1.08rem;
   font-weight: 500;
   line-height: 1.42;
@@ -687,14 +672,15 @@ h3 {
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 26px;
-  border-bottom: 1px solid #8f9ba2;
+  border-bottom: 1px solid var(--line);
 }
 
 .section-heading h2 {
   margin: 0;
   padding-bottom: 12px;
-  color: #3b4a54;
-  font-size: 1.55rem;
+  color: var(--ink);
+  font-size: 1.5rem;
+  font-weight: 700;
   line-height: 1.2;
 }
 
@@ -703,6 +689,7 @@ h3 {
   align-items: center;
   gap: 5px;
   color: var(--brand-700);
+  font-size: 0.875rem;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -994,7 +981,7 @@ h3 {
 }
 
 .event-date strong {
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 2.1rem;
   font-weight: 400;
 }
@@ -1130,7 +1117,7 @@ h3 {
   width: max-content;
   padding-bottom: 8px;
   border-bottom: 3px solid var(--cyan);
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 1.16rem;
   font-weight: 500;
   text-transform: uppercase;
@@ -1709,7 +1696,7 @@ h3 {
   gap: 7px;
   margin-bottom: 12px;
   color: var(--brand-700);
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 0.82rem;
   font-weight: 700;
   letter-spacing: 0.045em;
@@ -2219,7 +2206,7 @@ h3 {
 
 .answer-clarification strong {
   color: var(--brand-900);
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 0.87rem;
 }
 
@@ -2442,7 +2429,7 @@ h3 {
   padding: 0 12px;
   background: #eaf4f7;
   color: #24556d;
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 0.94rem;
 }
 
@@ -2783,7 +2770,7 @@ h3 {
 }
 
 .tp-header strong {
-  font-family: "Roboto Local", Roboto, sans-serif;
+  font-family: "Rubik Local", Rubik, sans-serif;
   font-size: 1.18rem;
   letter-spacing: -0.02em;
   text-transform: lowercase;
@@ -3360,7 +3347,7 @@ h3 {
     padding: 0 20px;
     background: var(--brand-900);
     color: #fff;
-    font-family: "Roboto Local", Roboto, sans-serif;
+    font-family: "Rubik Local", Rubik, sans-serif;
     font-weight: 700;
   }
 
@@ -3380,7 +3367,7 @@ h3 {
     border-bottom: 1px solid #dae2e6;
     padding: 0 21px;
     color: var(--brand-900);
-    font-family: "Roboto Local", Roboto, sans-serif;
+    font-family: "Rubik Local", Rubik, sans-serif;
     font-weight: 600;
   }
 
@@ -3803,4 +3790,14 @@ h3 {
 
 .followup-sources a:hover {
   color: var(--brand-600);
+}
+
+@media (max-width: 640px) {
+  .search-starters {
+    display: none;
+  }
+  .search-form__hint {
+    margin-top: 8px;
+    text-align: left;
+  }
 }
