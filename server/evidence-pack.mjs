@@ -355,7 +355,9 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   const requiredRoles = [...new Set(plan?.requiredRoles || [])];
   const requiredIds = new Set(requiredRoles.map((role) => plan?.roleWitnesses?.[role]?.documentId).filter(Boolean));
   const citationCounts = new Map();
-  sources.forEach((source) => citationCounts.set(source.citation, (citationCounts.get(source.citation) || 0) + 1));
+  for (const source of sources) {
+    citationCounts.set(source.citation, (citationCounts.get(source.citation) || 0) + 1);
+  }
   const generalReading = plan?.kind === "general-passage-reading";
   const alignment = generalReading || requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
     ? null
@@ -470,7 +472,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   records.forEach(refresh);
   let entries = records.map((record) => record.entry);
   if (JSON.stringify(entries).length > MAX_SERIALIZED) {
-    requiredRoles.forEach((role) => missing.add(role));
+    for (const role of requiredRoles) missing.add(role);
     while (records.length && JSON.stringify(entries).length > MAX_SERIALIZED) {
       records.pop();
       entries = records.map((record) => record.entry);
