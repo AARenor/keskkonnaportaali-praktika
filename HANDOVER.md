@@ -204,3 +204,17 @@ Uus pime valim (BX11–BX17, revision 9fc965cef) andis 0/5 tavalist täisvastust
 - Korpuses on sisu olemas (`kõdu` 139 dokumenti, `segamets` 104, `metsamuld` 52, `harvendusraie` 116), aga seda ei tohi mudelile tõendina anda enne õiguste ülevaatust.
 
 Järeldus: järgmine võit ei tule koodist, vaid õiguste otsusest. Valikud: (a) lasta mudelil lugeda ametlikke lehti, mille avaldaja poliitika lubab lühiväljavõtet (lisada allikapõhine `rightsReview` viitega litsentsile või kokkuleppele), (b) jätta rangelt viidatud vastused ja näidata vastuseta juhul ainult lubatud lühiväljavõtteid, (c) lisada eraldi märgistatud üldteadmise vastus ilma viiteta. Ilma ühe valikuta jääb see klass vastuseta.
+
+## Küsimuse lause avaldatakse ja kvoot järgib külastajat (05.12.2026)
+
+Commit `130726c` tõi vastuseta kaardile küsimuse lause, aga kirjutas `summary` välja ümber juba mustandis. `sourceEvidenceBinding` snapshotHash sisaldab `summary` välja, seega ei klappinud allika tõend enam kaardi viitega ja `answerWitnesses` tagastas `null`. Selle tagajärjel asendas `eventFallback` osalise vastuse kaardi täieliku „Allikas ei ole enam avaldatav” kaardiga. Mõõdetud: commiti `130726c` töövoog `47549003307` kukkus failis `tests/practical_guidance_model.test.mjs` kolme testiga; kohalik sama fail andis enne parandust 3/6 läbi ja commitil `9fc965c` 6/6. Seetõttu jäi tootmine revisionile `9fc965c`.
+
+Parandus: `querySnippet` kolis `server/search_public_response.mjs`-i ja valib küsimuse lause avaldamise ajal privaatsest allikast, kirjutamata `summary` välja. Avaldatud kaart näitab endiselt küsimuse lauset, mustand jääb aga tõendi hashiga kooskõlla. Testid `tests/no_answer_snippet.test.mjs` kontrollivad nüüd avaldatud kaarti, mitte mustandit.
+
+Teine muudatus samas commitis: `requestAuditAddress` usaldab `CF-Connecting-IP` päist ainult seadistatud usaldusväärselt puhverserverilt ja ainult avaliku aadressi korral. Cloudflare'i taga lõpeb `X-Forwarded-For` ahel serva-aadressil, seega jagasid kõik ühe serva taga olevad külastajad ühte kvooti. Konteineris mõõdetud: usaldusväärse puhvri peer koos `CF-Connecting-IP: 8.8.8.8` annab võtmeks `8.8.8.8`; privaatne väärtus langeb tagasi `X-Forwarded-For` peale; mitteusaldusväärne peer jääb oma aadressile. `tests/infrastructure.test.mjs` katab kõik kolm juhtu.
+
+Kohalik kontroll: `npm test` andis 2457/2457 läbinud testi, 0 ebaõnnestunud, kestus 513,8 sekundit. `npm run build` õnnestus, `git diff --check` oli puhas ja `semgrep --config auto` kahe muudetud serverifaili kohta andis 0 leidu.
+
+Juurutus: töövoog `47553171294` lõppes olekuga `success`; samm „Verify the live revision serves this commit” läbis ja `GET /api/health/container-readiness` tagastab `revision` väärtusega `d5015cd350a02269340f343477a3e348a34e1b45`. Enne seda oli tootmine revisionil `9fc965c`, sest commiti `130726c` töövoog `47549003307` oli testides punane.
+
+Elus kontroll samal küsimusel („Kas metsamullal olev kõdukiht on metsale kasulik?”): allika `eu-forest-guide-page-40` saatetekst vahetus lehepealkirjast („Looduslähedasemate metsamajandamistavade rakendamine põhineb…”) dokumendi enda lauseks („See on lähenemisviis, mis võimaldab teha pidevaid kohandusi…”). Allikas `eu-forest-guide-page-34` jättis oma senise teksti, sest selle sisus ei ole küsimuse sõnu; see on ettenähtud varuvariant. Konteineris mõõdetud kvoodivõti: usaldusväärse puhvri peer + `CF-Connecting-IP: 8.8.8.8` → `8.8.8.8`, privaatne päis → `8.8.4.4` (`X-Forwarded-For`), mitteusaldusväärne peer → `198.51.100.9`.
