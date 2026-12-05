@@ -138,7 +138,7 @@ function syntheticPassage(query, content) {
   const draft = { answer: { title: query, intro: "", introCitations: [], parts: [] }, sources };
   const pack = externalModelEvidencePack(buildEvidencePack({ sources, query }), sources);
   assert.ok(pack?.complete);
-  assert.deepEqual(splitTextPassages(pack.entries[0].content), [content]);
+  assert.deepEqual(splitTextPassages(pack.entries[0].content), splitTextPassages(content));
   return { pack, draft, proposal: { intro: content, intro_citations: [1], parts: [] } };
 }
 
@@ -183,4 +183,25 @@ test("a bare role echo does not complete an impact and role synthesis", () => {
   draft.evidence = { answerIntent: "multi-source-synthesis" };
   const checked = validateGroundedAnswer(proposal, draft, question, pack);
   assert.ok(!checked.answer || /küsimuse osa nr 2/u.test(checked.answer.note), checked.answer?.intro);
+});
+
+test("a coordinated past tense clause does not locate the preceding role", () => {
+  const question = "Kas seened võivad mõjutada metsamulla seisundit ja mis ülesandeid seened metsaökosüsteemides täidavad?";
+  const text = "Seened võivad mõjutada metsamulla seisundit ja täidavad ülesandeid sümbiontidena ja lagundajatena ning metsaökosüsteemides kasvasid puud.";
+  const { pack } = syntheticPassage(question, text);
+  assert.equal(citedPropositionCoverage(question, [{ text, citations: [1] }], pack), false);
+});
+
+test("an unrelated cited sentence cannot complete a role echo", () => {
+  const question = "Metsamullas on seened. Kas seened mõjutavad metsamulla seisundit ja mis ülesandeid nad täidavad?";
+  const validate = (detail) => {
+    const text = `Seened mõjutavad metsamulla seisundit ja täidavad olulisi ülesandeid. ${detail}`;
+    const { proposal, draft, pack } = syntheticPassage(question, text);
+    draft.evidence = { answerIntent: "multi-source-synthesis" };
+    return validateGroundedAnswer(proposal, draft, question, pack);
+  };
+  const unrelated = validate("Vesi muudab metsamulla seisundit.");
+  assert.ok(!unrelated.answer || /küsimuse osa nr 2/u.test(unrelated.answer.note), unrelated.answer?.intro);
+  const supplied = validate("Seened lagundavad metsamulla orgaanilist ainet.");
+  assert.match(supplied.answer?.intro || "", /lagundavad metsamulla orgaanilist ainet/u, supplied.rejectionDetail);
 });

@@ -412,6 +412,13 @@ function namesBoundLocation(statement, location) {
   return !location || ` ${statement} `.includes(` ${location} `);
 }
 
+function contiguousClauseHead(value) {
+  const head = normalize(value.split(COMPLEMENT_BOUNDARY, 1)[0]);
+  const words = head.split(" ");
+  const boundary = words.findIndex((word) => CLAUSE_END.test(word));
+  return boundary < 0 ? head : words.slice(0, boundary).join(" ");
+}
+
 // Keep list punctuation but stop at a new predicate or clause boundary.
 // Adjacent statements in the same source sentence are not shared arguments.
 function boundPredicateTail(value) {
@@ -432,12 +439,11 @@ function functionComplement(passage, request) {
     const actor = previous ? { subject: previous.cause, location: "" } : withLocation(before);
     if (!sameRelationPhrase(actor.subject, request.subject)) continue;
     const after = passage.slice(verb.index + verb[0].length);
+    // A later coordinated phrase can change subjects even without a verb
+    // shape we recognize. Only an unbroken local qualifier binds the role.
+    if (request.location && actor.location !== request.location
+      && !namesBoundLocation(contiguousClauseHead(after), request.location)) continue;
     const complement = boundPredicateTail(after);
-    if (request.location && actor.location !== request.location) {
-      const [main, ...linked] = complement.split(",").map(normalize);
-      if (!namesBoundLocation(main, request.location)
-        && !linked.some((clause) => clause.startsWith("taites ") && namesBoundLocation(clause, request.location))) continue;
-    }
     return { complement, hasOtherClause: complement !== after };
   }
   return null;
@@ -487,23 +493,40 @@ function propositionKeys(passage, request) {
   return [];
 }
 
+function couldElaborateFunction(passage, role, followsRole) {
+  const head = contiguousClauseHead(passage);
+  const words = head.split(" ");
+  const verb = words.findIndex((word) => FINITE_ACTION.test(word));
+  if (verb < 1 || verb === words.length - 1 || passage.includes("?") || UNBOUND_RELATION.test(head)) return false;
+  const actor = withLocation(words.slice(0, verb).join(" "));
+  return (sameRelationPhrase(actor.subject, role.subject) || (followsRole && SHARED_SUBJECT_PRONOUN.test(actor.subject)))
+    && namesBoundLocation(head, role.location);
+}
+
 // An explicit role frame filled only with the question's own generic words
-// is not detail. Unknown statements are not evidence of such an omission.
+// is not detail. A separate fact about a different actor cannot fill it.
 export function openAnswerOnlyRepeatsRequestedFunction(query, text) {
   if (!ROLE_REQUEST.test(normalize(query))) return false;
   const [impact, role] = propositionalRequests(query) || [];
   if (impact?.kind !== "impact" || role?.kind !== "role") return false;
   let echo = false;
-  return splitTextPassages(text).every((passage) => {
+  let followsRole = false;
+  for (const passage of splitTextPassages(text)) {
     const binding = functionComplement(passage, role);
-    if (!binding) return passage.matchAll(FUNCTION_STATEMENT).next().done && propositionKeys(passage, impact).length > 0;
+    if (!binding) {
+      if (couldElaborateFunction(passage, role, followsRole) && !propositionKeys(passage, impact).length) return false;
+      followsRole = false;
+      continue;
+    }
     if (binding.hasOtherClause) return false;
     const words = normalize(binding.complement).split(" ");
     const generic = words.some((word) => FUNCTION_NOUN.test(word))
       && words.every((word) => FUNCTION_NOUN.test(word) || SIGNIFICANCE.test(word) || word === role.location);
-    echo ||= generic;
-    return generic;
-  }) && echo;
+    if (!generic) return false;
+    echo = true;
+    followsRole = true;
+  }
+  return echo;
 }
 
 // Coverage is independent of claim admission. Only a delivered statement and
