@@ -1336,6 +1336,20 @@ function composeGeneralPassageReading(query, retained, total) {
   return draft;
 }
 
+// A question whose forest compound the vocabulary does not recognise may still
+// be a plain definition or description request. It opens the ordinary route
+// only when a retained, permitted source passage names every query root, so a
+// passage that covers part of the question cannot carry the rest.
+function retainedReadingCoversEveryRoot(query, retained) {
+  if (!allowsGeneralModelReading(query)) return false;
+  const roots = queryTerms(query);
+  if (!roots.length) return false;
+  const reading = composeGeneralPassageReading(query, retained, 0);
+  return Boolean(reading?.evidence.sourceEvidencePack.entries.some(({ content }) => (
+    roots.every((root) => textHasQueryRoot(content, root))
+  )));
+}
+
 // The larger menu exists only for this one provider attempt. The original
 // draft remains the timeout, stream and deterministic fallback snapshot.
 function generalReadingProviderMenu(query, draft) {
@@ -3442,12 +3456,14 @@ export async function searchEnvironmentLive(query, options = {}) {
         return echoDisplayQuery(publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt }));
       }
     }
-    const reading = selectOrdinaryOpenEvidence(cleanQuery, retainedOrdinaryEvidence(options.searchResults), { now: startedAt });
+    const retained = retainedOrdinaryEvidence(options.searchResults);
+    const reading = selectOrdinaryOpenEvidence(cleanQuery, retained, { now: startedAt });
     // The ordinary protective reader checks the actor and affected subject
     // after the change verb. A method or exclusion before that verb has no
     // such proof, so this partial witness cannot establish the route.
     const uncheckedPrefix = reading?.scopedPartial && reading.unverifiedActionPrefix !== false;
-    if (!reading?.exact || uncheckedPrefix) {
+    const opensRoute = reading?.exact ? !uncheckedPrefix : retainedReadingCoversEveryRoot(cleanQuery, retained);
+    if (!opensRoute) {
       return echoDisplayQuery(publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt }));
     }
     unverifiedNarrativeContext = ownerNarrative && originalCleanQuery !== cleanQuery;

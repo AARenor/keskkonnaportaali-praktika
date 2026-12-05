@@ -161,9 +161,16 @@ function legalAuthoritySubjectTerms(query) {
   return termsFor(subject.match(/[\p{L}\p{N}']+/gu) || []);
 }
 
+// "sama palju" and "nii palju" compare or intensify; they do not ask how much.
+const EQUATIVE_DEGREE = /(?<![\p{L}\p{N}'])(?:sama|niisama|nii)\s+palju\w*/gu;
+
+export function withoutEquativeDegree(text) {
+  return text.replace(EQUATIVE_DEGREE, " ").replace(/\s+/gu, " ").trim();
+}
+
 function hasQuantitativeFrame(query, words) {
   return words.some((word) => QUANTITY_WORDS.has(word))
-    || /\b(?:palju\w*|kui\s+suur\w*)\b/u.test(query);
+    || /\b(?:palju\w*|kui\s+suur\w*)\b/u.test(withoutEquativeDegree(query));
 }
 
 function termsFor(words, ignoredWords) {

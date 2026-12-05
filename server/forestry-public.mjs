@@ -9,7 +9,7 @@ import {
   classifyForestryGeographyScope,
 } from "./municipalities.mjs";
 import { SMI_2025_EDITION, SMI_2025_TABLES_URL } from "./smi-tables.mjs";
-import { analyzeQueryIntent, isNoticeReviewDurationQuestion } from "./query_intent.mjs";
+import { analyzeQueryIntent, isNoticeReviewDurationQuestion, withoutEquativeDegree } from "./query_intent.mjs";
 import { FORESTRY_INTENT_DEFINITIONS } from "./forestry_intent_catalogue.mjs";
 import { hasForestOwnershipSubject, isNationalForestOwnershipQuestion } from "./forest_ownership_query.mjs";
 
@@ -753,7 +753,7 @@ function practicalInventoryIntent(query, text, hasParcelScope) {
 }
 
 export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } = {}) {
-  const text = normalize(query);
+  const text = withoutEquativeDegree(normalize(query));
   if (!text) return null;
   const tokens = text.split(" ").filter(Boolean);
   const hasSmi = hasStem(tokens, ["smi"]);
@@ -1014,7 +1014,11 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     && !/\b(?:19|20)\d{2}\b|\bsanitaar\w*|\bvana\w*|\bvanu\w*|\braievanu\w*|\bpoliseid\w*|\blinnu\w*|\bpesitsus\w*|\bkevad\w*|\bsuvel?\b|\baasta\w*/u.test(text)
     && /\b(?:mets\w*|kinnistu\w*|metsaomanik\w*)\b/u.test(text)
     && /\b(?:rai(?:e|u|d|t|s)\w*|langet\w*|kuttepu\w*|puid\s+(?:votta|maha))\b/u.test(text)
-    && /\b(?:luba\w*|loa\w*|loata|tohi\w*|voi(?:n|b|me|vad)|pea(?:n|b|me|vad)|vaja\w*|ilma)\b/u.test(text)) {
+    && (/\b(?:luba\w*|loa\w*|loata|tohi\w*|voin|voime|pean|peame|vaja\w*|ilma)\b/u.test(text)
+      // A third person modal names an owner's permission only when a person
+      // or the owner is the subject; "tuul voib" or "jaa voib" describes an effect.
+      || (/\b(?:voib|voivad|peab|peavad)\b/u.test(text)
+        && /\b(?:ma|mina|me|meie|mu|minu|\w*omanik\w*|eraisik\w*)\b/u.test(text)))) {
     return resolved("forest-notice-exception");
   }
   if (/\b(?:ule\s+100|100\s*aasta)\w*\b/u.test(text)
