@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { load } from "cheerio";
+import sax from "sax";
 import { validateApprovedPublicHttpsUrl } from "./public-https.mjs";
 import { SOURCE_IDENTITY_VERSION, sourceResourceKey, sameSourceResource } from "./source-identity.mjs";
 import { extractSourceText } from "./source_policy.mjs";
@@ -542,11 +543,85 @@ export function parsePortalSitemap(xml) {
   return parsePortalSitemapPage(xml).documents;
 }
 
+const SITEMAP_XML_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9";
+const SITEMAP_URL_FIELDS = new Set(["loc", "lastmod", "changefreq", "priority"]);
+const SITEMAP_INDEX_FIELDS = new Set(["loc", "lastmod"]);
+
+export function hasAuthoritativeSitemapXml(source, { host, allowIndex = true } = {}) {
+  const parser = sax.parser(true, { xmlns: true, strictEntities: true, unparsedEntities: false });
+  const reject = () => { throw new Error("Uncertain official sitemap"); };
+  const fields = new Set();
+  let depth = 0;
+  let root = "";
+  let namespace = "";
+  let entryFields = SITEMAP_URL_FIELDS;
+  let field = "";
+  let location = "";
+  let populated = false;
+  // This parser never resolves external material. Reject document type
+  // declarations rather than making any authority decision based on them.
+  parser.onerror = parser.ondoctype = parser.onsgmldeclaration = reject;
+  parser.onopentag = (tag) => {
+    depth += 1;
+    if (depth > 32) reject();
+    const { local, prefix, uri } = tag;
+    const core = !prefix && uri === namespace;
+    if (depth === 1) {
+      if (prefix || (uri && uri !== SITEMAP_XML_NAMESPACE)
+        || (local !== "urlset" && (!allowIndex || local !== "sitemapindex"))) reject();
+      root = local;
+      namespace = uri;
+    } else if (depth === 2) {
+      // Some supported indexes also carry their own page entries.
+      if (!core || (local !== "url" && !(root === "sitemapindex" && local === "sitemap"))) reject();
+      entryFields = local === "url" ? SITEMAP_URL_FIELDS : SITEMAP_INDEX_FIELDS;
+      fields.clear();
+    } else if (depth === 3) {
+      field = "";
+      if (core) {
+        if (!entryFields.has(local) || fields.has(local)) reject();
+        fields.add(local);
+        field = local;
+        if (field === "loc") location = "";
+      } else if (!prefix || !uri || uri === namespace) {
+        reject();
+      }
+    } else if (field || core) {
+      reject();
+    }
+  };
+  parser.ontext = parser.oncdata = (text) => {
+    if (depth < 3 && text.trim()) reject();
+    if (depth === 3 && field === "loc") {
+      if (location.length + text.length > 2_048) reject();
+      location += text;
+    }
+  };
+  parser.onclosetag = () => {
+    if (depth === 3 && field === "loc") {
+      const url = new URL(location.trim());
+      if (url.protocol !== "https:" || url.username || url.password || url.port
+        || (host && url.hostname.replace(/^www\./u, "") !== host)) reject();
+    } else if (depth === 2) {
+      if (!fields.has("loc")) reject();
+      populated = true;
+    }
+    depth -= 1;
+  };
+  try {
+    parser.write(source).close();
+    // An empty document cannot distinguish an empty section from an outage.
+    return populated;
+  } catch {
+    return false;
+  }
+}
+
 // Official publishers other than the portal expose ordinary Drupal or
 // WordPress sitemap indexes. Parsing them separately keeps the portal's host
 // policy intact while letting the corpus cover the same public pages the
 // reviewed source catalogue already cites.
-export function parseOfficialSitemapDocument(xml) {
+export function parseOfficialSitemapDocument(xml, { authoritativeHost } = {}) {
   const source = String(xml || "");
   if (!/<(?:urlset|sitemapindex)\b/iu.test(source)) {
     const $ = load(source);
@@ -568,8 +643,7 @@ export function parseOfficialSitemapDocument(xml) {
     return { indexUrls: [], entries, entryCount: links.length, rejectedCount: links.length - entries.length, authoritative: false };
   }
   const $ = load(source, { xmlMode: true });
-  const roots = $.root().children();
-  let authoritative = roots.length === 1 && roots.is("urlset, sitemapindex");
+  let usableLocations = true;
   const sitemapEntries = $("sitemap");
   const indexUrls = sitemapEntries.map((_, element) => {
     const value = cleanText($(element).find("loc").text());
@@ -586,7 +660,7 @@ export function parseOfficialSitemapDocument(xml) {
     try {
       const url = canonicalCatalogueUrl(value);
       if (!url) {
-        authoritative = false;
+        usableLocations = false;
         return null;
       }
       const parsedUrl = new URL(url);
@@ -596,7 +670,7 @@ export function parseOfficialSitemapDocument(xml) {
       if (/^\/(?:en|ru|sv|fi|de|lv|lt)\//u.test(parsedUrl.pathname)) return null;
       return { url, lastmod: cleanText($(element).find("lastmod").text()) || null };
     } catch {
-      authoritative = false;
+      usableLocations = false;
       return null;
     }
   }).get().filter(Boolean);
@@ -605,7 +679,8 @@ export function parseOfficialSitemapDocument(xml) {
     entries,
     entryCount: urlEntries.length,
     rejectedCount: urlEntries.length - entries.length,
-    authoritative: authoritative && sitemapEntries.length === indexUrls.length,
+    authoritative: usableLocations && sitemapEntries.length === indexUrls.length
+      && hasAuthoritativeSitemapXml(source, { host: authoritativeHost }),
   };
 }
 

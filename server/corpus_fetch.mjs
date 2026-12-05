@@ -377,6 +377,7 @@ export async function crawlOfficialSitemap({ url, sourceKey, delayMs = 120 } = {
   const seenUrls = new Set();
   const seenSitemaps = new Set();
   const queue = [url];
+  const authoritativeHost = url ? new URL(url).hostname.replace(/^www\./u, "") : "";
   let pages = 0;
   let complete = true;
   while (queue.length) {
@@ -390,8 +391,9 @@ export async function crawlOfficialSitemap({ url, sourceKey, delayMs = 120 } = {
       accept: "application/xml, text/xml",
       assertRedirectAllowed: portalRobotsRedirectGate,
     });
-    const parsed = parseOfficialSitemapDocument(response.text);
-    complete &&= parsed.authoritative;
+    const parsed = parseOfficialSitemapDocument(response.text, { authoritativeHost });
+    complete &&= parsed.authoritative
+      && new URL(response.finalUrl).hostname.replace(/^www\./u, "") === authoritativeHost;
     pages += 1;
     // A sitemap document can advertise both child indexes and pages. Read its
     // own pages first; expanding the indexes must not discard them.
