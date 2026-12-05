@@ -26,6 +26,22 @@ test("ordinary management concepts do not imply a private house or person", asyn
   }
 });
 
+test("generic private forest class is not a named holding", () => {
+  for (const qualifier of ["era-metsa", "era—metsa", "era‑metsa", "era vana metsa", "era-kaitstavat metsa"]) {
+    const query = `Kuidas mõjutab ${qualifier} haldamine elupaika?`;
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).kind, "out-of-scope", query);
+    assert.notEqual(minimizePublicProviderQuery(query), "", query);
+    for (const privateQuery of [
+      `Kuidas jaan tamm haldab ${qualifier}?`,
+      `${query} Kes on mari tamme metsakinnistu omanik?`,
+    ]) {
+      assert.equal(containsPrivatePersonLookup(privateQuery), true, privateQuery);
+      assert.equal(minimizePublicProviderQuery(privateQuery), "", privateQuery);
+    }
+  }
+});
+
 test("management concepts cannot release a named forest, address or parcel", () => {
   for (const query of [
     "Millised tegurid mõjutavad jaan tamme metsa majandamise majanduslikku elujõulisust?",

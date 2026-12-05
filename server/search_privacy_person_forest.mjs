@@ -151,6 +151,10 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
     const before = privateScopeWords[index - 3] || "";
     const first = privateScopeWords[index - 2];
     const second = privateScopeWords[index - 1];
+    // A standalone class qualifier cannot be one half of a person's name.
+    // Names linked to that class remain subject to the other asset checks.
+    if (/^(?:era|perekonna|isiklik|naabri|naaber)$/iu.test(first)
+      || /^(?:era|perekonna|isiklik|naabri|naaber)$/iu.test(second)) return false;
     const genericStand = /^(?:kumb|milline|millised)$/iu.test(before)
       && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(first)
       && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(second);

@@ -35,7 +35,7 @@ test("only permitted protected dataset passages gain map facet relevance", () =>
   }
 });
 
-async function runFollowUp({ root = ROOT, question = QUESTION, includeRoute = true, includeLayer = true, includeBoundary = true, withheldLayer = false, previousAnswers = [] } = {}) {
+async function runFollowUp({ root = ROOT, question = QUESTION, includeRoute = true, includeLayer = true, includeBoundary = true, withheldLayer = false, retainedWindow = true, previousAnswers = [] } = {}) {
   const retrievalQuery = contextualRetrievalQuery(root, question, []);
   const catalogue = officialServiceCatalogueDocuments().filter((source) =>
     (includeRoute || source.id !== ROUTE)
@@ -47,7 +47,16 @@ async function runFollowUp({ root = ROOT, question = QUESTION, includeRoute = tr
     assert.ok(catalogue.some((source) => source.id === id && sourceEvidenceEligibility(source).eligible));
   }
   const ranked = rankPublicSearchCandidates(retrievalQuery, documents, { intentDocuments: documents });
-  const listing = { total: ranked.length, items: ranked.slice(0, 12), evidenceCandidates: ranked.slice(0, 36) };
+  const candidates = ranked.slice(0, 36);
+  const listing = {
+    total: ranked.length,
+    items: candidates.slice(0, 12),
+    evidenceCandidates: candidates,
+    page: 1,
+    pageSize: 12,
+    pageCount: Math.ceil(candidates.length / 12),
+    windowId: "forest-map-followup-window",
+  };
   const events = [];
   const run = createSearchJobRun({
     kind: "follow-up",
@@ -55,6 +64,7 @@ async function runFollowUp({ root = ROOT, question = QUESTION, includeRoute = tr
     clientKey: "forest-map-followup-fixture",
     acquireSlot: async () => () => {},
     listing: async () => listing,
+    listingRetentionProbe: () => () => retainedWindow,
     answerFollowUp: async ({ searchResults, ...options }) => {
       const result = await searchEnvironmentLive(question, {
         ...options,
@@ -124,15 +134,15 @@ test("referential forest map question uses visible reviewed route and protected-
   assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
   const text = answerText(result);
   assert.match(text, /Andmed\s+(?:ja|&)\s+kaart/iu);
-  assert.match(text, /kaitstavate? alade|kaitstavad alad/iu);
+  assert.match(text, /Kaitsealad.*välispiirid/iu);
   assert.doesNotMatch(text, /(?:eelmine|varasem|see kaart oli|sellel kaardil on)/iu);
   const citations = new Set([...(result.answer.introCitations || []), ...(result.answer.parts || []).flatMap((part) => part.citations || [])]);
   const route = result.sources.find((source) => source.id === ROUTE && citations.has(source.citation));
-  const layer = result.sources.find((source) => source.id === LAYER && citations.has(source.citation));
+  const boundary = result.sources.find((source) => source.id === BOUNDARY && citations.has(source.citation));
   assert.ok(route);
-  assert.ok(layer);
+  assert.ok(boundary);
   assert.match(route.evidenceExcerpt, /Geoserveri kaardikihte saab vaadata.*Andmed ja kaart/iu);
-  assert.match(layer.evidenceExcerpt, /Looduse kaitse: Kaitstavad alad/iu);
+  assert.match(boundary.evidenceExcerpt, /Kaitsealad.*välispiirid/iu);
 });
 
 test("reviewed boundary layer is cited without claiming the earlier map", async () => {
@@ -177,6 +187,16 @@ test("a dataset witness without the map route is a partial answer", async () => 
   assert.match(answerText(result), /kaitstavate? alade|kaitstavad alad/iu);
   assert.doesNotMatch(answerText(result), /Andmed\s+(?:ja|&)\s+kaart/iu);
   assert.match(result.answer.note, /ei leidnud/iu);
+  const source = result.sources.find((item) => item.id === LAYER);
+  assert.ok(source);
+  assert.equal(source.listingPage, 2);
+  assert.ok(source.listingRank > 12);
+});
+
+test("an unretained second-page dataset is not used as answer evidence", async () => {
+  const result = await runFollowUp({ includeRoute: false, includeBoundary: false, retainedWindow: false });
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.ok(!result.sources.some((source) => source.id === LAYER));
 });
 
 test("a withheld layer guide cannot support the answer", async () => {

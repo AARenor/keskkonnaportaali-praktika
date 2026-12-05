@@ -7,6 +7,7 @@ import { naturalRegenerationGuidance, shelterwoodRegenerationQuestion } from "./
 import { exactSourceDurationFallback } from "./exact_source_duration_fallback.mjs";
 import { exactSourceRelationFallback } from "./exact_source_relation_fallback.mjs";
 import { practicalForestryGuidance } from "./practical_forestry_guidance.mjs";
+import { independentQuestionEvidence } from "./independent_question_evidence.mjs";
 import { withLandUseShareChart } from "./land-use-share.mjs";
 import { readSearchCache, recordSearch } from "./database.mjs";
 import { answerCadastreQuestion } from "./cadastre.mjs";
@@ -546,6 +547,39 @@ function rememberValidatedCompoundAnswer(result, query) {
     clarification: result.clarification,
   };
   return result;
+}
+
+function composeIndependentQuestionAnswer(draft, query, evidencePack) {
+  const selected = independentQuestionEvidence(query, draft, evidencePack);
+  if (!selected) return null;
+  const evidence = { ...draft.evidence };
+  delete evidence.offTargetIntro;
+  if (!selected.claims.length) {
+    return {
+      ...draft,
+      answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+      clarification: null,
+      evidence,
+    };
+  }
+  const [lead, ...parts] = selected.claims;
+  const candidate = attachEvidenceExcerpts({
+    ...draft,
+    answer: {
+      ...draft.answer,
+      eyebrow: selected.missing.length ? "Osaline vastus" : "Allikapõhine vastus",
+      intro: lead.text,
+      introCitations: [lead.citation],
+      parts: parts.map((claim) => ({ title: "", text: claim.text, citations: [claim.citation] })),
+      note: "",
+      format: "compound",
+    },
+    clarification: selected.missing.length
+      ? `Leitud allikad ei vasta küsimuse osale ${selected.missing.map((number) => `nr ${number} („${selected.clauses[number - 1].replace(/[?!.]+$/u, "")}”)`).join(" ja ")}.`
+      : null,
+    evidence: { ...evidence, answerable: true, compoundIntent: true },
+  }, query, evidencePack);
+  return answerClaimsHaveVisibleWitnesses(candidate) ? rememberValidatedCompoundAnswer(candidate, query) : null;
 }
 
 // Practical guidance consists only of independently admitted, current source
@@ -1647,6 +1681,10 @@ export async function createPortalDraft(query, {
       && answerCardAnswersQuery(finalized, retrievalQuery)) {
     finalized.evidence.intentTemplate = true;
   }
+  if (!compoundPlan && !finalized.evidence?.intentTemplate && !finalized.evidence?.compoundIntent) {
+    const independent = composeIndependentQuestionAnswer(finalized, retrievalQuery, evidencePack);
+    if (independent) return independent;
+  }
   return finalized;
 }
 
@@ -1748,7 +1786,7 @@ function withoutOffTargetAnswer(draft, query) {
   }
   return {
     ...draft,
-    answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] },
+    answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
     clarification: null,
   };
 }

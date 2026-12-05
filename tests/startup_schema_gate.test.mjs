@@ -10,40 +10,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPOSITORY_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-// The real entrypoint runs in a child process with no database. The storage
-// fixture supplies the schema gate and inert exports needed by module linking;
-// the listener wrapper records bind attempts and keeps the socket on loopback.
+// The real entrypoint runs in a child process with no database. Only the schema
+// gate is replaced; the other exports remain the real storage module's API.
+// The listener wrapper records bind attempts and keeps the socket on loopback.
 const STARTUP_GUARD_SOURCE = [
   'import { registerHooks } from "node:module";',
   'import net from "node:net";',
+  'import path from "node:path";',
+  'import { pathToFileURL } from "node:url";',
+  'const storageUrl = pathToFileURL(path.resolve("server/corpus_storage.mjs")).href;',
   "",
   'const stubSource = `',
-  'export const OFFICIAL_DISCOVERY_RETENTION_HOURS = 168;',
-  'export const APPROVED_PAGE_EVIDENCE_MAX_AGE_DAYS = 7;',
-  'export const APPROVED_PAGE_EVIDENCE_MAX_AGE_MS = 604800000;',
-  'export const APPROVED_PAGE_REFRESH_DAYS = 6;',
-  'export const REVIEWED_CATALOGUE_MAX_AGE_MS = 31622400000;',
-  'export const REVIEWED_CATALOGUE_SOURCE_KEY = "reviewed-catalogue-source";',
-  'export const CORPUS_VECTOR_LAYOUT = "index-layout-v2";',
-  'export const CORPUS_CAPACITY_VERSION = 1;',
-  'export const CORPUS_MAX_BYTES = 1000000;',
-  'export const OFFICIAL_DISCOVERY_RETIRE_SQL = "";',
-  'export const OFFICIAL_DISCOVERY_DELETE_SQL = "";',
-  'export const PORTAL_UNAVAILABLE_DELETE_SQL = "";',
-  'export const CORPUS_OVERFLOW_DELETE_SQL = "";',
-  'export const corpusPolicyWitnessSql = () => "false";',
-  'export const corpusIndexPolicySql = () => "";',
-  'export const startCorpusIndexBackfill = () => null;',
-  'export const readCorpusCapacity = async () => ({ totalBytes: 0 });',
-  'export const withCorpusCapacityTransaction = async () => { throw new Error("unexpected corpus transaction"); };',
-  'export const ensureCorpusCapacity = async () => ({ totalBytes: 0 });',
-  'export const enforceCorpusRetention = async () => ({ deleted: 0 });',
-  'export const upsertDocuments = async () => { throw new Error("unexpected corpus write"); };',
-  'export const backfillCorpusSourceIdentity = async () => { throw new Error("unexpected corpus backfill"); };',
-  'export const backfillCorpusIndexVectors = async () => { throw new Error("unexpected corpus backfill"); };',
-  'export const limitCorpusDocumentsByAggregateCapacity = () => { throw new Error("unexpected corpus admission"); };',
-  'export const planCorpusDocumentAdmission = () => { throw new Error("unexpected corpus admission"); };',
-  'export function throwIfCorpusAborted(signal) { if (signal?.aborted) throw signal.reason; }',
+  'export * from ${JSON.stringify(storageUrl)};',
   'export async function ensureCorpusSchema() {',
   '  console.log("schema-started");',
   '  const delay = Number(process.env.STARTUP_SCHEMA_DELAY_MS || 0);',
