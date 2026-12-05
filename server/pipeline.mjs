@@ -551,17 +551,22 @@ function rememberValidatedCompoundAnswer(result, query) {
 
 function composeIndependentQuestionAnswer(draft, query, evidencePack) {
   const selected = independentQuestionEvidence(query, draft, evidencePack);
-  if (!selected) return null;
+  if (!selected?.claims.length) return null;
+  const existingPassages = [draft.answer?.intro, ...(draft.answer?.parts || []).map((part) => part.text)]
+    .filter(Boolean).flatMap(splitTextPassages);
+  const existingComplete = draft.answer?.eyebrow !== NO_ANSWER_EYEBROW
+    && answerClaimsHaveVisibleWitnesses(draft)
+    && selected.clauses.every((clause) => existingPassages.some((passage) => {
+      if (!extractAnswersQuery(clause, passage)) return false;
+      try {
+        return assertAnswerAddressesQuery(passage, clause);
+      } catch {
+        return false;
+      }
+    }));
+  if (existingComplete) return null;
   const evidence = { ...draft.evidence };
   delete evidence.offTargetIntro;
-  if (!selected.claims.length) {
-    return {
-      ...draft,
-      answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
-      clarification: null,
-      evidence,
-    };
-  }
   const [lead, ...parts] = selected.claims;
   const candidate = attachEvidenceExcerpts({
     ...draft,
@@ -1681,9 +1686,19 @@ export async function createPortalDraft(query, {
       && answerCardAnswersQuery(finalized, retrievalQuery)) {
     finalized.evidence.intentTemplate = true;
   }
-  if (!compoundPlan && !finalized.evidence?.intentTemplate && !finalized.evidence?.compoundIntent) {
-    const independent = composeIndependentQuestionAnswer(finalized, retrievalQuery, evidencePack);
-    if (independent) return independent;
+  if (query === retrievalQuery && !compoundPlan && splitIndependentQuestions(retrievalQuery)
+    && !forestBalance && !finalized.evidence?.syntheticFallback
+    && !String(finalized.evidence?.kind || "").startsWith("structured-")
+    && !finalized.evidence?.intentTemplate && !finalized.evidence?.compoundIntent
+    && !(finalized.clarification && finalized.answer?.eyebrow !== NO_ANSWER_EYEBROW)) {
+    const reviewedAnswer = plannedEvidence?.strong === true
+      && finalized.answer?.eyebrow !== NO_ANSWER_EYEBROW
+      && Boolean(finalized.answer?.introCitations?.length || finalized.answer?.parts?.some((part) => part.citations?.length))
+      && answerClaimsHaveVisibleWitnesses(finalized);
+    if (!reviewedAnswer) {
+      const independent = composeIndependentQuestionAnswer(finalized, retrievalQuery, evidencePack);
+      if (independent) return independent;
+    }
   }
   return finalized;
 }
