@@ -1195,6 +1195,82 @@ function measurementsMatch(claim, source) {
   );
 }
 
+const ROLE_WORD = /^\p{L}+(?:-\p{L}+)*$/u;
+const ROLE_FINITE = /^\p{L}{3,}(?:b|vad)$/u;
+const ROLE_ATTRIBUTIVE = /^\p{L}{3,}(?:v|vad)$/u;
+const ROLE_PLURAL_GENITIVE = /(?:ide|de|te)$/u;
+const ROLE_SEPARATORS = new Set([",", "ja", "ning", "või"]);
+
+function roleTokens(value) {
+  const text = value.normalize("NFKC").toLocaleLowerCase("et");
+  return /na(?=[\s,.!?])/u.test(text) ? text.match(/\p{L}+(?:-\p{L}+)*|[^\s]/gu) || [] : [];
+}
+
+function roleStem(token = "", sharedEssive = false) {
+  if (!ROLE_WORD.test(token)) return "";
+  const marked = token.endsWith("na");
+  if (!marked && !(sharedEssive && ROLE_PLURAL_GENITIVE.test(token))) return "";
+  const genitive = marked ? token.slice(0, -2) : token;
+  const stem = genitive.replace(ROLE_PLURAL_GENITIVE, "");
+  return stem.length >= 3 ? stem : "";
+}
+
+function roleLists(tokens, from = 0) {
+  const lists = [];
+  for (let cursor = tokens.length - 1; cursor >= from; cursor -= 1) {
+    const last = roleStem(tokens[cursor]);
+    if (!last) continue;
+    const roles = new Set([last]);
+    let start = cursor;
+    // The final -na can govern the whole list: "vaatlejate ja juhendajatena".
+    while (start - 2 >= from && ROLE_SEPARATORS.has(tokens[start - 1])) {
+      const previous = roleStem(tokens[start - 2], true);
+      if (!previous) break;
+      roles.add(previous);
+      start -= 2;
+    }
+    lists.push({ start, roles });
+    cursor = start;
+  }
+  return lists;
+}
+
+function roleScopedSubject(tokens) {
+  // Both "X-na toimivad Y-d" and "Y-d, kes toimivad X-na," narrow the actor.
+  const relative = tokens[1] === "," && (tokens[2] === "kes" || tokens[2] === "mis") && tokens[5] === ",";
+  const subject = tokens[relative ? 0 : 2];
+  if (!ROLE_WORD.test(subject || "")) return null;
+  const roleFirst = !relative || Boolean(roleStem(tokens[3]));
+  const role = roleStem(tokens[relative ? (roleFirst ? 3 : 4) : 0]);
+  const verb = tokens[relative ? (roleFirst ? 4 : 3) : 1] || "";
+  if (!role || !(relative ? ROLE_FINITE : ROLE_ATTRIBUTIVE).test(verb)) return null;
+  return { subject: wordRoot(subject), role, verb: wordRoot(verb), predicate: tokens.slice(relative ? 6 : 3) };
+}
+
+function keepsRoleOptionScope(sentence, evidencePassages) {
+  const actor = roleScopedSubject(roleTokens(sentence));
+  if (!actor) return true;
+  const asserted = roleLists(actor.predicate);
+  if (!asserted.length) return true;
+
+  let hasGenericOptions = false;
+  for (const passage of evidencePassages) {
+    const tokens = roleTokens(passage);
+    if (wordRoot(tokens[0]) === actor.subject && ROLE_FINITE.test(tokens[1] || "")) {
+      hasGenericOptions ||= roleLists(tokens, 2).some(({ start, roles }) => start === 2
+        && roles.has(actor.role) && asserted.some((list) => [...list.roles].some((role) => role !== actor.role && roles.has(role))));
+    }
+    const witness = roleScopedSubject(tokens);
+    // Moving the same restriction into a relative clause is safe. Changes to
+    // the governed predicate, including its conditions, need their own proof.
+    if (witness && witness.subject === actor.subject && witness.role === actor.role && witness.verb === actor.verb
+      && witness.predicate.join(" ") === actor.predicate.join(" ")) return true;
+  }
+  // A class-level list cannot give its members in one role the other listed
+  // roles. Outside this witnessed transition leave the normal checks in place.
+  return !hasGenericOptions;
+}
+
 
 // An exact procedure sentence is an intact witness, with numbering removed
 // only at the passage start. The body wording and word order stay exact.
@@ -1211,6 +1287,7 @@ export function relationshipClaimHasPassageWitness(claim, evidencePassages = [],
     // Overlap cannot establish direction, outcomes or the population actually
     // measured. Compare these propositions before the generic token fallback.
     if (claimsComparativeDependency(sentence)) return false;
+    if (!keepsRoleOptionScope(sentence, evidencePassages)) return false;
     const cause = causeSides(sentence);
     if (cause && !evidencePassages.some((passage) => {
       const source = causeSides(passage);
