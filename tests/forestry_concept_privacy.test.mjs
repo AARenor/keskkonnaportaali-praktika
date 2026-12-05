@@ -134,6 +134,16 @@ test("ecological subjects are not person names or home addresses", () => {
   }
 });
 
+test("capitalized ecological compound is not a private residence", () => {
+  for (const query of ["Elupaigapuu tunnused", "Elupaigapuud metsas"]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    const privateQuery = `${query}. Kus on liira tolveni elupaiga aadress?`;
+    assert.equal(containsPrivatePersonLookup(privateQuery), true, privateQuery);
+    assert.equal(minimizePublicProviderQuery(privateQuery), "", privateQuery);
+  }
+});
+
 test("municipal ownership quantity question is not a named owner", () => {
   const query = "Kui suur osa Põlva valla metsast kuulub riigile?";
   assert.equal(containsPrivatePersonLookup(query), false);
