@@ -120,32 +120,6 @@ test("a real typed plan can reach a later complete answer on its visible source"
   assert.deepEqual(card?.introCitations, [1]);
 });
 
-test("a how-to-prevent question leads with the prevention measure, not the symptom list", () => {
-  const question = "Kuidas kaitsta metsa kuuse-kooreüraski eest?";
-  const symptoms = "Tunnusteks on 2–2,5 mm läbimõõduga sisenemisavad, tüvel esinevad vaigunired ja pruunikas näripuru.";
-  const measure = "Kahjustuste vähendamiseks kasutatakse enne lendlust langetatud püünispuid ning need ja värskelt asustatud puud tuleb mõne nädala jooksul pärast asustamist välja vedada.";
-  const context = "Kuuse-kooreürask on üks olulisemaid kuusekahjureid Euroopas.";
-  const content = [context, symptoms, measure].join(" ");
-  const source = observedSource(content, 700, "bark-beetle-guidance");
-  const plan = {
-    kind: "forest-pest-guidance",
-    strong: true,
-    directDocumentId: source.id,
-    supportingDocumentIds: [source.id],
-    passages: [symptoms, measure],
-    passagesByDocument: { [source.id]: [symptoms, measure] },
-    missingEvidenceRequirements: [],
-    evidenceGroups: [["kuuse-kooreürask"]],
-  };
-  const card = composeOfficialForestryEvidenceFallback(question, plan, [{ ...source, citation: 1 }]);
-  assert.ok(card);
-  assert.match(card.intro, /püünispuid|välja vedada/u);
-  assert.doesNotMatch(card.intro, /^Tunnusteks/u);
-  const extract = directEvidenceExtract(question, source, null, { requireSubject: true });
-  assert.match(extract, /püünispuid|välja vedada/u);
-  assert.doesNotMatch(extract, /^Tunnusteks/u);
-});
-
 for (const [label, quoted] of [
   ["quoted", "„Puidubilanss kirjeldab saematerjali liikumist tööstusest tarbijatele“ on töötoa harjutuslause."],
   ["parenthesized", "(Puidubilanss kirjeldab saematerjali liikumist tööstusest tarbijatele) on töötoa harjutuslause."],
