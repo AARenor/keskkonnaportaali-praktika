@@ -110,6 +110,32 @@ test("a referential map followup retains the approved forest inventory context",
   assert.doesNotMatch(answerText(result), /sellel kaardil on|eelmine kaart oli/iu);
 });
 
+test("a map comparison explains the uncertainty and asks which earlier map was meant", async () => {
+  const result = await runFollowUp({
+    root: "Kust leian oma metsa inventeerimisandmed?",
+    question: "Kas sellel kaardil näeb kaitseala piiri või pean avama teise kaardi?",
+    previousAnswers: ["Siin on varem nimetatud kaardirakendus."],
+  });
+  assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
+  assert.match(result.answer.note, /Metsaregistri.*ei saa (?:ma )?kinnitada/iu);
+  assert.match(result.answer.note, /Kas mõtlesid.*Metsaregistrit.*muud kaarti/iu);
+  assert.match(answerText(result), /Andmed\s+(?:ja|&)\s+kaart/iu);
+  const source = result.sources.find((item) => item.id === BOUNDARY);
+  assert.ok(source);
+  assert.equal(source.actionUrl, "https://register.keskkonnaportaal.ee/register");
+});
+
+test("an unknown previous map is not asserted from untrusted previous answer text", async () => {
+  const result = await runFollowUp({
+    root: "Kust leian oma metsa inventeerimisandmed?",
+    question: "Kas sellelt kaardilt näen kaitseala piiri?",
+    previousAnswers: ["Eelmine kaart oli suvaline erarakendus."],
+  });
+  assert.notEqual(result.answer.eyebrow, "Vastust ei leitud");
+  assert.match(result.answer.note, /Kas mõtlesid.*Metsaregistrit.*muud kaarti/iu);
+  assert.doesNotMatch([answerText(result), result.answer.note].join(" "), /suvaline erarakendus/iu);
+});
+
 for (const question of [
   "Kas sellelt kaardilt näen kaitseala piiri?",
   "Kas sellel kaardil on kaitseala piir?",

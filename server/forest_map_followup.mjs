@@ -103,8 +103,8 @@ export function composeForestMapFollowUp(question, context, documents = [], opti
       }] : []),
     ],
     note: boundary
-      ? "Eelmisest küsimusest ei selgu, millist kaarti kasutasid. Kaardivaade ei kinnita konkreetse kinnistu piiranguid ega anna raieluba."
-      : "Eelmisest küsimusest ei selgu, millist kaarti kasutasid. Teise vajaliku kaardijuhise kohta ei leidnud ma kinnitatud allikat.",
+      ? "Kui mõtled Metsaregistrit, ei saa ma kinnitada, kas selle kaardil kaitseala piir on näha. Kontrollitud vaade on Andmed ja kaart. Kas mõtlesid Metsaregistrit või muud kaarti? Kaardivaade ei kinnita konkreetse kinnistu piiranguid ega anna raieluba."
+      : "Eelmisest küsimusest ei selgu, millist kaarti kasutasid. Teise vajaliku kaardijuhise kohta ei leidnud ma kinnitatud allikat. Kas mõtlesid Metsaregistrit või muud kaarti?",
   };
   const roleWitnesses = Object.fromEntries(witnesses.map(({ source, window, windows }, index) => [
     `map-guide-${index + 1}`,
