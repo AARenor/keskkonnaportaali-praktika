@@ -339,3 +339,25 @@ test("the ai mode fanout revision invalidates answer cache rows from the previou
   assert.ok(current.startsWith(`${SEARCH_RESPONSE_REVISION}:`), current);
   assert.notEqual(current, previous);
 });
+
+test("a new release cannot replay an old abstention for an otherwise unchanged listing", async () => {
+  const previous = process.env.SOURCE_COMMIT;
+  const keyOnBoot = async (sha, boot) => {
+    process.env.SOURCE_COMMIT = sha;
+    const stage = await import(`../server/search_cache_stage.mjs?cache-test-boot=${boot}`);
+    return stage.createSearchAnswerCacheRevision({
+      responseRevision: SEARCH_RESPONSE_REVISION,
+      lawRevision: "same-law",
+      queryRevision: "same-public-list",
+      filters: {},
+    });
+  };
+  try {
+    const persisted = new Map([[await keyOnBoot("a".repeat(40), 1), "safe-abstention"]]);
+    assert.equal(persisted.get(await keyOnBoot("a".repeat(40), 2)), "safe-abstention");
+    assert.equal(persisted.has(await keyOnBoot("b".repeat(40), 3)), false);
+  } finally {
+    if (previous === undefined) delete process.env.SOURCE_COMMIT;
+    else process.env.SOURCE_COMMIT = previous;
+  }
+});

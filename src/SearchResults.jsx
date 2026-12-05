@@ -13,6 +13,7 @@ import {
   UpdateNotice,
 } from "./AnswerSources.jsx";
 import { noteServerBuild } from "./app-build.js";
+import { displayNoAnswerIntro, hasAnswerCitations, isGenericNoAnswerIntro, noAnswerNavigation } from "./no_answer_presentation.js";
 import {
   DEFAULT_SEARCH_FILTERS,
   clientSearchFilters,
@@ -146,6 +147,11 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
   // the listing header must not claim a summary sits above it either.
   const wordingMissing = noSummary || Boolean(error && !hasResult);
   const visibleListing = listing || result?.searchResults || previewListing;
+  const specificNoAnswer = noAnswer && (!isGenericNoAnswerIntro(result.answer.intro)
+    || Boolean(result.answer.note || result.clarification || result.answer.parts?.length || result.answer.introCitations?.length));
+  const noAnswerNext = noAnswer && !specificNoAnswer
+    ? noAnswerNavigation(result.query || query, visibleListing, result.sources) : null;
+  const showAnswerSources = !noAnswer || !listingLeads || hasAnswerCitations(result.answer);
   const hasActiveFilters = appliedFilters.source !== "all" || appliedFilters.category || appliedFilters.year || appliedFilters.sort !== "relevance";
   const canSuggest = Boolean(visibleListing)
     && !busy
@@ -286,6 +292,7 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
       suggestions={emptySuggestions}
       aiUnavailable={wordingMissing}
       noAnswer={noAnswer}
+      noAnswerNext={noAnswerNext}
       answerPending={answerPending}
       answerCited={Boolean(result?.answer?.introCitations?.length)}
       unavailable={listingUnavailable}
@@ -412,19 +419,21 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
         {hasResult ? (
           <>
             {listingLeads ? broadResults : null}
-            {!noAnswer || !listingLeads ? (
+            {!noAnswer || !listingLeads || specificNoAnswer ? (
               <article className="answer-card">
               {busy ? <div className="answer-progress"><LoaderCircle className="spin" size={16} /> Kontrollin vastust …</div> : null}
               <div className="answer-label"><Sparkles size={17} /><span>{result.answer.eyebrow || "AI koondvastus"}</span></div>
-              <h1 ref={headingRef} tabIndex={-1}>{answerHeading(result, query)}</h1>
+              <h1 ref={headingRef} tabIndex={-1}>{noAnswer ? "Vastust ei leitud" : answerHeading(result, query)}</h1>
               <p className="answer-intro">
-                {result.answer.intro}{" "}
+                {noAnswer ? displayNoAnswerIntro(result.answer.intro) : result.answer.intro}{" "}
                 {(result.answer.introCitations || []).map((citation) => <Citation key={citation} number={citation} sources={result.sources} />)}
               </p>
               {result.chart ? <AnswerChart chart={result.chart} citation={<Citation number={result.chart.citation} sources={result.sources} />} sourceDiffers={chartSourceDiffers(result.answer, result.chart, result.sources)} key={`${result.chart.title}-${result.chart.series.map((series) => series.id).join("|")}`} /> : null}
               <AnswerParts Citation={Citation} answer={result.answer} sources={result.sources} />
-              <SourceActions sources={result.sources} />
-              <SourceLegend sources={result.sources} answer={result.answer} chart={result.chart} listing={visibleListing} onPage={loadListingPage} pageBusy={listingBusy} />
+              {showAnswerSources ? <>
+                <SourceActions sources={result.sources} />
+                <SourceLegend sources={result.sources} answer={result.answer} chart={result.chart} listing={visibleListing} onPage={loadListingPage} pageBusy={listingBusy} />
+              </> : null}
               <AnswerNote note={result.answer.note} />
               {result.clarification ? (
                 <div className="answer-clarification">
@@ -449,13 +458,22 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
                     const visiblePartialNote = partialNote && ![turnAnswer.intro, ...(turnAnswer.parts || []).map((part) => part.text)]
                       .filter(Boolean).join(" ").includes(partialNote) ? partialNote : "";
                     const turnSources = noWording ? (turn.listing?.items || []).slice(0, 5) : [];
+                    const turnNoAnswer = isNoAnswerCard(turnAnswer) && !turnAnswer?.aiUnavailable;
+                    const turnNext = turnNoAnswer && isGenericNoAnswerIntro(turnAnswer.intro)
+                      && !turnAnswer.note && !turn.result.clarification
+                      ? noAnswerNavigation(turn.question, { items: turnSources }, turn.result.sources) : null;
+                    const showTurnSources = !turnNoAnswer || !turnSources.length || hasAnswerCitations(turnAnswer);
                     const turnListing = turnSources.length ? (
                       <div className="followup-answer">
                         <span>Leitud allikad</span>
                         <ul className="followup-sources">
-                          {turnSources.map((item) => (
-                            <li key={item.id || item.url}><ExternalAnchor href={item.url}>{item.title || item.url}</ExternalAnchor></li>
-                          ))}
+                          {turnSources.map((item, index) => {
+                            const suggested = turnNext && index === turnNext.index
+                              && item.id === turnNext.id && item.url === turnNext.url && item.title === turnNext.title;
+                            return <li className={suggested ? "no-answer-next-step" : undefined} key={item.id || item.url}>
+                              {suggested ? "Võid vaadata: " : null}<ExternalAnchor href={item.url}>{item.title || item.url}</ExternalAnchor>
+                            </li>;
+                          })}
                         </ul>
                       </div>
                     ) : null;
@@ -477,11 +495,13 @@ export default function SearchResults({ answerTextOf, result, query, busy, error
                         <div className="followup-answer">
                           <span>{noWording || partial ? turnAnswer.eyebrow || "AI koondvastus" : "Koondvastus"}</span>
                           <h2 id={`followup-${turnIndex + 1}-title`} tabIndex={-1}>{answerHeading(turn.result, turn.question)}</h2>
-                          <p>{turnAnswer.intro}{" "}{(turnAnswer.introCitations || []).map((citation) => <Citation key={citation} number={citation} sources={turn.result.sources} />)}</p>
+                          <p>{turnNoAnswer ? displayNoAnswerIntro(turnAnswer.intro) : turnAnswer.intro}{" "}{(turnAnswer.introCitations || []).map((citation) => <Citation key={citation} number={citation} sources={turn.result.sources} />)}</p>
                           {turn.result.chart ? <AnswerChart chart={turn.result.chart} citation={<Citation number={turn.result.chart.citation} sources={turn.result.sources} />} sourceDiffers={chartSourceDiffers(turnAnswer, turn.result.chart, turn.result.sources)} key={`${turn.result.chart.title}-${turn.result.chart.series.map((series) => series.id).join("|")}`} /> : null}
                           <AnswerParts Citation={Citation} answer={turnAnswer} headingLevel="h4" sources={turn.result.sources} />
-                          <SourceActions sources={turn.result.sources} />
-                          <SourceLegend sources={turn.result.sources} answer={turnAnswer} chart={turn.result.chart} />
+                          {showTurnSources ? <>
+                            <SourceActions sources={turn.result.sources} />
+                            <SourceLegend sources={turn.result.sources} answer={turnAnswer} chart={turn.result.chart} />
+                          </> : null}
                           {noWording || visiblePartialNote ? <AnswerNote note={noWording ? turnAnswer.note : visiblePartialNote} /> : null}
                         </div>
                       </section>

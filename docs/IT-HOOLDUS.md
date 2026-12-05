@@ -90,7 +90,7 @@ Kohalikus muudatuses loetakse Riigi Teataja voost ka metsa korraldamise juhendi 
 2. Seo dokument ainult nende `_forestryIntentKinds` väärtustega, mida pealkiri, kokkuvõte või sisu ise katab. Sildid üksi ei anna tõendusõigust.
 3. Lisa `published`, olemasolul `updated`, avalik HTTPS `url` ja kontrollitav `locator`. `_publishedAt` täpne kuupäev lisatakse ainult siis, kui allikas selle tõendab; pelgale väljaandeaastale ei mõelda avaldamispäeva juurde.
 4. Vii `CATALOGUE_REVIEWED_AT` ja versiooniprefiks edasi ainult pärast kataloogi tegelikku korduskontrolli.
-5. Muuda `SEARCH_RESPONSE_REVISION` järgmisele `answer-vNN-*` väärtusele, kui vastuse liikmesus, järjestus, allikaväli või sisu muutus; see väldib vana vastusecache'i kasutamist. `tests/infrastructure.test.mjs` peab kontrollima, et eri versioonid annavad eri cache'i võtme.
+5. Vastuse liikmesuse, järjestuse, allikavälja või sisu muutmisel vaata üle `SEARCH_RESPONSE_REVISION` ja vastavad testid. Kohalikus muudatuses seob püsiva vahemälu võti ka töötava väljalaske täieliku SHA ning tõendite identiteedi, et eelmise väljalaske vastuseta teadet ei taasesitataks uues. Kaks käivitustesti kontrollivad seda lokaalset lepingut; tootmiskontroll tuleb teha pärast juurutust.
 
 ## Codex gateway ja Coolify runtime
 
@@ -262,6 +262,23 @@ Käivita mõjutatud allika-, grounding'u-, liikmesuse-, graafiku-, cache'i- ja l
    Avalik viitenumber ei ole tulemuse järjekorrakoht: kasutamata allikate väljajätmisel võidakse viited ümber nummerdada. Võrdle alati viite tegelikku allikat ja säilitatud lehte. Üldselgituse valikul on mudelikõne piiratud ühe katsega; kui kuvatakse allikaväljavõte, ei tõenda see mudeli ega teenusepakkuja panust.
 6. Vastuvõtuproovis kasuta avalikke näidisküsimusi ja kirjelda iga juhtumi tulemus eraldi: tulemused, viidatud vastus või selle puudumine, mudeli või allikateksti päritolu, küsitluse vead ja kestus. Kontrolli ka sobiva tõendita küsimust, filtreid ja kolme järjestatud tulemuste lehte, kui vasteid on piisavalt. Sama akna lehtedel ei tohi tulemusi uue otsinguga kokku segada; aegumisel peab saama alustada uut otsingut. Salvesta kuupäev, revisjon, valimi suurus ja tegelik tulemus, mitte isikuandmeid.
    Kui hilisema lehe viidet ei saa kontrollida, ava sama otsingu kehtivas aknas õige leht ja võrdle täpset allikat ning lokaatorit. Kontrolli eraldi, kas aken aegus, allikas eemaldati või väljaandja kasutuspiirang tegelikult muutus. Tavaline sisuvärskendus või hüdratsioonikatse, mis ei viita õiguse võimalikule äravõtmisele, ei peaks üksi akent tühistama; võimaliku õigusemuutuse korral võib süsteem akna turvaliselt kehtetuks teha. Puuduv leht ei tõenda iseenesest, kumb juhtus. Alusta vajadusel uut otsingut ja kontrolli viidet uuesti.
+
+### Korratav vastuse salvestus
+
+Kasuta ainult avalikke sünteetilisi küsimusi, mitte päris kasutajate päringuid. Näide kinnitatud avaliku origini jaoks, asenda SHA kontrollitud 40 märgiga:
+
+```bash
+umask 077
+node scripts/evaluate_forestry_acceptance.mjs --base-url=https://praktika.arle.top --expect-revision=SHA --verify-later-pages > capture.jsonl
+```
+
+Vaikimisi kasutatakse repositooriumi avalikku arendusvalimit. Oma sünteetilise valimi saab anda valikuga `--pack=fail`; faili formaat on `version: 1`, `split: "dev"` või `"blind"` ja kuni 15 `cases` rida. Igal real on unikaalne vastava jaotuse ID, `query` ja kaheelemendiline `required`; jätkuküsimus viitab varem olnud ID-le väljaga `after`. Hoia eraldi valim ja väljund kaitstud asukohas ning ära lisa neid üleandmisse. Tööriist lubab ainult eespool nimetatud avaliku origini või loopbacki, mitte suvalist uut avalikku URL-i.
+
+Vaata JSONL-i `case` ridadel `requests` loomise ja küsitluse HTTP koode, `error`, `terminalState`, `terminalMs`, `final.mode`, `final.sections`, `final.note`, `final.clarification`, `final.sources` ja `final.invalidCitation`. `terminalState: null` tähendab, et lõppolekut ei õnnestunud näha, mitte edukat tööd. `laterPageReads` näitab hilisema lehe kontrolli; puuduv või kinnitamata viide ei tõenda toetamist. `finish.stable`, `abort`, `transportFailure` ja `witnessFailure` eristavad revisjoni, katkestust, transporti ja viite kontrolli. HTTP edu ja `finish` ei tõenda vastuse sisulist õigsust; kontrolli väiteid ja algallika lõike käsitsi. Märkused, täpsustused ja lõigud on piiratud 4000 märgiga, allikate pealkirjad 500 märgiga.
+
+`finalMs` jääb esimese lõppvastuse sündmuse ajaks. Kui see saabub enne lõppolekut, küsib hindaja sama tööd edasi kahe sekundi tagant kuni olemasoleva 55 sekundi tähtaja ja kuni 28 lisaküsitluseni; `terminalMs` näitab oleku saabumist ja `elapsedMs` sisaldab seda ooteaega. Lõppoleku HTTP vea või puudumise korral säilib juba saabunud vastus, kuid töö ei loeta edukaks. Varasema `finalMs` mõõtmise tähendust see ei muuda; `elapsedMs` ei ole vanaga samaväärne.
+
+Varasema väljalaske salvestusest puudusid nähtavad märkused ja täpsustused, seega selle hindeid ei saa uue salvestusega otse võrrelda. Võrguta tarbijakontroll `node --test tests/forestry_acceptance_capture.test.mjs` kasutab eraldi loopbacki ja sünteetilist vastust, mitte tootmist.
 
 04.12.2026 ühe tegeliku 502 korral kasutas Traefik varem edukat Node'i ühendust uuesti. Node päringut ei parsinud; Traefik lõpetas katse 7,439 sekundi järel ning Cloudflare edastas 502. Ühenduse sulgemise saatjat ja veakoodi sellel korral ei tabatud. Teises pärisküsitluses jõudis TCP pakett Node'ini 61,5 ms ja rakendus luges päringu 3519,7 ms pärast. Need on kahe eri vaatluse tulemused.
 

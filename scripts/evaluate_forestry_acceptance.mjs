@@ -6,16 +6,19 @@ import { parseArgs } from "node:util";
 import { isReviewedEuForestGuideCitation } from "../server/citation-policy.mjs";
 import { contextualRetrievalQuery } from "../server/retrieval_context.mjs";
 import { publicSourceWitnessKey, sourceResourceKey } from "../server/source-identity.mjs";
-import { SEARCH_JOB_CANCEL_PATH, SEARCH_JOB_CREATE_PATH, SEARCH_JOB_POLL_PATH, readSearchJob } from "../src/search_jobs.js";
+import { SEARCH_JOB_CANCEL_PATH, SEARCH_JOB_CANCEL_TIMEOUT_MS, SEARCH_JOB_CREATE_PATH, SEARCH_JOB_POLL_MS, SEARCH_JOB_POLL_PATH, SEARCH_JOB_REQUEST_TIMEOUT_MS, readSearchJob } from "../src/search_jobs.js";
 import { followUpRequestPayload, hasNoModelWording, isNoAnswerCard, isSourceOnlyCard, searchRequestPayload } from "../src/search_request.js";
 import { verifiedListingWitnesses } from "./evaluation_listing_witness.mjs";
-import { requestBoundedAuditJson } from "./audit-http.mjs";
+import { requestBoundedAuditJson, requestBoundedAuditText } from "./audit-http.mjs";
 
 const PRODUCTION = "https://praktika.arle.top";
 const DEV_PACK = new URL("../evaluation/forestry_acceptance_dev_v1.json", import.meta.url);
 const MAX_CASES = 15;
 const JOB_TIMEOUT_MS = 55_000;
 const BETWEEN_JOBS_MS = 3_200;
+const TERMINAL_STATES = new Set(["complete", "completed", "done", "succeeded", "finished", "failed", "error", "cancelled", "canceled", "aborted", "expired", "timeout", "timed_out"]);
+const SUCCESS_STATES = new Set(["complete", "completed", "done", "succeeded", "finished"]);
+const MAX_TERMINAL_POLLS = Math.ceil(JOB_TIMEOUT_MS / SEARCH_JOB_POLL_MS);
 const endpoints = new Map([
   [SEARCH_JOB_CREATE_PATH, "create"], [SEARCH_JOB_POLL_PATH, "poll"], [SEARCH_JOB_CANCEL_PATH, "cancel"],
 ]);
@@ -196,7 +199,7 @@ async function witnessLaterPages(origin, payload, listing, result, expectedBuild
 
 async function collectCase(origin, item, roots, expectedBuild, verifyLaterPages) {
   const row = { type: "case", id: item.id, control: item.control || null, firstResultsMs: null, firstDraftMs: null,
-    finalMs: null, requests: {}, buildMismatch: false };
+    finalMs: null, terminalState: null, terminalMs: null, requests: {}, buildMismatch: false };
   const previous = item.after ? roots.get(item.after) : null;
   if (item.after && !previous) return { ...row, error: "root_transport_failed" };
   const payload = previous ? followUpRequestPayload({
@@ -208,22 +211,43 @@ async function collectCase(origin, item, roots, expectedBuild, verifyLaterPages)
   let listing;
   let draft;
   let result;
+  let credentials;
+  let cursor = 0;
+  const auditedFetch = async (path, init) => {
+    const phase = endpoints.get(path);
+    if (!phase) throw new Error("Unexpected job route");
+    const request = JSON.parse(init.body);
+    if (phase === "create") credentials = { job_id: request.job_id, job_key: request.job_key };
+    let status = "network";
+    try {
+      const { response, text: responseText } = await requestBoundedAuditText(new URL(path, origin), init, { maximumBytes: 2_000_000 });
+      status = response.status;
+      if (response.ok && buildOf(response) !== expectedBuild) row.buildMismatch = true;
+      if (response.ok && phase !== "cancel") {
+        let body;
+        try { body = JSON.parse(responseText); } catch { body = null; }
+        if (body?.job_id === credentials?.job_id) {
+          for (const entry of list(body.events)) {
+            if (Number.isSafeInteger(entry?.seq) && entry.seq > cursor) cursor = entry.seq;
+          }
+          const state = typeof body.state === "string" ? body.state.trim().toLowerCase() : "";
+          if (TERMINAL_STATES.has(state)) {
+            row.terminalState = state;
+            row.terminalMs ??= elapsed();
+          }
+        }
+      }
+      return new Response([204, 205, 304].includes(response.status) ? null : responseText, {
+        status: response.status, statusText: response.statusText, headers: response.headers,
+      });
+    } finally {
+      const key = `${phase}:${status}`;
+      row.requests[key] = (row.requests[key] || 0) + 1;
+    }
+  };
   try {
     const final = await readSearchJob({ kind: previous ? "follow-up" : "search", payload, signal,
-      fetchImpl: async (path, init) => {
-        const phase = endpoints.get(path);
-        if (!phase) throw new Error("Unexpected job route");
-        let status = "network";
-        try {
-          const response = await fetch(new URL(path, origin), { ...init, redirect: "error" });
-          status = response.status;
-          if (response.ok && buildOf(response) !== expectedBuild) row.buildMismatch = true;
-          return response;
-        } finally {
-          const key = `${phase}:${status}`;
-          row.requests[key] = (row.requests[key] || 0) + 1;
-        }
-      },
+      fetchImpl: auditedFetch,
       onEvent: (entry) => {
         if (entry.type === "results") {
           row.firstResultsMs = elapsed();
@@ -235,12 +259,33 @@ async function collectCase(origin, item, roots, expectedBuild, verifyLaterPages)
       },
     });
     result = final.result;
+    for (let poll = 0; !row.terminalState && poll < MAX_TERMINAL_POLLS; poll += 1) {
+      await sleep(SEARCH_JOB_POLL_MS, undefined, { signal });
+      const response = await auditedFetch(SEARCH_JOB_POLL_PATH, {
+        method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ ...credentials, after: cursor }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(SEARCH_JOB_REQUEST_TIMEOUT_MS)]),
+      });
+      if (!response.ok) throw Object.assign(new Error("Terminal poll failed"), { code: "terminal_poll_http" });
+    }
+    if (!row.terminalState) throw Object.assign(new Error("Terminal state missing"), { code: "terminal_state_missing" });
+    if (!SUCCESS_STATES.has(row.terminalState)) throw Object.assign(new Error("Terminal job failure"), { code: "terminal_job_failed" });
     roots.set(item.id, {
       query: result.query || item.query,
       answer: [result.answer?.title, result.answer?.intro, ...list(result.answer?.parts).map((part) => part.text)].filter(Boolean).join(" "),
     });
   } catch (error) {
     row.error = signal.aborted ? "evaluation_deadline" : text(error?.code || error?.name, 40);
+    if (result && !row.terminalState && credentials) {
+      try {
+        await auditedFetch(SEARCH_JOB_CANCEL_PATH, {
+          method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify(credentials), signal: AbortSignal.timeout(SEARCH_JOB_CANCEL_TIMEOUT_MS),
+        });
+      } catch {
+        // The original failure remains the case error; the request count records cancellation.
+      }
+    }
   }
   row.elapsedMs = elapsed();
   if (result) {

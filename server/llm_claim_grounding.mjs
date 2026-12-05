@@ -1455,7 +1455,7 @@ function causalCertainty(boundaries) {
   return strength;
 }
 
-function causalPropositions(sentence) {
+export function causalPropositions(sentence) {
   const propositions = [];
   for (const clause of sentence.split(CAUSAL_CLAUSE_BOUNDARY)) {
     const links = clause.matchAll(CAUSAL_LINK);

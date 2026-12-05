@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { reviewView } from "../scripts/evaluate_forestry_acceptance.mjs";
 
@@ -58,4 +64,91 @@ test("records visible section headings without inventing numbered step headings"
     { title: "Kontrolli piiranguid", text: "Esimene osa", refs: [1] },
     { text: "Teine osa", refs: [] },
   ]);
+});
+
+test("CLI separates answer arrival from terminal state and retains a failed job", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "forestry_capture_"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const pack = join(directory, "cases.json");
+  await writeFile(pack, JSON.stringify({
+    version: 1, split: "dev",
+    cases: [
+      { id: "D01", query: "Mis on lageraie?", required: ["a", "b"] },
+      { id: "D02", query: "Mis on metsateatis?", required: ["a", "b"] },
+    ],
+  }));
+  const jobs = new Map();
+  const server = createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.setHeader("x-app-build", "fixture");
+    if (request.url === "/api/health/container-readiness") {
+      response.end(JSON.stringify({ status: "ok", service: "keskkonnaportaali-praktika", revision: "development" }));
+      return;
+    }
+    let input = "";
+    for await (const chunk of request) input += chunk;
+    const body = JSON.parse(input);
+    if (request.url === "/api/search/jobs") {
+      jobs.set(body.job_id, { fail: body.request.q === "Mis on metsateatis?", polls: 0 });
+      response.end(JSON.stringify({ job_id: body.job_id, state: "running", events: [] }));
+      return;
+    }
+    if (request.url === "/api/search/jobs/poll") {
+      const job = jobs.get(body.job_id);
+      job.polls += 1;
+      if (job.fail) {
+        response.end(JSON.stringify({ job_id: body.job_id, state: "failed", events: [] }));
+        return;
+      }
+      if (job.polls > 1) {
+        assert.equal(body.after, 2);
+        response.end(JSON.stringify({ job_id: body.job_id, state: "complete", events: [] }));
+        return;
+      }
+      response.end(JSON.stringify({
+        job_id: body.job_id, state: "running", events: [
+          { seq: 1, event: { type: "results", searchResults: { items: [] } } },
+          { seq: 2, event: { type: "answer", result: {
+            answer: { eyebrow: "Osaline vastus", intro: "Avalik selgitus.", note: "Avalik märkus.",
+              parts: [{ title: "Lisainfo", text: "Avalik osa.", citations: [] }], internalOnly: "do not capture" },
+            clarification: "Avalik täpsustus.", sources: [],
+          } } },
+        ],
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const runner = fileURLToPath(new URL("../scripts/evaluate_forestry_acceptance.mjs", import.meta.url));
+  const child = spawn(process.execPath, [runner, `--base-url=http://127.0.0.1:${server.address().port}`, `--pack=${pack}`]);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const status = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  assert.equal(status, 1, stderr);
+  const rows = stdout.trim().split("\n").map((line) => JSON.parse(line));
+  const [row, failed] = rows.filter((item) => item.type === "case");
+  assert.equal(row.final.note, "Avalik märkus.");
+  assert.equal(row.final.clarification, "Avalik täpsustus.");
+  assert.deepEqual(row.final.sections, [
+    { text: "Avalik selgitus.", refs: [] },
+    { title: "Lisainfo", text: "Avalik osa.", refs: [] },
+  ]);
+  assert.equal(row.requests["create:200"], 1);
+  assert.equal(row.requests["poll:200"], 2);
+  assert.equal(row.terminalState, "complete");
+  assert.ok(row.terminalMs >= row.finalMs);
+  assert.equal(failed.terminalState, "failed");
+  assert.equal(failed.error, "job_failed");
+  assert.equal(failed.final, undefined);
+  assert.equal(rows.at(-1).transportFailure, true);
+  assert.equal(rows.at(-1).stable, true);
+  assert.equal(stdout.includes("do not capture"), false);
 });

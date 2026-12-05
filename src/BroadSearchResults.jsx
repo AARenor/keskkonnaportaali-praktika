@@ -45,6 +45,7 @@ export default function BroadSearchResults({
   suggestions = [],
   aiUnavailable = false,
   noAnswer = false,
+  noAnswerNext = null,
   answerPending = false,
   answerCited = false,
   unavailable = false,
@@ -87,8 +88,8 @@ export default function BroadSearchResults({
           : "AI-vastust ei saanud koostada. Laiast indeksist tulemusi ei leitud."
         : noAnswer
           ? total
-            ? "Vastust ei leitud. Leitud tulemused on loetletud siin."
-            : "Vastust ei leitud. Laiast indeksist tulemusi ei leitud."
+            ? "Leitud allikad ei anna sellele küsimusele selget vastust."
+            : ""
           : "Ülal olev koondvastus põhineb sama päringu filtreeritud ja järjestatud tulemustel.";
   const summary = limitedPages
     ? `${summaryMessage} Näitan kuni kolme esimest kasulikku lehte.`
@@ -100,7 +101,7 @@ export default function BroadSearchResults({
         <div>
           <span className="broad-results__eyebrow">Lai portaaliotsing</span>
           <h2 id="broad-results-title" ref={headingRef} tabIndex={-1}>Otsingutulemused</h2>
-          <p>{summary}</p>
+          {summary ? <p>{summary}</p> : null}
         </div>
         {unavailable ? null : (
           <strong>
@@ -154,18 +155,23 @@ export default function BroadSearchResults({
       {busy ? <div className="broad-results__loading" role="status"><LoaderCircle aria-hidden="true" className="spin" size={20} /> Laadin tulemusi …</div> : null}
       {!busy && !error && items.length ? (
         <div className="broad-results__list">
-          {items.map((item) => (
-            <ExternalAnchor className="broad-result" href={item.url} key={item.id}>
-              <div className="broad-result__meta">
-                <span className={`source-tier source-tier--${item.sourceTier || "other"}`}>{sourceTierLabel(item.sourceTier)}</span>
-                {sourceDateMeta(item) ? <span>{sourceDateMeta(item)}</span> : null}
-              </div>
-              <h3>{item.title}<ExternalLink aria-hidden="true" size={15} /></h3>
-              {item.summary ? <p>{item.summary}</p> : null}
-              {item.locator ? <p className="broad-result__locator"><strong>Vaata allikast:</strong> {item.locator}</p> : null}
-              {item.topics?.length ? <div className="broad-result__topics">{item.topics.slice(0, 3).map((topic) => <span key={topic}>{topic}</span>)}</div> : null}
-            </ExternalAnchor>
-          ))}
+          {items.map((item, index) => {
+            const suggested = noAnswer && !answerPending && !unavailable && noAnswerNext
+              && index === noAnswerNext.index && item.id === noAnswerNext.id && item.url === noAnswerNext.url && item.title === noAnswerNext.title;
+            return (
+              <ExternalAnchor className={`broad-result${suggested ? " no-answer-next-step" : ""}`} href={item.url} key={item.id}>
+                <div className="broad-result__meta">
+                  {suggested ? <span>Võid vaadata</span> : null}
+                  <span className={`source-tier source-tier--${item.sourceTier || "other"}`}>{sourceTierLabel(item.sourceTier)}</span>
+                  {sourceDateMeta(item) ? <span>{sourceDateMeta(item)}</span> : null}
+                </div>
+                <h3>{item.title}<ExternalLink aria-hidden="true" size={15} /></h3>
+                {item.summary ? <p>{item.summary}</p> : null}
+                {item.locator ? <p className="broad-result__locator"><strong>Vaata allikast:</strong> {item.locator}</p> : null}
+                {item.topics?.length ? <div className="broad-result__topics">{item.topics.slice(0, 3).map((topic) => <span key={topic}>{topic}</span>)}</div> : null}
+              </ExternalAnchor>
+            );
+          })}
         </div>
       ) : null}
       {!busy && !error && unavailable ? (

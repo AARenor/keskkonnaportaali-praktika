@@ -22,6 +22,7 @@ import { reviewedNavigationCitationSource } from "../server/search_catalogue.mjs
 import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
 import { answerHeading } from "../src/answer_title.js";
 import { SOURCE_POLICY_PRODUCT, observeSourcePolicy } from "../server/source_policy.mjs";
+import { NO_ANSWER_INTRO } from "../server/no_answer_message.mjs";
 
 // Behaviour of the detached job run with every collaborator injected: no
 // database, no model, no socket and no clock dependency beyond the real budget
@@ -2289,7 +2290,7 @@ test("uncited no-answer sources use their own snippet permission, not expired ci
   assert.equal(projectSearchListingCopy(stale, clock.now).permitted, true);
   assert.equal(projectSearchListingCopy(forbidden, clock.now).permitted, false);
   const query = "Kelle poole pöörduda metsakasvatuse nõu küsimiseks?";
-  const message = "Meil ei ole sellele küsimusele vastust. Meie allikatest ei leidnud me selget ja usaldusväärset vastust.";
+  const message = NO_ANSWER_INTRO;
   const card = publicResponse({
     query,
     answer: { eyebrow: "Vastust ei leitud", title: query, intro: message, introCitations: [], parts: [], note: "" },
@@ -2327,7 +2328,7 @@ test("uncited no-answer expiry stays truthful while an expired cited claim is wi
     const expiresAt = Math.ceil(clock.now / 1_000) * 1_000 + 10_000;
     const source = storedJobSource({ now: clock.now, headerInstances: [`unavailable_after: ${new Date(expiresAt).toISOString()}`] });
     const query = "Kust leian ametliku metsanduse juhise?";
-    const message = "Meil ei ole sellele küsimusele vastust. Meie allikatest ei leidnud me selget ja usaldusväärset vastust.";
+    const message = NO_ANSWER_INTRO;
     const card = cited ? maturityAnswer(source, clock.now) : publicResponse({
       query,
       answer: { eyebrow: "Vastust ei leitud", title: query, intro: message, introCitations: [], parts: [], note: "" },
@@ -2356,6 +2357,38 @@ test("uncited no-answer expiry stays truthful while an expired cited claim is wi
     } finally {
       await store.close();
     }
+  }
+});
+
+test("expired custom no answer does not retain its extra prose", async () => {
+  const clock = { now: Date.now() };
+  const expiresAt = Math.ceil(clock.now / 1_000) * 1_000 + 10_000;
+  const source = storedJobSource({ now: clock.now, headerInstances: [`unavailable_after: ${new Date(expiresAt).toISOString()}`] });
+  const query = "Kust leian ametliku metsanduse juhise?";
+  const intro = `${NO_ANSWER_INTRO} Eraldi kinnitamata väide.`;
+  const card = publicResponse({
+    query,
+    answer: { eyebrow: "Vastust ei leitud", title: query, intro, introCitations: [], parts: [], note: "" },
+    sources: [{ ...source, citation: 1 }],
+  }, { now: clock.now, copyNow: clock.now });
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: query, retrievalQuery: query },
+    listing: async () => ({ total: 1, items: [source] }),
+    answerSearch: async () => card,
+  });
+  const { id, key } = jobId("job-expired-custom-no-answer");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: query }, clientKey: "client-1", run });
+    await settleJob(store, id, key);
+    clock.now = expiresAt;
+    const replay = store.poll({ id, key, after: 0 }).body;
+    const answer = replay.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.eyebrow, "Allikas ei ole enam avaldatav");
+    assert.deepEqual(answer.answer.introCitations, []);
+    assert.doesNotMatch(JSON.stringify(replay), /Eraldi kinnitamata väide|_sourcePolicy|_contentHash/u);
+  } finally {
+    await store.close();
   }
 });
 

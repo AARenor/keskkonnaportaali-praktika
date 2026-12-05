@@ -2,6 +2,18 @@
 
 See register seob mõõtmise kindla koodiversiooni ja kontrolliga. Avalikud testpäringud on sünteetilised ega sisalda kasutajaandmeid. Vaata kõigepealt kuupäeva ja versiooni: kohalik test, ajalooline tulemus ja praegu avalikus veebis töötav versioon ei ole sama tõend.
 
+## Avalik kontroll versioonil 5d4c0fcc5, 05.12.2026
+
+[Juurutustöövoog 47484097013](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47484097013), Coolify ja avalik tervisekontroll kinnitasid sama versiooni `5d4c0fcc5ded462b4b6e538da1880ea621bb6267`. Kohalikus testijooksus läbis 2242 testi, Sitesi kontrollis kolm. Rakenduse ehitus õnnestus.
+
+Arenduskomplekti kuuest tavaküsimusest said viis täieliku, allikatega kontrollitud vastuse ja üks kasuliku osavastuse. Hinnati ka neid märkusi ja täpsustusi, mida kasutaja vastuse all nägi. Eelmise versiooni `eb8c72eb2` salvestuses need väljad puudusid. Seetõttu ei tõenda varasem hinne „0 täielikku” paranemist nullilt viiele.
+
+Enne arendust eraldi hoitud kuuest tavaküsimusest ei saanud ükski täielikku ega kasulikku osavastust. Mõlema komplekti kolmest kontrollküsimusest läbis kaks. Viieteistkümnes lõppvastuses ei tuvastatud uut sisulist mudelipanust. Veel nelja eraldi küsimuse tulemus oli mõlemal võrreldud versioonil sama: üks kasulik osavastus ja kolm põhjendatud vastamata jätmist. Neid nelja ei ole 15 töö tulemusse liidetud. Üldine vastuste kvaliteedi nõue ei olnud täidetud.
+
+Kõik 15 otsingutööd lõpetasid. Kõik 49 olekupäringut vastasid HTTP 200. Esimesed tulemused jõudsid kliendini mediaaniga 3,375 sekundit ja lõppvastus 5,464 sekundiga. Need ajad ei mõõda brauseri joonistamist. Kontroll kinnitas 17 nähtavat viideseost: 15 esimesel tulemuste lehel, ühe kolmandal ning ühe ilma tõendatud järjekohata.
+
+Täielikus brauserikatses kuvati küsimusele „Kuidas elupaigapuud ära tunda?” viide Euroopa Komisjoni juhendi leheküljele 23 ning selgitus puu tunnuste kohta. Nii 1280 kui ka 390 piksli laiuses vaates avanesid otsinguga „mets” kolm 12 tulemusega lehte. Neljanda lehe päring sai vastuseks HTTP 400. Telefonivaade oli jäljendatud. Varasemas sama versiooni katses ei kinnitanud brauser teisele lehele jõudmist ajapiiri jooksul. Toonane salvestus ei näidanud tõrke põhjust; hilisem edukas katse ei muuda varasemat tähelepanekut.
+
 ## Avaliku versiooni 67da0da1 allika- ja korpusekontroll
 
 Versiooni `67da0da1` avalikus kontrollis jõudis ühe metsakahjustuse selgituse puhul andmebaasist 210 kandidaati. Kaks sobiva õigusega ametlikku lehte paiknesid järjestuses kohtadel 44 ja 51, väljaspool 36 säilitatud tulemust. Säilitatud 36 kirjest 31 olid aegunud ja viis sõnaselgelt välistatud; vastuse tõendivalik jäi tühjaks. Varasem kahe allikaga kohalik proov ei näidanud seda järjestusprobleemi.

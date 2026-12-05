@@ -767,8 +767,10 @@ test("a no-answer search shows the received listing without a trailing card", as
       "the no-answer card is not appended after the listing");
     assert.doesNotMatch(html, /Meil ei ole sellele küsimusele vastust/u,
       "the listing notice already says there is no answer");
-    assert.match(html, /Vastust ei leitud\. Leitud tulemused on loetletud siin\./u,
-      "the listing header says it once");
+    assert.match(html, /Leitud allikad ei anna sellele küsimusele selget vastust/u,
+      "the listing states the limitation once without implying that a result answers it");
+    assert.equal(countMarkup(html, "Leitud allikad ei anna sellele küsimusele selget vastust."), 1);
+    assert.match(link.opening, /target="_blank"/u, "the existing result remains a usable link");
     assert.equal(countMarkup(html, `href="${FIRST_RESULT}"`), 1, "the listing is rendered once");
   } finally {
     delete globalThis.__praktikaSearchJobs;
@@ -924,6 +926,37 @@ test("a follow-up without model wording keeps its own listing before the fallbac
     assert.ok(secondLink.index < secondCard, "the listing comes before the no-answer card");
     assert.match(second.slice(secondCard), /Meil ei ole sellele küsimusele vastust/u, "the no-answer wording is kept");
     assert.equal(countMarkup(html, ">Koondvastus<"), 0, "a fallback is never labelled as a summary");
+
+    const specificQuestion = "Millised on metsa täpsed andmed?";
+    const specific = noAnswerOf(specificQuestion);
+    specific.answer.intro = "Meil ei ole sellele küsimusele vastust. Andmed ei sisalda küsitud perioodi.";
+    transport.queue(emits(
+      { type: "results", searchResults: listingOf() },
+      { type: "answer", result: specific },
+    ));
+    askFollowUp(specificQuestion);
+    await settle();
+    const specificTurn = fallbackTurn(renderToStaticMarkup(renderer.render(SearchResults, pageProps)), specificQuestion);
+    assert.match(specificTurn, /Andmed ei sisalda küsitud perioodi/u, "specific no-answer wording stays intact");
+
+    const routeQuestion = "Kas Konsulentide kontaktid on ajakohased?";
+    const route = {
+      id: "forest-consultant-directory", title: "Konsulentide kontaktid",
+      url: "https://www.eramets.ee/konsulentide_nimekiri/", sourceTier: "official",
+    };
+    const routeListing = listingOf([route]);
+    const routeAnswer = noAnswerOf(routeQuestion, routeQuestion);
+    routeAnswer.sources = [{ ...route, citation: 1 }];
+    transport.queue(emits(
+      { type: "results", searchResults: routeListing },
+      { type: "answer", result: routeAnswer },
+    ));
+    askFollowUp(routeQuestion);
+    await settle();
+    const routeTurn = fallbackTurn(renderToStaticMarkup(renderer.render(SearchResults, pageProps)), routeQuestion);
+    assert.match(routeTurn, /class="no-answer-next-step">Võid vaadata:/u);
+    assert.ok(linkIn(routeTurn, route.url), "the next step is a real listed link");
+    assert.equal(countMarkup(routeTurn, `href="${route.url}"`), 1, "the route is not listed twice");
   } finally {
     delete globalThis.__praktikaSearchJobs;
   }

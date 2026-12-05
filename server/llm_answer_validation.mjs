@@ -189,16 +189,33 @@ function recognizedFacetRoot(root) {
   return DOMAIN_ROOTS.has(stem) ? stem : "";
 }
 
-function coordinatedImpactCoverage(query, text) {
+export function coordinatedImpactFacets(query, { verbFirst = false } = {}) {
   const normalized = normalize(query);
   const frame = IMPACT_QUESTION.exec(normalized);
   if (!frame) return null;
-  const targetText = normalized.slice(frame.index + frame[0].length).trim();
-  const facets = targetText.split(/\s+(?:ja|ning)\s+/u).map(queryTerms);
-  if (facets.length < 2 || facets.some((roots) => !roots.length)) return null;
-  const head = normalized.slice(0, frame.index).trim();
-  const primaryRoot = queryTerms(head).reduce((longest, root) => root.length > longest.length ? root : longest, "");
-  if (!primaryRoot) return null;
+  const targets = normalized.slice(frame.index + frame[0].length).trim().split(/\s+(?:ja|ning)\s+/u);
+  if (targets.length < 2) return null;
+  let head = normalized.slice(0, frame.index).trim();
+  let causeRoots = queryTerms(head);
+  if (!causeRoots.length && verbFirst && frame[0] !== "moju") {
+    // Use this form only when the first two words mark a standalone
+    // nominative subject and a partitive object. Do not guess tied roles.
+    const operands = targets[0].split(" ");
+    if (operands.length !== 2 || !/[aeiou]t$/u.test(operands[1])) return null;
+    [head, targets[0]] = operands;
+    causeRoots = queryTerms(head);
+    if (causeRoots.length !== 1 || causeRoots[0] !== head) return null;
+  }
+  const facets = targets.map(queryTerms);
+  if (!causeRoots.length || facets.some((roots) => !roots.length)) return null;
+  return { head, predicate: frame[0], causeRoots, targets, facets };
+}
+
+export function coordinatedImpactCoverage(query, text) {
+  const impact = coordinatedImpactFacets(query);
+  if (!impact) return null;
+  const { head, causeRoots, facets } = impact;
+  const primaryRoot = causeRoots.reduce((longest, root) => root.length > longest.length ? root : longest, "");
   const subject = head.split(" ").find((word) => queryTerms(word).includes(primaryRoot)) || primaryRoot;
   const claims = splitTextPassages(text).map(normalize).filter((claim) => (
     answerHasRoot(claim, subject) && IMPACT_RELATION.test(claim)

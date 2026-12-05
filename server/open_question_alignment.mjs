@@ -252,7 +252,7 @@ function scopedProtectivePractice(document, passages, body, limit, intervention)
   return null;
 }
 
-function openSourcePermission(document, now) {
+export function openSourcePermission(document, now) {
   if (document.sourceTier !== "official" || document.evidencePolicy !== "versioned" || !document.content
     || document._lawSection || document._focusedLawTerm || document._focusedLawTopic
     || document.routeClasses?.includes("official_legal_context")

@@ -29,8 +29,9 @@ import {
   queryTerms,
 } from "./search_query_terms.mjs";
 import { ambiguousBroadDomainGuidanceIds, directDirectoryDocumentIds } from "./search_selectors.mjs";
+import { NO_ANSWER_INTRO } from "./no_answer_message.mjs";
 export const NO_ANSWER_EYEBROW = "Vastust ei leitud";
-export const NO_ANSWER_INTRO = "Meil ei ole sellele küsimusele vastust. Meie allikatest ei leidnud me selget ja usaldusväärset vastust.";
+export { NO_ANSWER_INTRO };
 
 // One plain message for everything search does not answer. Any listing the
 // route already found stays visible beside it.

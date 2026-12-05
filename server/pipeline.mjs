@@ -20,6 +20,7 @@ import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
 import { openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { selectRetainedImpactReading } from "./retained_impact_reading.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -181,7 +182,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v124-checked-relation";
+export const SEARCH_RESPONSE_REVISION = "answer-v125-retained-passages";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -1154,6 +1155,7 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
   if (!reading) return null;
   const draft = composeSearchResponse(query, [...preceding, reading.document], {
     answerable: true, evidenceKind: reading.reviewedDescription ? "reviewed-open-description" : "broad-grounded-answer", total,
+    ...(reading.impactReading ? { quality: { answerIntent: "multi-source-synthesis" } } : {}),
   });
   const source = draft.sources.at(-1);
   const pack = buildEvidencePack({
@@ -1175,6 +1177,7 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
   });
   if (!evidencePackMatchesSources(pack, draft.sources)) return null;
   draft.evidence.sourceEvidencePack = pack;
+  if (reading.impactReading) draft.evidence.generalPassageReading = true;
   const noAnswer = {
     ...draft,
     answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO },
@@ -1187,22 +1190,27 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
       return attachEvidenceExcerpts(noAnswer, query, pack);
     }
   }
+  const missingFacets = reading.missingFacets || [];
+  const missingNote = missingFacets.length
+    ? `Vastuseta jäi küsimuse ${missingFacets.length === 1 ? "osa" : "osad"} ${missingFacets.map((index) => `nr ${index}`).join(", ")}.`
+    : "";
   const witnessed = finalizeVisibleAnswerWitnesses({
     ...draft,
     answer: {
       ...draft.answer,
-      eyebrow: reading.scopedPartial ? "Osaline vastus" : "Allikapõhine vastus",
+      eyebrow: reading.scopedPartial || missingFacets.length ? "Osaline vastus" : "Allikapõhine vastus",
       intro: reading.text,
       introCitations: [source.citation],
       note: reading.reviewedDescription ? (reading.contextLimited
         ? "Euroopa juhend kirjeldab üldist teemat ega kinnita eraldi küsitud olukorda."
         : "Väljavõte on Euroopa vabatahtlikust juhendist.")
-        : reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : "",
+        : reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : missingNote,
     },
   }, query, pack);
   if (witnessed.answer.intro !== reading.text || !answerCardAnswersQuery(witnessed, query)
     || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
   witnessed.evidence.openReadingCoverageQuery = reading.coverageQuery;
+  if (missingFacets.length) witnessed.evidence.openImpactMissingFacets = missingFacets;
   return witnessed;
 }
 
@@ -1261,13 +1269,16 @@ function checkedInventoryReading(draft, query) {
     }) && answerClaimsHaveVisibleWitnesses(draft);
 }
 
-function composeGeneralPassageReading(query, listing, total) {
+function retainedOrdinaryEvidence(listing) {
   const pageSize = Number.isInteger(listing?.pageSize) && listing.pageSize > 0 ? listing.pageSize : 12;
-  const retained = (listing?.evidenceCandidates || listing?.items || [])
-    .slice(0, pageSize * 3)
+  return (listing?.evidenceCandidates || listing?.items || [])
+    .slice(0, Math.min(36, pageSize * 3))
     .filter((source) => !QUERY_BOUND_ADAPTER_RETRIEVALS.has(source.retrieval)
       && source.retrieval !== "official-federated-search"
       && resultMatchesFilters(source, listing?.appliedFilters || {}));
+}
+
+function composeGeneralPassageReading(query, retained, total) {
   const sources = selectGeneralReadingSources(query, retained);
   if (!sources.length) return null;
   const draft = composeSearchResponse(query, sources, {
@@ -1312,7 +1323,7 @@ export async function createPortalDraft(query, {
     return completeFellingComparison(baseline, contextualComparison, retrievalQuery, listing, { signal, sort, clientKey });
   }
   const intentClassification = analyzeQueryIntent(templateQuery);
-  const mayReadOrdinary = !compoundPlan && !splitIndependentQuestions(query) && query === retrievalQuery && !forestEvidenceIntent(query)
+  const mayReadOrdinary = !compoundPlan && !splitIndependentQuestions(query) && query === retrievalQuery
     && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
     && assessSearchQuery(query).kind === "answerable";
   const candidates = conventionalEvidenceDocumentsFromListing(listing, retrievalQuery)
@@ -1325,10 +1336,15 @@ export async function createPortalDraft(query, {
     { allowModel: !statutoryGuidance },
   );
   if (practicalAnswer) return practicalAnswer;
+  const retained = mayReadOrdinary ? retainedOrdinaryEvidence(listing) : [];
+  // Select the permission-bound passage from the retained listing first.
+  // A narrower answer rank then cannot erase one answered facet of a question.
+  const impactReading = retained.length
+    ? composeOrdinaryOpenReading(query, selectRetainedImpactReading(query, retained), Number(listing.total || candidates.length))
+    : null;
   let openReading = null;
-  if (mayReadOrdinary) {
-    const pageSize = Number.isInteger(listing.pageSize) && listing.pageSize > 0 ? listing.pageSize : 12;
-    let remaining = (listing.evidenceCandidates || listing.items || []).slice(0, pageSize * 3);
+  if (mayReadOrdinary && !forestEvidenceIntent(query)) {
+    let remaining = retained;
     const preceding = [];
     for (let attempt = 0; attempt < 3 && remaining.length; attempt += 1) {
       const reading = selectOrdinaryOpenEvidence(query, remaining);
@@ -1914,25 +1930,18 @@ export async function createPortalDraft(query, {
     && Boolean(finalized.answer?.introCitations?.length || finalized.answer?.parts?.some((part) => part.citations?.length))
     && !repeatsOffTargetLead(finalized, finalized.answer?.intro)
     && answerClaimsHaveVisibleWitnesses(finalized) && answerCardAnswersQuery(finalized, retrievalQuery);
-  if (!hasSubstantiveAnswer && query === retrievalQuery && intentCovered
-    && assessSearchQuery(query).kind === "answerable"
-    && !compoundPlan && !splitIndependentQuestions(query) && !comparisonSubjects(query).length
+  if (!hasSubstantiveAnswer && mayReadOrdinary && intentCovered && !comparisonSubjects(query).length
     && !forestBalance && !plannedEvidence?.strong && !plannedEvidence?.requiresStrictScopeEvidence
     && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.requiredOnly
     && !plannedEvidence?.missingEvidenceRequirements?.length && !finalized.evidence?.intentTemplate
-    && !String(finalized.evidence?.kind || "").startsWith("structured-")
-    && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
-    && statesAskedTime(query, "")) {
-    const pageSize = Number.isInteger(listing?.pageSize) && listing.pageSize > 0 ? listing.pageSize : 12;
-    const retained = (listing?.evidenceCandidates || listing?.items || []).slice(0, pageSize * 3)
-      .filter((source) => !QUERY_BOUND_ADAPTER_RETRIEVALS.has(source.retrieval)
-        && resultMatchesFilters(source, listing?.appliedFilters || {}));
+    && !String(finalized.evidence?.kind || "").startsWith("structured-") && statesAskedTime(query, "")) {
+    if (impactReading && impactReading.answer.eyebrow !== NO_ANSWER_EYEBROW) return impactReading;
     const description = selectReviewedDescriptionEvidence(query, retained);
     const described = description && composeOrdinaryOpenReading(query, description, Number(listing.total || 0));
     if (described && described.answer.eyebrow !== NO_ANSWER_EYEBROW) return described;
     const inventory = composeInventoryReading(query, retained, Number(listing.total || 0));
     if (inventory) return inventory;
-    const reading = composeGeneralPassageReading(query, listing, Number(listing.total || 0));
+    const reading = composeGeneralPassageReading(query, retained, Number(listing.total || 0));
     if (reading) return reading;
   }
   if (openReading && finalized.answer?.eyebrow === NO_ANSWER_EYEBROW
@@ -2570,6 +2579,10 @@ async function searchWithinBudget(cleanQuery, {
     attempt: visibleRejected && llmResult.attempt
       ? { ...llmResult.attempt, reason: "visible-rejected" } : llmResult.attempt,
     evidenceKind, cacheEligible, publishedBindings, deterministicBindings,
+    // This pack contains only the checked source sentence, which did not prove
+    // the listed facets. A model rewrite cannot turn that partial into a full answer.
+    preserveCheckedPartial: Array.isArray(deterministicDraft.evidence?.openImpactMissingFacets)
+      && deterministicDraft.evidence.openImpactMissingFacets.length > 0,
     resolvePartialContribution: missingFacets
       ? (fields) => practicalGuidanceContribution(missingFacets, fields, deterministicResponse, retrievalQuery)
       : undefined,

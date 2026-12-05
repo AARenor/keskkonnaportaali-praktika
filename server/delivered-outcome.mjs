@@ -82,7 +82,7 @@ function dropsCheckedRelation(query, baselineFields, acceptedFields, publishedFi
   });
 }
 
-export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, deterministicBindings = {}, resolvePartialContribution }) {
+export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, deterministicBindings = {}, resolvePartialContribution, preserveCheckedPartial = false }) {
   const privateAttempt = attempt ? {
     provider: String(attempt.provider || "deterministic-current-evidence").slice(0, 160),
     status: String(attempt.status || "degraded").slice(0, 40),
@@ -113,17 +113,24 @@ export function deliveredOutcome({ publishedResponse, deterministicResponse, det
     privateAttempt.reason = acceptedSurvivors.length || !acceptedClaims.length
       ? "no-new-contribution" : "visible-rejected";
   }
+  const checkedPartial = preserveCheckedPartial && deterministicResponse?.answer?.eyebrow === "Osaline vastus";
   const droppedRelation = !contribution && dropsCheckedRelation(deterministicResponse?.query, baselineFields,
     acceptedSurvivors, answerFields(publishedResponse?.answer), publishedBindings, deterministicBindings);
-  const delivered = (!contribution && resolvePartialContribution) || droppedRelation
+  const delivered = (!contribution && (resolvePartialContribution || checkedPartial)) || droppedRelation
     ? { ...deterministicResponse, usage_telemetry: publishedResponse.usage_telemetry }
     : publishedResponse;
+  const previousNote = checkedPartial ? String(deterministicResponse.answer.note || "").trim() : "";
+  const deliveredNote = String(delivered.answer?.note || "").trim();
+  const note = previousNote && !deliveredNote.includes(previousNote)
+    ? [previousNote, deliveredNote].filter(Boolean).join(" ").slice(0, 700)
+    : delivered.answer?.note;
   const response = {
     ...delivered,
     ...partial,
     answer: delivered.answer ? {
       ...delivered.answer,
-      eyebrow: contribution ? "AI koondvastus"
+      ...(checkedPartial ? { note } : {}),
+      eyebrow: checkedPartial ? "Osaline vastus" : contribution ? "AI koondvastus"
         : delivered.answer.eyebrow === "AI koondvastus" ? "Allikapõhine kokkuvõte" : delivered.answer.eyebrow,
     } : delivered.answer,
   };

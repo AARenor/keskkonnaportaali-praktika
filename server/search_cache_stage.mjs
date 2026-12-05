@@ -6,6 +6,9 @@ import { noticeFilingCandidate } from "./notice_query.mjs";
 import { cacheHitUsageTelemetry } from "./search_usage_projection.mjs";
 import { projectSourceCacheCopy, SOURCE_EVIDENCE_COPY_CHARS } from "./source-registry.mjs";
 import { publicSourceWitnessKey } from "./source-identity.mjs";
+import { publicDeploymentRevision } from "./version.mjs";
+
+const deployedRevision = publicDeploymentRevision();
 
 function answerWithCurrentIntentMetadata(cached, query) {
   if (!cached?.answer || typeof cached.answer !== "object") return cached;
@@ -204,6 +207,7 @@ export function createSearchAnswerCacheRevision({
 } = {}) {
   const identity = {
     responseRevision: String(responseRevision || ""),
+    deployedRevision,
     lawRevision: String(lawRevision || ""),
     listingRevision: String(queryRevision || (windowId ? `window:${windowId}` : listingRevision || "unversioned")),
     windowId: String(windowId || ""),
