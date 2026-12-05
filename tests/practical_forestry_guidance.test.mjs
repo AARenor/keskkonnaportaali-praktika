@@ -53,7 +53,7 @@ test("an inventory lookup is partial without active law, even when a heading and
   assert.doesNotMatch(result.missing[0], /tell/iu);
 });
 
-test("current visible law supplies the licence but not a next step when inventory data is absent", async () => {
+test("both current law sections support an optional inventory step, not a duty", async () => {
   const now = Date.now();
   const section = (number, heading, content) => `<paragrahv id="para${number}"><kuvatavNr>§ ${number}.</kuvatavNr><paragrahvPealkiri>${heading}</paragrahvPealkiri><tavatekst>${content}</tavatekst></paragrahv>`;
   // Only the law transport is replaced. Production verifies and parses every
@@ -79,20 +79,28 @@ test("current visible law supplies the licence but not a next step when inventor
     ].includes(id));
     const guidance = practicalForestryGuidance(PARCEL_QUERY, sources, { now });
     assert.deepEqual(guidance.claims.map(({ text }) => text), [REGISTRY, INVENTORY, LICENSE]);
+    assert.deepEqual(guidance.suggestions?.[0]?.claimKinds, ["parcel-inventory-scope", "inventory-provider-license"]);
+    assert.match(guidance.suggestions[0].text, /võid[\s\S]*kaaluda[\s\S]*inventeerimi[\s\S]*tegevusloaga/iu);
+    assert.doesNotMatch(guidance.suggestions[0].text, /(?:peab|tuleb)\s+.*tell/iu);
     assert.equal(guidance.missing.length, 1);
     assert.match(guidance.missing[0], /inventeerimisandm/iu);
     assert.doesNotMatch(guidance.missing[0], /tell/iu);
     const methodOnly = sources.filter(({ id }) => id !== "law-metsaseadus-para11");
     const insufficient = practicalForestryGuidance(PARCEL_QUERY, methodOnly, { now });
     assert.deepEqual(insufficient.claims.map(({ text }) => text), [REGISTRY]);
+    assert.equal(insufficient.suggestions?.length || 0, 0);
     assert.equal(insufficient.missing.length, 1);
     assert.match(insufficient.missing[0], /inventeerimisandm/iu);
     assert.doesNotMatch(insufficient.missing[0], /tell/iu);
+    const noLicense = sources.filter(({ id }) => id !== "law-metsaseadus-para12");
+    assert.equal(practicalForestryGuidance(PARCEL_QUERY, noLicense, { now }).suggestions?.length || 0, 0);
     const mismatched = sources.map((source) => source.id === "law-metsaseadus-para12"
       ? { ...source, content: `${source.content} Muudetud ärakiri.` }
       : source);
     assert.ok(practicalForestryGuidance(PARCEL_QUERY, mismatched, { now }).missing.length);
+    assert.equal(practicalForestryGuidance(PARCEL_QUERY, mismatched, { now }).suggestions?.length || 0, 0);
     assert.ok(practicalForestryGuidance(PARCEL_QUERY, sources, { now: now + 86_400_001 }).missing.length);
+    assert.equal(practicalForestryGuidance(PARCEL_QUERY, sources, { now: now + 86_400_001 }).suggestions?.length || 0, 0);
     const query = "Kust leian metsatüki inventeerimisandmed ja mida teha, kui andmeid pole?";
     const action = "Kui metsa inventeerimisandmed puuduvad, telli inventuur metsakorraldustööde tegevusloaga ettevõtjalt.";
     const supplement = {
@@ -113,10 +121,11 @@ test("current visible law supplies the licence but not a next step when inventor
       useCache: false,
       generateAnswer,
     });
-    const baseline = await answerWith(sources, () => assert.fail("law definitions are not an action"));
+    const baseline = await answerWith(sources, () => assert.fail("law facts do not authorize a new model claim"));
     assert.equal(baseline.answer.eyebrow, "Osaline vastus");
     assert.match(baseline.clarification, /inventeerimisandm/iu);
     assert.doesNotMatch(baseline.clarification, /tell/iu);
+    assert.match(baseline.answer.note || "", /võid[\s\S]*kaaluda[\s\S]*inventeerimi[\s\S]*tegevusloaga/iu);
     const enriched = await answerWith([...sources, supplement], async (question, draft, { evidencePack }) => {
       const citation = draft.sources.find(({ id }) => id === supplement.id)?.citation;
       const result = validateGroundedAnswer({

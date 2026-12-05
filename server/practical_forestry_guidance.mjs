@@ -142,17 +142,24 @@ function inventoryGuidance(query, sources, needsProvider, now) {
     label: "kuidas registris konkreetset maaüksust otsida",
     requiredGroups: [["Metsaregister", "Metsaregistri", "Metsaportaal"], ["maaüksus", "katastritunnus"], ["otsi", "otsing"]],
   });
-  // The FAQ gives a conditional route only for records seen before. For a
-  // first-time absence the visible source does not establish a remedy.
-  if (needsProvider && !(priorHelp && visibility === "previous")) missingFacets.push({
+  // The FAQ is about records seen before, not missing data in general.
+  // The optional inventory step relies separately on both current law facts.
+  const canSuggestInventory = needsProvider && inventory && license;
+  if (needsProvider && !(priorHelp && visibility === "previous")
+    && !(canSuggestInventory && visibility === "never")) missingFacets.push({
     label: visibility === "never"
       ? "mida teha, kui inventeerimisandmeid pole varem olnud"
-      : priorHelp ? "kas inventeerimisandmed olid varem Metsaportaalis nähtavad"
-        : "mida teha, kui inventeerimisandmed puuduvad",
+      : visibility === "previous" ? "kuhu pöörduda varem nähtud inventeerimisandmete kohta"
+        : priorHelp || canSuggestInventory ? "kas inventeerimisandmed olid varem Metsaportaalis nähtavad"
+          : "mida teha, kui inventeerimisandmed puuduvad",
     requiredGroups: [["puudu", "ei ole", "pole"], ["inventuuri", "inventeerimise"], ["tegevusloaga"]],
     actionWords: ["telli", "tellige", "tellida", "tellima", "poordu", "poorduge", "poorduda"],
   });
-  return { claims: [lookup || portal, priorHelp, inventory, inventory && license].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets };
+  const suggestions = canSuggestInventory ? [{
+    claimKinds: ["parcel-inventory-scope", "inventory-provider-license"],
+    text: "Võid kaaluda metsa inventeerimise tellimist tegevusloaga metsakorraldustööde tegijalt.",
+  }] : [];
+  return { claims: [lookup || portal, priorHelp, inventory, inventory && license].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets, suggestions };
 }
 
 export function practicalForestryGuidance(query, visibleDocuments = [], { now = Date.now() } = {}) {
