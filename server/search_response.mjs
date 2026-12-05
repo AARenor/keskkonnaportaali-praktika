@@ -408,7 +408,9 @@ export function composeScopeResponse(query, assessment) {
   const cleanQuery = canonicalInput.ok ? canonicalInput.query : "";
   if (!isAllEnvironmentSearchEnabled() && (assessment.reason === "outside-environment-domain"
     || (assessment.reason === "personal-data-lookup" && !isForestRelatedQuery(cleanQuery)))) {
-    return composeNoAnswerResponse(cleanQuery);
+    // A non-forest personal lookup still uses the generic no-answer card, but
+    // its query must not become the title retained in job replay.
+    return composeNoAnswerResponse(assessment.reason === "personal-data-lookup" ? "" : cleanQuery);
   }
   if (assessment.kind === "live-weather") {
     const sources = responseSources(["weather-forecast", "kaia-service"]);
