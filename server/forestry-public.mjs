@@ -535,6 +535,8 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     locator: "§ 1–2: reguleerimisala ja inventeerimise eesmärk; § 3–4: kaardistamine ja eraldis; § 5: ülepinnaline takseerimine; § 14–17: majandamisvõtete kavandamine; § 18–19: raiemahu ja arvestuslangi metoodika; § 20–21: metsamajandamiskava. Kehtiv sõnastus 01.01.2025, RT I, 31.05.2024, 11.",
     _publishedAt: "2024-05-31",
     _catalogueReviewedAt: "2026-10-18T00:00:00.000Z",
+    _reviewedLawKey: "metsa-korraldamise-juhend",
+    _reviewedLawVersion: "131052024011",
     _forestryIntentKinds: ["forest-management-guide", "forest-inventory-method"],
   },
   {
@@ -550,6 +552,8 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     locator: "Lisa 3, lk 1, rida Y („Küps mets“). Sõnastus alates 01.01.2025, RT I, 31.05.2024, 11 (131052024011). Kontrollitud 04.12.2026.",
     _publishedAt: "2024-05-31",
     _catalogueReviewedAt: "2026-12-04T00:00:00.000Z",
+    _reviewedLawKey: "metsa-korraldamise-juhend",
+    _reviewedLawVersion: "131052024011",
     _forestryIntentKinds: ["forest-felling-maturity"],
   },
   {

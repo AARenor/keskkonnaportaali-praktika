@@ -2009,7 +2009,7 @@ function withReviewedCatalogueEvidence(document, { forceRouteOnly = false } = {}
     _answerEvidenceEligible: true,
     _evidenceVersion: reviewedCatalogueEvidenceVersion(document),
     _evidenceStatusAt: reviewedAt,
-    freshness: {
+    freshness: document.freshness ?? {
       class: "reviewed-catalogue-extract",
       basis: "reviewed-at",
       maxAgeMs: CATALOGUE_REVIEW_MAX_AGE_MS,

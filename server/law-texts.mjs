@@ -19,12 +19,16 @@ const RETRY_AFTER_FAILURE_MS = 5 * 60 * 1_000;
 const MAX_VERIFICATION_AGE_MS = 24 * 60 * 60 * 1_000;
 const MINIMUM_SECTION_LENGTH = 40;
 
+const INVENTORY_DEFINITION_SCOPE = "estonian-forest-inventory-definition";
+const INVENTORY_SECTION_ANCHORS = new Set(["para4", "para7", "para9", "para10", "para11", "para12"]);
+
 export const FOREST_LAWS = [
   { key: "metsaseadus", actId: "112052026020", title: "Metsaseadus", publicUrl: "https://www.riigiteataja.ee/akt/MS", minimumSections: 40 },
   { key: "metsa-majandamise-eeskiri", actId: "12771900", title: "Metsa majandamise eeskiri", publicUrl: "https://www.riigiteataja.ee/akt/12771900?leiaKehtiv", minimumSections: 10 },
   // Hoiuala, kaitseala, püsielupaik and shore rules in a forest come from here;
   // no other official source states them.
   { key: "looduskaitseseadus", actId: "109072026047", title: "Looduskaitseseadus", publicUrl: "https://www.riigiteataja.ee/akt/LKS", minimumSections: 60, tags: ["looduskaitse", "kaitseala", "hoiuala"] },
+  { key: "metsa-korraldamise-juhend", actId: "131082018008", title: "Metsa korraldamise juhend", minimumSections: 20, evidenceScope: INVENTORY_DEFINITION_SCOPE },
 ];
 
 const SUPERSCRIPT = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" };
@@ -157,6 +161,37 @@ function sectionDocument(law, section, version) {
   };
 }
 
+// Use the same verified statute and cache, but expose only its inventory
+// provisions. A scoped inventory record is not a general legal answer.
+function lawSectionDocuments(law, sections, version) {
+  if (law.evidenceScope !== INVENTORY_DEFINITION_SCOPE) {
+    return sections.map((section) => sectionDocument(law, section, version));
+  }
+  const documents = [];
+  for (const section of sections) {
+    if (!INVENTORY_SECTION_ANCHORS.has(section.anchor)) continue;
+    const subsection = section.anchor === "para7";
+    const text = subsection ? sectionSubsections(section.text).get("6") : section.text;
+    if (!text) continue;
+    const inventorySection = subsection
+      ? { ...section, anchor: "para7lg6", number: "§ 7 lg 6", text }
+      : section;
+    documents.push({
+      ...sectionDocument({ ...law, publicUrl: `https://www.riigiteataja.ee/et/akt/${version.id}` }, inventorySection, version),
+      tags: ["mets", "metsainventuur", "metsa inventeerimine", "takseerimine", law.title.toLocaleLowerCase("et")],
+      routeClasses: ["official_forestry_evidence"],
+      evidenceScope: law.evidenceScope,
+      freshness: {
+        class: "current-inventory-regulation",
+        basis: "reviewed-at",
+        maxAgeMs: MAX_VERIFICATION_AGE_MS,
+        requiresSourceTimestamp: true,
+      },
+    });
+  }
+  return documents;
+}
+
 // Throws rather than keep anything it could not confirm; the caller keeps the
 // last good text only while its verification is still recent.
 async function checkLaw(law, { fetchImpl, now }) {
@@ -168,9 +203,14 @@ async function checkLaw(law, { fetchImpl, now }) {
   if (!versionIsInForce(act.aktiParameetrid, now)) throw new Error("law feed version is not in force today");
   const verifiedAt = new Date(now).toISOString();
   const known = lawState.get(law.key);
-  if (known?.versionId === inForceId) {
+  if (known?.versionId === inForceId && known.verifiedAt !== null) {
     lawState.set(law.key, { ...known, verifiedAt, documents: known.documents.map((document) => ({ ...document, _catalogueReviewedAt: verifiedAt })) });
     return;
+  }
+  if (law.evidenceScope === INVENTORY_DEFINITION_SCOPE && known?.versionId !== inForceId) {
+    // Both metadata lookups agree that the old edition is no longer current.
+    // Keep that decision even if the body fails, but retry the new body later.
+    lawState.set(law.key, { versionId: inForceId, verifiedAt: null, documents: [] });
   }
   const xml = await fetchFromFeed(fetchImpl, `${inForceId}/blob-xml`, "xml");
   const sections = parseLawSections(xml);
@@ -186,7 +226,7 @@ async function checkLaw(law, { fetchImpl, now }) {
     versionId: inForceId,
     verifiedAt,
     validUntil: act.aktiParameetrid.kehtivuseLopp ? Date.parse(act.aktiParameetrid.kehtivuseLopp) : Infinity,
-    documents: sections.map((section) => sectionDocument(law, section, version)),
+    documents: lawSectionDocuments(law, sections, version),
   });
 }
 
@@ -232,8 +272,9 @@ export function currentForestLawSectionMatches(document, { now = Date.now() } = 
   if (document?._lawSection !== true || !document._lawVersionId) return false;
   for (const state of lawState.values()) {
     if (state.versionId !== document._lawVersionId || !usable(state, now)) continue;
-    return state.documents.some((candidate) => candidate.id === document.id
-      && candidate.url === document.url && candidate.content === document.content);
+    if (state.documents.some((candidate) => candidate.id === document.id
+      && candidate.url === document.url && candidate.content === document.content
+      && candidate.evidenceScope === document.evidenceScope)) return true;
   }
   return false;
 }
@@ -698,7 +739,7 @@ export function focusedLawSection(query, documents = []) {
   };
   const ranked = [];
   for (const document of documents) {
-    if (!document?._lawSection) continue;
+    if (!document?._lawSection || document.evidenceScope === INVENTORY_DEFINITION_SCOPE) continue;
     const sentences = String(document.content || "").split(/(?<=[.;:])\s+(?=\(?\d*[¹²³⁴⁵⁶⁷⁸⁹]*\)?\s*\p{Lu}|\(\d)/u);
     const matching = sentences.filter((sentence) => mentions(sentence));
     if (!matching.length) continue;
@@ -756,7 +797,7 @@ export function topicalLawSection(query, documents = []) {
   const seen = new Set();
   let lawCount = 0;
   for (const document of documents) {
-    if (!document?._lawSection) continue;
+    if (!document?._lawSection || document.evidenceScope === INVENTORY_DEFINITION_SCOPE) continue;
     if (lawCount++ >= 512) break;
     const key = String(document.id || document.url || "");
     if (!key || seen.has(key)) continue;
@@ -852,7 +893,7 @@ export function lawNumberSections(query, documents = []) {
   const byKey = new Map();
   let lawCount = 0;
   for (const document of documents) {
-    if (!document?._lawSection) continue;
+    if (!document?._lawSection || document.evidenceScope === INVENTORY_DEFINITION_SCOPE) continue;
     if (lawCount++ >= 512) break;
     const key = String(document.id || document.url || "");
     if (!key) continue;

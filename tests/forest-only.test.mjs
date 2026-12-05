@@ -524,7 +524,8 @@ test("comparison activities require visible permitted descriptions from the veri
     resetForestLawsForTests();
   }
 });
-const LAWS_WITH_ONE_SECTION = FOREST_LAWS.length;
+// LAW_XML below has one unrelated section, which the inventory scope excludes.
+const LAWS_WITH_ONE_SECTION = FOREST_LAWS.length - 1;
 
 test("law text keeps linked phrases and tables, and drops amendment marks and repealed subsections", () => {
   const [section] = parseLawSections(LAW_XML);

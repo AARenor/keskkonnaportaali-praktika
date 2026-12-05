@@ -270,7 +270,10 @@ Metsateatise üldjuhendi väljavõte kontrolliti 10.11.2026 [Keskkonnaameti juhe
 ## Teadlikult mitte automaatselt kasutatavad liidesed
 
 - Riigi Teataja õigusallikas lisatakse vastuse koostamisse alles siis, kui päring säilitab redaktsiooni kehtivusaja, paragrahvi ja tervikteksti viite. Praegu ei tehta otsingutulemuse põhjal siduvat õiguslikku järeldust.
-- Riigi Teataja voost loetakse jooksvalt kolm akti: metsaseadus (MS), metsa majandamise eeskiri ja looduskaitseseadus (LKS, lisatud 11.11.2026). Iga paragrahv kannab kehtiva redaktsiooni RT viidet ja kontrolliaega; kehtiva redaktsiooni kinnituseta teksti ei kasutata.
+- Riigi Teataja voost kontrollitakse metsaseadust (MS), metsa majandamise eeskirja, looduskaitseseadust (LKS) ja metsa korraldamise juhendit. Iga kasutatud paragrahv kannab redaktsiooni RT viidet ja kontrolliaega. Kinnitus aegub 24 tunniga või redaktsiooni kehtivuse lõppemisel.
+
+[Metsa korraldamise juhend](https://www.riigiteataja.ee/et/akt/131052024011) on keskkonnaministri 16.01.2009 määrus nr 2. Kontrollitud redaktsioon RT I, 31.05.2024, 11 jõustus 01.01.2025. Allikakataloog saab olemasoleva Riigi Teataja voo kaudu ainult § 4, § 7 lg 6 ning § 9 kuni 12 tõendid. Need selgitavad inventeerimise mõisteid ja metoodikat, mitte raiet lubavaid tingimusi ega elurikkust. Arenguklasside selgituses kasutatakse olemasolevat [lisa 3 viidet](https://www.riigiteataja.ee/aktilisa/1310/5202/4011/KKM_16012009_m2_Lisa3.pdf), mitte uut koopiat. Õigusakti ja selle tervikusse kuuluva lisa kasutus tugineb [autoriõiguse seaduse § 5 punktile 3](https://www.riigiteataja.ee/et/akt/112072025009#para5). See ei laiene Riigi Teataja muule sisule. Määruse kontroll jagab teiste aktide tunnist taustakontrolli, ajapiiri, mahupiirangut ja mälus hoitavat kehtivuse kontrolli. Kasutaja päringut Riigi Teatajale ei saadeta.
+
 - PXWebi ja PostgRESTi suvalisi tabeleid ei anta otse LLM-ile. Iga adapter peab valideerima tabeli skeemi, filtrid, ühiku, perioodi ja maksimaalse ridade arvu.
 - Ohuseire ja ilma reaalaja väärtusi ei kopeerita vana artikli väljavõttest. Kui tüübikindlat hetkeandmete adapterit ei ole, kuvatakse aus suunamisvastus.
 - Qdrant ei ole päringu hot path'is. PostgreSQL-i ja ametliku live-otsingu hübriid koos deterministliku intent- ja relevantsusjärjestusega annab praegu kontrollitavama tulemuse kui räsivektor.
