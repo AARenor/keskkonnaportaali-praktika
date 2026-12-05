@@ -442,8 +442,10 @@ function preferredReading(candidates, queryTokens) {
     const candidate = candidates[index];
     if (candidate.score !== best.score) break;
     if (!sameReviewedReadingWork(candidate, best)) continue;
-    const left = candidate.continuity ??= readingTopicContinuity(candidate.window.text, queryTokens);
-    const right = best.continuity ??= readingTopicContinuity(best.window.text, queryTokens);
+    candidate.continuity ??= readingTopicContinuity(candidate.window.text, queryTokens);
+    best.continuity ??= readingTopicContinuity(best.window.text, queryTokens);
+    const left = candidate.continuity;
+    const right = best.continuity;
     if (!left.topic || left.topic !== right.topic) continue;
     if (left.count > right.count
       || (left.count === right.count && left.count * right.total > right.count * left.total)) best = candidate;
