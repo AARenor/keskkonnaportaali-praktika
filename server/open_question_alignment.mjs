@@ -199,6 +199,19 @@ export function openAnswerRelationMatches(query, text) {
     .some((passage) => causalSidesMatch(target, normalize(passage))));
 }
 
+// This only compares two already grounded answers. It does not admit a source
+// or prove that a new claim is correct.
+export function openAnswerShowsRequestedRelation(query, text) {
+  const asked = stripAnswerStyleHints(normalize(query));
+  if (!asked.startsWith("miks ") && !asked.startsWith("kuidas ") && !ROLE_QUESTION.test(asked)
+    && !DIRECTED_CAUSE.test(asked) && !DEPENDENCY_RELATION.test(asked)) return null;
+  return splitTextPassages(text).some((passage) => {
+    const statement = normalize(passage);
+    return EXPLANATION_LINK.test(statement) || EXPLANATORY_RELATION.test(statement)
+      || DIRECTED_CAUSE.test(statement) || DEPENDENCY_RELATION.test(statement) || CAUSAL_MECHANISM.test(statement);
+  });
+}
+
 function damageIntervention(asked) {
   const words = asked.split(" ");
   if (words[0] !== "kuidas") return null;
