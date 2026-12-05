@@ -28,7 +28,8 @@ async function runWithProposal(query, sources, intro) {
   let called = false;
   let verdict;
   const response = await searchEnvironmentLive(query, {
-    deadlineAt: Date.now() + 6_500,
+    // Leave room for cold draft preparation before the model gate on slow runners.
+    deadlineAt: Date.now() + 30_000,
     searchResults: listing(sources),
     useCache: false,
     recordSearch: async () => ({ status: "disabled" }),
