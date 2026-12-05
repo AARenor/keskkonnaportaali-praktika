@@ -412,6 +412,20 @@ export function assessSearchQuery(query, options = {}) {
     };
   }
   const topic = domainRoots[0] || "mets";
+  // An unbound reference to a job is not an activity. Keep this deliberately
+  // narrow: an extra subject or qualifier may name the work, so let normal
+  // retrieval handle it rather than replacing an answer with a question.
+  const unspecifiedWork = /\b(?:selle\s+(?:too|tegevus)\w*|seda\s+(?:teha|tegevust)|selleks)\b/u.test(normalized);
+  const permissionQuestion = /\b(?:luba\w*|lo[aü]\w*|noud\w*|reegl\w*|kehti\w*|tohi\w*|voib|lubat\w*)\b/u.test(normalized);
+  const onlyGenericTerms = normalized.split(/\s+/u).every((word) => /^(?:kas|millis\w*|mis|mida|ma|pean|peab|vaja|tarvis|on|ja|voi|ning|selle|seda|selleks|jaoks|kohta|puhul|teha|tegem\w*|too\w*|tegevus\w*|mets\w*|kaitseal\w*|eesti|luba\w*|loa\w*|noud\w*|reegl\w*|kehti\w*|tohi\w*|voib|lubat\w*)$/u.test(word));
+  if (isForestRelatedQuery(cleanQuery) && unspecifiedWork && permissionQuestion && onlyGenericTerms) {
+    return {
+      kind: "needs-clarification",
+      topic: "mets",
+      reason: "unspecified-forestry-activity",
+      clarification: "Millist tööd või tegevust metsas mõtled?",
+    };
+  }
   const suspiciousUnknownTokens = normalized.split(/\s+/u).filter((word) => word.length >= 4
     && !/[aeiouõäöü]/u.test(word)
     && !/\d/u.test(word));
