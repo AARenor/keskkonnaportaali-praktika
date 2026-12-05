@@ -61,6 +61,12 @@ export function protectedLandGuidance(query, visibleDocuments = [], { now = Date
   if (!/\b(?:hoiuala|(?:loodus)?kaitseal|kaitstava|pusielupaik|kaitsevoond|natura)\w*/u.test(text)
     || !/\b(?:rai|metsarai|metsatoo|metsateat|langet)\w*/u.test(text)
     || !/\b(?:kust|kus|kuhu|kellelt|kellega|kuidas|kontroll\w*|piirang\w*|nou|kusida)\b/u.test(text)) return null;
+  const words = text.split(/\s+/u);
+  const namesManagedArea = words.some((word, index) => (
+    /^(?:hoiuala|(?:loodus)?kaitseala|pusielupaik)\w*$/u.test(word)
+    && !words.slice(Math.max(0, index - 3), index + 4)
+      .some((nearby) => /^(?:korval|lahedal|laheduses|naabruses|umbruses)$/u.test(nearby))
+  ));
 
   const claims = [];
   const kinds = new Set();
@@ -118,7 +124,7 @@ export function protectedLandGuidance(query, visibleDocuments = [], { now = Date
     if (currentForestLawSectionMatches(source, { now })) {
       // The manager provision names all three types. The separate cutting
       // condition below is specific to hoiuala and must not be generalized.
-      if (/\b(?:hoiuala|(?:loodus)?kaitseal|pusielupaik)\w*/u.test(text)) {
+      if (namesManagedArea) {
         const manager = passages.find((passage) => /Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet/iu.test(passage));
         add("authority-manager", "Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet.", [manager]);
       }

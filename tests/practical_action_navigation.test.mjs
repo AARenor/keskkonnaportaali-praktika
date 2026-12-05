@@ -143,4 +143,9 @@ test("case-specific advice uses the manager of the named protected area, not a g
   );
   assert.deepEqual(anotherArea.suggestions, []);
   assert.ok(anotherArea.missing.some((value) => /kellelt enne raiet nõu küsida/u.test(value)));
+  const nearbyQuery = "Kust kontrollida Natura alal metsaraie piiranguid, kui läheduses asub kaitseala, ja kellelt küsida enne raiet?";
+  const nearbyArea = protectedLandGuidance(nearbyQuery, [guide, genericContact, manager]);
+  assert.deepEqual(nearbyArea.suggestions, []);
+  const nearbyFinal = await draftAndFinal(nearbyQuery, [guide, genericContact, manager]);
+  assert.doesNotMatch(nearbyFinal.final.answer.note || "", /küsi Keskkonnaametilt nõu/iu);
 });
