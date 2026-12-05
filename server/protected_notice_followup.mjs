@@ -115,13 +115,19 @@ export function protectedLandGuidance(query, visibleDocuments = [], { now = Date
       noticeFallback = { source, noticeReview };
     }
 
-    if (/\bhoiuala\w*/u.test(text) && currentForestLawSectionMatches(source, { now })) {
-      const manager = passages.find((passage) => /Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet/iu.test(passage));
-      add("authority-manager", "Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet.", [manager]);
-      const rule = passages.find((passage) => /Hoiualal on metsaraie keelatud, kui see võib rikkuda kaitstava elupaiga struktuuri ja funktsioone ning ohustada elupaigale tüüpiliste liikide säilimist\./iu.test(passage));
-      add("protected-condition", "Hoiualal on metsaraie keelatud, kui see võib rikkuda kaitstava elupaiga struktuuri ja funktsioone ning ohustada elupaigale tüüpiliste liikide säilimist.", [rule]);
-      const aim = passages.find((passage) => /Metsaseaduse kohase metsateatise menetlemisel tuleb arvestada hoiuala kehtestamise eesmärki\./iu.test(passage));
-      add("protected-purpose", "Metsateatise menetlemisel tuleb arvestada hoiuala kehtestamise eesmärki.", [aim]);
+    if (currentForestLawSectionMatches(source, { now })) {
+      // The manager provision names all three types. The separate cutting
+      // condition below is specific to hoiuala and must not be generalized.
+      if (/\b(?:hoiuala|(?:loodus)?kaitseal|pusielupaik)\w*/u.test(text)) {
+        const manager = passages.find((passage) => /Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet/iu.test(passage));
+        add("authority-manager", "Kaitseala, hoiuala, püsielupaiga ja kaitstava looduse üksikobjekti valitseja on Keskkonnaamet.", [manager]);
+      }
+      if (/\bhoiuala\w*/u.test(text)) {
+        const rule = passages.find((passage) => /Hoiualal on metsaraie keelatud, kui see võib rikkuda kaitstava elupaiga struktuuri ja funktsioone ning ohustada elupaigale tüüpiliste liikide säilimist\./iu.test(passage));
+        add("protected-condition", "Hoiualal on metsaraie keelatud, kui see võib rikkuda kaitstava elupaiga struktuuri ja funktsioone ning ohustada elupaigale tüüpiliste liikide säilimist.", [rule]);
+        const aim = passages.find((passage) => /Metsaseaduse kohase metsateatise menetlemisel tuleb arvestada hoiuala kehtestamise eesmärki\./iu.test(passage));
+        add("protected-purpose", "Metsateatise menetlemisel tuleb arvestada hoiuala kehtestamise eesmärki.", [aim]);
+      }
     }
   }
   if (!kinds.has("authority-review") && noticeFallback) {
