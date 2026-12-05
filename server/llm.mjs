@@ -255,9 +255,6 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         parsed = parseLlmJson(extractLlmText(payload));
       }
       const validated = validateGroundedAnswer(parsed, providerDraft, query, evidencePack);
-      if (process.env.LLM_DEBUG_VALIDATION === "1" && !validated.answer) {
-        console.warn(JSON.stringify({ event: "answer-validation", reason: validated.rejectionReason, detail: String(validated.rejectionDetail || "").slice(0, 200) }));
-      }
       // Source sentences the model offers for the one ordinary reader attempt.
       // A missing field is normal. Keep the first reply's offer through the
       // one repair, which asks again but must not lose it.
