@@ -152,8 +152,22 @@ test("a negative source answer needs the same subject and negative action in one
   assert.equal(sourceCoversQuestionNegation(query, "Metsa muld säilitab süsinikku."), false);
   assert.equal(sourceCoversQuestionNegation(query, "Metsa muld säilitab süsinikku, aga turvas ei säilita plastikut."), false);
   assert.equal(sourceCoversQuestionNegation(query, "Metsa muld säilitab süsinikku või turvas ei säilita plastikut."), false);
+  assert.equal(sourceCoversQuestionNegation("Mida metsa muld ei säilita, kui maa on kuiv?", "Metsa muld säilitab süsinikku."), false);
   assert.equal(sourceCoversQuestionNegation(query, "Metsa muld ei ole kuiv ja säilitab süsinikku."), false);
   assert.equal(sourceCoversQuestionNegation("Mida säilitab metsa muld?", "Metsa muld säilitab süsinikku."), true);
+});
+
+test("a negative statement, reason question, or subordinate missing-data clause is not a negative object request", () => {
+  const answer = "Andmed kirjeldavad metsa seisundit ja nende vahe võib sõltuda mõõtmise viisist.";
+  for (const query of [
+    "Varud ei võrdu kasutatava kogusega.",
+    "Miks kaks metsaregistri arvu ei ühti?",
+    "Millal ametlikud andmed ei ühti?",
+    "Mida kirjeldavad metsaseire andmed, kui aastaandmeid ei ole avaldatud?",
+    "Mida kirjeldavad metsaseire andmed kui aastaandmeid ei ole avaldatud?",
+  ]) {
+    assert.equal(sourceCoversQuestionNegation(query, answer), true, query);
+  }
 });
 
 test("a reordered negative question cannot publish an affirmative source sentence", async () => {

@@ -20,6 +20,8 @@ const DENIED_QUERY_WORDS = new Set([
   "minu", "meie", "sinu", "teie", "oma", "see", "selle", "need", "nende",
 ]);
 const NEGATION_WORDS = new Set(["ei", "mitte", "pole"]);
+const NEGATIVE_OBJECT_QUESTIONS = new Set(["mida", "millist", "milliseid", "missugust", "missuguseid"]);
+const SUBORDINATE_CLAUSE_WORDS = new Set(["kui", "juhul", "et", "mis", "kes", "kus", "kuhu", "millal", "sest", "kuna"]);
 const CASE_ENDINGS = ["desse", "tesse", "dest", "test", "dega", "tega", "tele", "dele", "ide", "id", "ks", "lt", "st", "le", "ga", "te", "de", "d", "l", "t", "s", "e"];
 const CAUSAL_STARTS = new Set(["seetottu", "selleparast", "seeparast", "therefore", "thus"]);
 const CLAUSE_JOINS = new Set(["ja", "ning", "aga", "kuid", "voi"]);
@@ -62,12 +64,15 @@ function negativePredicates(tokens) {
   return predicates;
 }
 
-// A query's negative action cannot be answered by an affirmative extract.
-// The requested subject and the same negative predicate must occur in one
-// clause: another sentence or a different subject cannot lend it negation.
+// Only a direct question for the object of a negative action requires this
+// witness. A statement, reason question or subordinate missing-data condition
+// can be answered by an explanation that does not repeat the negative wording.
 export function sourceCoversQuestionNegation(query, answer) {
-  const asked = words(query);
-  if (!asked.some((word) => NEGATION_WORDS.has(word))) return true;
+  const firstClause = String(query || "").split(/[,;:.!?]/u, 1)[0];
+  const asked = words(firstClause);
+  if (!NEGATIVE_OBJECT_QUESTIONS.has(asked[0]) || splitIndependentQuestions(query)) return true;
+  const firstNegation = asked.findIndex((word) => NEGATION_WORDS.has(word));
+  if (firstNegation < 0 || asked.slice(1, firstNegation).some((word) => SUBORDINATE_CLAUSE_WORDS.has(word))) return true;
   const predicates = negativePredicates(asked);
   if (!predicates?.length) return false;
   const clauses = splitTextPassages(answer)
