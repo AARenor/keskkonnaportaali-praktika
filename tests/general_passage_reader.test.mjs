@@ -6,11 +6,17 @@ import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { reviewedCatalogueCorpusRecords } from "../server/corpus_ingestion.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
+import { acceptedClaim, deliveredOutcome } from "../server/delivered-outcome.mjs";
 import { buildEvidencePack, selectOrdinaryOpenEvidence } from "../server/evidence-pack.mjs";
 import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
+import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { createPortalDraft, searchEnvironmentLive } from "../server/pipeline.mjs";
+import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
+import { splitTextPassages } from "../server/search_evidence.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 
 const filters = { source: "all", category: "", year: null, sort: "relevance" };
@@ -164,6 +170,138 @@ test("a failed first exact extract does not hide a later publishable source caus
   assert.match(result.answer.intro, /põhjustab sellega kuuskede kuivamist/u);
   assert.deepEqual(result.answer.introCitations, [1]);
   assert.equal(result.sources.find(({ citation }) => result.answer.introCitations.includes(citation))?.url, guide.url);
+});
+
+async function runAnswerJob(query, sources, generateAnswer) {
+  const listing = {
+    status: "ready", total: sources.length, totalRelation: "eq", truncated: false,
+    page: 1, pageSize: 12, pageCount: 1, hasMore: false, appliedFilters: filters,
+    items: sources, evidenceCandidates: sources,
+  };
+  const events = [];
+  const job = createSearchJobRun({
+    kind: "search", scope: { question: query, retrievalQuery: query, page: 1, pageSize: 12, filters },
+    clientKey: "offline-dominance", acquireSlot: async () => () => undefined, listing: async () => listing,
+    answerSearch: (options) => searchEnvironmentLive(query, {
+      ...options, useCache: false, retainRequest: false, recordSearch: async () => ({ status: "disabled" }), generateAnswer,
+    }),
+    fallbackAnswer: ({ reason }) => assert.fail(`unexpected job fallback: ${reason}`),
+    publishListing: publicSearchListing, emptyListing: () => assert.fail("unexpected empty listing"),
+    flow: streamListingThenAnswer, listingDeadline: (start) => start + 5_000,
+    listingWindow: ({ remainingMs }) => remainingMs, answerDeadline: (start) => start + 8_000,
+  });
+  await job({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, ...payload }) });
+  assert.equal(events.at(-1)?.type, "answer");
+  return events.at(-1).result;
+}
+
+test("a real job keeps the sourced explanation when the model keeps only its introductory sentence", async () => {
+  const query = "Miks on kuuse-kooreürask oluline kuusekahjur?";
+  const guide = fetchedCopy(retainedArticle("bark-beetle-guidance"));
+  const baseline = await runAnswerJob(query, [guide], async () => ({
+    answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" },
+  }));
+  let verdict;
+  const result = await runAnswerJob(query, [guide], async (modelQuery, draft, { evidencePack }) => {
+    const [subset] = splitTextPassages(draft.answer.intro);
+    verdict = validateGroundedAnswer({
+      intro: subset, intro_citations: draft.answer.introCitations,
+      parts: [{ text: "Metsas lendavad helendavad elevandid.", citations: draft.answer.introCitations }],
+    }, draft, modelQuery, evidencePack);
+    return { ...verdict, attempt: { provider: "offline-fixture", status: verdict.answer ? "ready" : "degraded", reason: verdict.rejectionReason || "none" } };
+  });
+  assert.ok(verdict?.answer, verdict?.rejectionDetail);
+  assert.equal(verdict.acceptedClaims.length, 1);
+  assert.deepEqual(verdict.answer.parts, []);
+  assert.ok(result.answer.intro === baseline.answer.intro, "the checked explanation must not be replaced by its introductory subset");
+  assert.equal(result.answer.eyebrow, baseline.answer.eyebrow);
+  assert.deepEqual(result.answer.introCitations, baseline.answer.introCitations);
+  assert.equal(result.sources[0]?.url, guide.url);
+  assert.notEqual(result.answer.eyebrow, "AI koondvastus");
+  assert.equal(result.answerAttempt?.reason, "no-new-contribution");
+});
+
+test("a real job still publishes a concise, independently supported relation", async () => {
+  const query = "Mida näitab metsa ökoloogiline seisund?";
+  const source = officialServiceCatalogueDocuments().find(({ id }) => id === "forest-condition-review");
+  const claim = "Selle lähenemise puhul näitab metsa ökoloogiline seisund puistu looduslikkust.";
+  let verdict;
+  const result = await runAnswerJob(query, [source], async (modelQuery, draft, { evidencePack }) => {
+    verdict = validateGroundedAnswer({ intro: claim, intro_citations: [1], parts: [] }, draft, modelQuery, evidencePack);
+    return { ...verdict, attempt: { provider: "offline-fixture", status: verdict.answer ? "ready" : "degraded", reason: verdict.rejectionReason || "none" } };
+  });
+  assert.ok(verdict?.answer, verdict?.rejectionDetail);
+  assert.equal(result.answer.intro, claim);
+  assert.equal(result.answer.eyebrow, "AI koondvastus");
+  assert.equal(result.sources[0]?.url, source.url);
+});
+
+test("the winner guard leaves an exact source subset that retains the causal relation", async () => {
+  const query = "Miks on kuuse-kooreürask oluline kuusekahjur?";
+  const guide = fetchedCopy(retainedArticle("bark-beetle-guidance"));
+  const listing = { total: 1, page: 1, pageSize: 12, items: [guide], evidenceCandidates: [guide], appliedFilters: filters };
+  const draft = await createPortalDraft(query, { searchResults: listing, deadlineAt: Date.now() + 8_000 });
+  const baseline = await runAnswerJob(query, [guide], async () => ({
+    answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" },
+  }));
+  const [, relation] = splitTextPassages(baseline.answer.intro);
+  assert.ok(relation);
+  const pack = draft.evidence.sourceEvidencePack;
+  const outcome = deliveredOutcome({
+    deterministicResponse: baseline,
+    publishedResponse: { ...baseline, answer: { ...baseline.answer, intro: relation } },
+    acceptedClaims: [acceptedClaim(relation, [1], pack)],
+    attempt: { provider: "offline-fixture", status: "ready", reason: "none" },
+    publishedBindings: { 1: pack.bindings[1] }, deterministicBindings: { 1: pack.bindings[1] },
+  });
+  assert.ok(outcome.response.answer.intro === relation, "an independently supported explanation should remain concise");
+});
+
+test("the winner guard does not treat a different source binding as the same witness", async () => {
+  const query = "Miks on kuuse-kooreürask oluline kuusekahjur?";
+  const guide = fetchedCopy(retainedArticle("bark-beetle-guidance"));
+  const other = fetchedCopy({ ...guide, id: "other-witness", url: "https://keskkonnaamet.ee/naidis-metsakaitse" });
+  const listing = { total: 1, page: 1, pageSize: 12, items: [guide], evidenceCandidates: [guide], appliedFilters: filters };
+  const draft = await createPortalDraft(query, { searchResults: listing, deadlineAt: Date.now() + 8_000 });
+  const baseline = await runAnswerJob(query, [guide], async () => ({
+    answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" },
+  }));
+  const [subset] = splitTextPassages(baseline.answer.intro);
+  const sources = [{ ...guide, citation: 1 }, { ...other, citation: 2 }];
+  const pack = buildEvidencePack({ sources, query, plan: { kind: "general-passage-reading" } });
+  assert.ok(pack.entries.find(({ citation }) => citation === 2)?.content.includes(subset));
+  const claim = acceptedClaim(subset, [2], pack);
+  assert.ok(claim);
+  const outcome = deliveredOutcome({
+    deterministicResponse: baseline,
+    publishedResponse: { ...baseline, sources: [{ ...other, citation: 1 }], answer: { ...baseline.answer, intro: subset } },
+    acceptedClaims: [claim], attempt: { provider: "offline-fixture", status: "ready", reason: "none" },
+    publishedBindings: { 1: pack.bindings[2] }, deterministicBindings: { 1: draft.evidence.sourceEvidencePack.bindings[1] },
+  });
+  assert.ok(outcome.response.answer.intro === subset, "different source versions must not be conflated");
+  assert.equal(outcome.response.sources[0]?.url, other.url);
+});
+
+test("a real job retains a genuinely new, independently cited supported claim", async () => {
+  const query = "Miks jälgida kooreüraskit tormimurrus?";
+  const guidance = officialServiceCatalogueDocuments().find(({ id }) => id === "bark-beetle-guidance");
+  const claim = "Tormimurdu tasub jälgida, sest värskes tormimurrus sigib kooreürask langenud kuuskedel ja levib sealt kasvavatele kuuskedele.";
+  const extra = fetchedCopy({ ...article, id: "synthetic-complementary-guidance", url: "https://keskkonnaamet.ee/naidis-metsakaitse" }, {
+    content: claim, directive: "all",
+  });
+  let verdict;
+  const result = await runAnswerJob(query, [guidance, extra], async (modelQuery, draft, { evidencePack }) => {
+    const citation = draft.sources.find(({ url }) => url === extra.url)?.citation;
+    verdict = validateGroundedAnswer({
+      intro: draft.answer.intro, intro_citations: draft.answer.introCitations,
+      parts: [{ text: claim, citations: [citation] }],
+    }, draft, modelQuery, evidencePack);
+    return { ...verdict, attempt: { provider: "offline-fixture", status: verdict.answer ? "ready" : "degraded", reason: verdict.rejectionReason || "none" } };
+  });
+  assert.ok(verdict?.answer, verdict?.rejectionDetail);
+  assert.ok(result.answer.parts.some(({ text }) => text === claim));
+  assert.equal(result.answer.eyebrow, "AI koondvastus");
+  assert.equal(result.sources.find(({ citation }) => result.answer.parts[0].citations.includes(citation))?.url, extra.url);
 });
 
 test("a practical protection question keeps its checked, scoped advice", async () => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { isEvidencePack } from "./evidence-pack.mjs";
+import { openAnswerShowsRequestedRelation } from "./open_question_alignment.mjs";
 
 const acceptedClaimRecords = new WeakSet();
 const deterministicCacheValues = new WeakMap();
@@ -59,7 +60,29 @@ function repeatsBaseline(text, baselineFields) {
   return false;
 }
 
-export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, resolvePartialContribution }) {
+function sameBoundSources(left, right, leftBindings, rightBindings) {
+  const first = left.citations.map((citation) => leftBindings[citation]);
+  const second = right.citations.map((citation) => rightBindings[citation]);
+  if (!first.length || first.length !== second.length || first.some((item) => !item) || second.some((item) => !item)) return false;
+  return first.every((item) => second.some((other) => (
+    item.witnessKey === other.witnessKey && item.version === other.version
+      && item.snapshotHash === other.snapshotHash && item.policyBinding === other.policyBinding
+  )));
+}
+
+function dropsCheckedRelation(query, baselineFields, acceptedFields, publishedFields, publishedBindings, deterministicBindings) {
+  if (!acceptedFields.length || acceptedFields.length !== publishedFields.length
+    || openAnswerShowsRequestedRelation(query, baselineFields.map((field) => field.text).join(" ")) !== true
+    || openAnswerShowsRequestedRelation(query, acceptedFields.map((field) => field.text).join(" ")) !== false) return false;
+  return acceptedFields.every((field) => {
+    const sameSources = baselineFields.filter((baseline) => (
+      sameBoundSources(field, baseline, publishedBindings, deterministicBindings)
+    ));
+    return sameSources.length > 0 && repeatsBaseline(field.text, sameSources);
+  });
+}
+
+export function deliveredOutcome({ publishedResponse, deterministicResponse, deterministicCacheValue: cacheValue, acceptedClaims = [], attempt, evidenceKind, cacheEligible = false, publishedBindings = {}, deterministicBindings = {}, resolvePartialContribution }) {
   const privateAttempt = attempt ? {
     provider: String(attempt.provider || "deterministic-current-evidence").slice(0, 160),
     status: String(attempt.status || "degraded").slice(0, 40),
@@ -90,7 +113,9 @@ export function deliveredOutcome({ publishedResponse, deterministicResponse, det
     privateAttempt.reason = acceptedSurvivors.length || !acceptedClaims.length
       ? "no-new-contribution" : "visible-rejected";
   }
-  const delivered = resolvePartialContribution && !contribution
+  const droppedRelation = !contribution && dropsCheckedRelation(deterministicResponse?.query, baselineFields,
+    acceptedSurvivors, answerFields(publishedResponse?.answer), publishedBindings, deterministicBindings);
+  const delivered = (!contribution && resolvePartialContribution) || droppedRelation
     ? { ...deterministicResponse, usage_telemetry: publishedResponse.usage_telemetry }
     : publishedResponse;
   const response = {

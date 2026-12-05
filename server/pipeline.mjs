@@ -180,7 +180,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v123-general-passage-reader";
+export const SEARCH_RESPONSE_REVISION = "answer-v124-checked-relation";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -2404,8 +2404,8 @@ async function searchWithinBudget(cleanQuery, {
     "structured-national-weather-forecast",
     "structured-forest-balance",
   ].includes(evidenceKind) ? 5 : 20;
-  const publishedBindings = Object.fromEntries((publishedResponse.sources || []).map((source) => {
-    const originals = draft.sources.filter((candidate) => (
+  const bindingsFor = (response, sourceDraft) => Object.fromEntries((response.sources || []).map((source) => {
+    const originals = sourceDraft.sources.filter((candidate) => (
       stablePublicResultId(candidate) === source.id
       && candidate.url === source.url && candidate.locator === source.locator
       && Number.isInteger(candidate.citation) && candidate.citation > 0
@@ -2419,13 +2419,15 @@ async function searchWithinBudget(cleanQuery, {
       && retained.witnessKey !== null && retained.witnessKey === binding.witnessKey
       && retained.version === binding.version && retained.snapshotHash === binding.snapshotHash ? binding : undefined];
   }));
+  const publishedBindings = bindingsFor(publishedResponse, draft);
+  const deterministicBindings = bindingsFor(deterministicResponse, deterministicDraft);
   const missingFacets = deterministicDraft.evidence?.practicalModelCompletion
     ? deterministicDraft.evidence.missingFacets : null;
   const outcome = deliveredOutcome({
     publishedResponse, deterministicResponse, deterministicCacheValue: deterministicDraft, acceptedClaims: llmResult.acceptedClaims,
     attempt: visibleRejected && llmResult.attempt
       ? { ...llmResult.attempt, reason: "visible-rejected" } : llmResult.attempt,
-    evidenceKind, cacheEligible, publishedBindings,
+    evidenceKind, cacheEligible, publishedBindings, deterministicBindings,
     resolvePartialContribution: missingFacets
       ? (fields) => practicalGuidanceContribution(missingFacets, fields, deterministicResponse, retrievalQuery)
       : undefined,
@@ -2457,7 +2459,7 @@ async function searchWithinBudget(cleanQuery, {
   if (cacheableResponse && requestCanStillPersist({ signal, deadlineAt })) {
     const cacheResponse = prepareSearchAnswerCacheResponse(response, draft.sources, { now: Date.now() });
     if (cacheResponse) {
-      const copyExpiry = publicationCopyExpiry(publishedResponse);
+      const copyExpiry = publicationCopyExpiry(outcome.response);
       writeSearchAnswerCache({
         query: cleanQuery,
         revision: cacheRevision,
