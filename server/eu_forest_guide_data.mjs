@@ -49,12 +49,14 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     heading: 'Metsaga arvestavate ülestöötamistingimuste tagamine',
     excerpt: 'Üks põhielement, mida tuleb struktuurilise mitmekesisuse tagamiseks säilitada, on elupaigapuud. Neil puudel on põlispuude füüsilised omadused, isegi kui need puud ei ole väga vanad. Näiteks on neile omane: i) suur ümbermõõt, ii) tüve järjestikuste iga-aastaste juurdekasvude järkjärguline kitsenemine, iii) puidu südamiku vananemine ja sellega seotud kõdunemine, iv) tühimike ja õõnsuste olemasolu ja v) muutused võra struktuuris ja/või kujus. Need ainulaadsed struktuurid pakuvad ainulaadseid mikroelupaiku, mis on metsade elurikkuse säilitamise põhielemendid. Spetsialistidest metsaliigid, mis on tõenäolisemalt suuremas väljasuremisohus kui generalistidest liigid, on sageli selliste vanade kasvustruktuuridega seotud. Generalistid elunevad laiades elupaiganiši vahemikes ning võivad kasutada erinevaid elupaigaressursse. Seevastu spetsialistid elunevad kitsastes elupaiganiššides ja kasutavad piiratud elupaigaressursse. Seega taluvad generalistid muutuvaid keskkonnatingimusi tõenäolisemalt paremini kui spetsialistid. Samal ajal on spetsialistid tõenäolisemalt suuremas väljasuremisohus. See tähendab, et spetsialistidest metsaliikide arvukus on Euroopas langemas.',
     tags: ['elupaigapuud', 'õõnsused', 'mikroelupaigad', 'elurikkus'],
+    descriptiveRanges: [{ subject: [82, 94], spans: [[96, 181], [182, 443]] }],
   },
   {
     page: 24,
     heading: 'Metsade mulla- ja veeökosüsteemide säilitamine ja taastamine',
     excerpt: 'Metsamuld on omaette ökosüsteem. Selles toimub aktiivne elutegevus ja see säilitab suures koguses süsinikku. Mulla seisund omab suurt tähtsust metsa seisundi ja selle seisukohast, milline on metsa roll elurikkuse soodustamisel ja kliimamuutuste leevendamisel. Metsamulla seisundit peab kaitsma nii palju kui võimalik, et ära hoida selle olulist ja püsivat halvenemist. Üks metsamulla seisundi oluline mõjur on seened. Seened toimivad sümbiontide, lagundajate ja patogeenidena, täites metsaökosüsteemides olulisi funktsioone.',
     tags: ['metsamuld', 'süsinik', 'elurikkus'],
+    descriptiveRanges: [{ subject: [410, 416], spans: [[418, 524]] }],
   },
   {
     page: 26,

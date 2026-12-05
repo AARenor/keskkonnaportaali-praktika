@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { EU_FOREST_GUIDE_META, EU_FOREST_GUIDE_PASSAGES } from "./eu_forest_guide_data.mjs";
 import { extractSourceText, observeSourcePolicy, sourcePolicyBinding } from "./source_policy.mjs";
-import { sourceCanSupportPublicCitation, sourceCopyPermission, sourceCopyWitness } from "./source-registry.mjs";
+import { SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission, sourceCopyWitness } from "./source-registry.mjs";
 
 const REVIEW_MAX_AGE_MS = 366 * 24 * 60 * 60 * 1_000;
 const CHECKED_AT = new Date(EU_FOREST_GUIDE_META.checkedAt).toISOString();
@@ -12,8 +12,36 @@ function guideLocator(page) {
   return `Lk ${page}. ${EU_FOREST_GUIDE_META.attribution} Litsents: ${EU_FOREST_GUIDE_META.licenseUrl} ${EU_FOREST_GUIDE_META.changes} ${EU_FOREST_GUIDE_META.scope}`;
 }
 
+function descriptionFacts(passage) {
+  if (!passage.descriptiveRanges) return undefined;
+  const slice = (range) => {
+    if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isInteger)
+      || range[0] < 0 || range[1] <= range[0] || range[1] > passage.excerpt.length) {
+      throw new Error(`Invalid descriptive range on guide page ${passage.page}`);
+    }
+    return passage.excerpt.slice(...range);
+  };
+  return Object.freeze(passage.descriptiveRanges.map(({ subject, spans }) => {
+    const name = slice(subject);
+    const sentences = spans.map(slice);
+    if (!name.trim() || sentences.length === 0 || sentences.some((sentence) => !/[.!?]$/u.test(sentence))
+      || name.length + sentences.reduce((total, sentence) => total + sentence.length, 0) > SOURCE_EVIDENCE_COPY_CHARS) {
+      throw new Error(`Invalid descriptive annotation on guide page ${passage.page}`);
+    }
+    return Object.freeze({ subject: name, spans: Object.freeze(sentences) });
+  }));
+}
+
+function sameDescriptionFacts(actual, expected) {
+  return Array.isArray(actual) && Array.isArray(expected) && actual.length === expected.length
+    && actual.every((fact, index) => fact && fact.subject === expected[index].subject
+      && Array.isArray(fact.spans) && fact.spans.length === expected[index].spans.length
+      && fact.spans.every((span, spanIndex) => span === expected[index].spans[spanIndex]));
+}
+
 const sources = Object.freeze(EU_FOREST_GUIDE_PASSAGES.map((passage) => {
   const url = `${EU_FOREST_GUIDE_META.pdfUrl}#page=${passage.page}`;
+  const descriptiveFacts = descriptionFacts(passage);
   const contentHash = digest(passage.excerpt);
   // The checked witness covers this excerpt and this edition only. An absent
   // X-Robots-Tag is still an observed header result, hence the empty array.
@@ -38,6 +66,7 @@ const sources = Object.freeze(EU_FOREST_GUIDE_PASSAGES.map((passage) => {
     url,
     locator: guideLocator(passage.page),
     tags: Object.freeze([...passage.tags]),
+    ...(descriptiveFacts ? { descriptiveFacts } : {}),
     topics: Object.freeze([...passage.tags]),
     summary: passage.excerpt,
     content: passage.excerpt,
@@ -83,6 +112,7 @@ export function isReviewedEuForestGuidePassage(document = {}, { now = Date.now()
     || document.freshness?.requiresSourceTimestamp !== true
     || document._contentHash !== approved._contentHash
     || document._sourcePolicyBinding !== approved._sourcePolicyBinding
+    || (document.descriptiveFacts !== undefined && !sameDescriptionFacts(document.descriptiveFacts, approved.descriptiveFacts))
     || document.locator !== approved.locator
     || !sourceCanSupportPublicCitation(document, { now }).eligible) return false;
   const witness = sourceCopyWitness(document);
@@ -99,4 +129,16 @@ export function isReviewedEuForestGuidePassage(document = {}, { now = Date.now()
     const text = extractSourceText(part).normalize("NFKC");
     return text.length > 0 && original.includes(text);
   }));
+}
+
+// An annotation is usable only when its subject and sentences survived the
+// publisher-permitted projection of this same checked source body.
+export function reviewedEuForestDescriptions(document = {}, { now = Date.now() } = {}) {
+  if (!isReviewedEuForestGuidePassage(document, { now })) return [];
+  const approved = sourceByUrl.get(document.url);
+  if (!sameDescriptionFacts(document.descriptiveFacts, approved.descriptiveFacts)
+    || typeof document.content !== "string") return [];
+  const content = extractSourceText(document.content).normalize("NFKC");
+  return approved.descriptiveFacts.filter(({ subject, spans }) =>
+    content.includes(subject.normalize("NFKC")) && spans.every((span) => content.includes(span.normalize("NFKC"))));
 }
