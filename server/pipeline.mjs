@@ -18,7 +18,7 @@ import {
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence } from "./evidence-pack.mjs";
-import { openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -1123,14 +1123,22 @@ function composeOrdinaryOpenReading(query, reading, total) {
     answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO },
   };
   if (!reading.exact) return attachEvidenceExcerpts(noAnswer, query, pack);
-  try {
-    assertAnswerAddressesQuery(reading.text, reading.coverageQuery);
-  } catch {
-    return attachEvidenceExcerpts(noAnswer, query, pack);
+  if (!reading.scopedPartial) {
+    try {
+      assertAnswerAddressesQuery(reading.text, reading.coverageQuery);
+    } catch {
+      return attachEvidenceExcerpts(noAnswer, query, pack);
+    }
   }
   const witnessed = finalizeVisibleAnswerWitnesses({
     ...draft,
-    answer: { ...draft.answer, eyebrow: "Allikapõhine vastus", intro: reading.text, introCitations: [1] },
+    answer: {
+      ...draft.answer,
+      eyebrow: reading.scopedPartial ? "Osaline vastus" : "Allikapõhine vastus",
+      intro: reading.text,
+      introCitations: [1],
+      note: reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : "",
+    },
   }, query, pack);
   if (witnessed.answer.intro !== reading.text || !answerCardAnswersQuery(witnessed, query)
     || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
@@ -1783,6 +1791,7 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
     && answerClaimsHaveVisibleWitnesses(draft)) return true;
   const intro = String(draft.answer.intro);
   const text = answerCardText(draft);
+  if (!openAnswerRelationMatches(query, text)) return false;
   const durationQuestion = deterministicEvidence && asksForDuration(query);
   if (durationQuestion && !answersAskedDuration(query, text)) return false;
   const eurostatLead = draft.evidence?.kind === "structured-forest-balance"

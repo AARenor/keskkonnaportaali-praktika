@@ -8,7 +8,7 @@ import { hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages 
 import { FOREST_VOCABULARY_PATTERN, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
-import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
+import { guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 
 const QUESTION_START = /^(?:kas|kuidas|kui|kust|kus|miks|mis|mida|mille|millal|millist|millise\w*|mitu)\b/u;
@@ -42,9 +42,15 @@ const OPEN_PROSE = /^(?:miks|kuidas|mis|mida|millest|millele|millega)\b/u;
 const OPEN_SCOPE_LIMIT = /\b(?:koik\w*|iga\w*|kogu\w*|terve\w*|alati|kunagi|pole|noud\w*|kohustus\w*|seadus\w*|eeskiri\w*|luba\w*|peab|pean|tuleb|eraldise\w*|maatuk\w*|omanik\w*)\b/u;
 const CONSIDERATION = /^mida (?:peaks )?(?:arvestada|arvestama)\b/u;
 const EXPLANATORY_RELATION = /\b(?:pohjust\w*|soltub|soltuvad|parandab|parandavad|vahendab|vahendavad|soodustab|soodustavad|takistab|takistavad|aitab|aitavad)\b/u;
-const FACTOR_RELATION = /\b(?:soltub|soltuvad|arvestatakse|mojutab|mojutavad|olene[bv]\w*)\b/u;
+const DEPENDENCY_RELATION = /\b(?:soltub|soltuvad|oleneb|olenevad|arvestatakse)\b/u;
+const DIRECTED_CAUSE = /\b(?:pohjustab|pohjustavad|pohjustas|pohjustasid|pohjustatud|tingitud)\b/u;
+const NOMINAL_CAUSE = /\b(?:pohjus|pohjuseks|tagajarg|tagajarjeks)\b/u;
 const CONTINUED_SUBJECT = /^(?:see|selle|seda|need|nende|ta|tema|nad)\b/u;
 const OPEN_EXTRACT_LIMIT = /\b(?:ei|pole|mitte|tohi\w*|keela\w*|lubat\w*|esita(?:ge)?|raiu(?:ge)?|langeta(?:ge)?)\b/u;
+const DAMAGE_REDUCTION = /^(?:vahendada|leevendada|ennetada|valtida)$/u;
+const DAMAGE_NOUN = /^(?:kahju\w*|surve\w*|oht\w*|risk\w*)$/u;
+const ENABLES = /\b(?:voimaldab|voimaldavad)\b/u;
+const BENEFICIAL_OUTCOME = /\b(?:areneda|kasvada|taastuda|paraneda|sailida|pusida)\b/u;
 const MAX_OPEN_PASSAGE_CHARS = 540;
 // Subject terminology only. The broad dead-tree expression includes material
 // outside the reviewed passage, so its relation to lagupuit is partial.
@@ -71,9 +77,103 @@ function forms(word) {
   return second !== stem && second.length >= 8 ? [word, stem, second] : [word, stem];
 }
 
+function factorTarget(asked) {
+  return asked.replace(CONSIDERATION, "").replace(/ hindamisel$/u, "").trim();
+}
+
+function relationWords(text) {
+  return text.split(" ").filter((word) => word.length >= 4 && !STOP_WORDS.has(word));
+}
+
+function containsRelationWords(text, words) {
+  const formsInText = new Set(relationWords(text).flatMap(forms));
+  return words.length > 0 && words.every((word) => (
+    forms(word).some((form) => formsInText.has(form))
+    || (word.length >= 6 && word.endsWith("le") && formsInText.has(word.slice(0, -1)))
+  ));
+}
+
+function causalSides(text) {
+  const relation = DIRECTED_CAUSE.exec(text);
+  if (!relation) return null;
+  const left = text.slice(0, relation.index).trim();
+  const right = text.slice(relation.index + relation[0].length).trim();
+  return ["pohjustatud", "tingitud"].includes(relation[0])
+    ? { cause: right, effect: left } : { cause: left, effect: right };
+}
+
+function dependencySubject(text) {
+  const predicate = DEPENDENCY_RELATION.exec(text);
+  if (!predicate) return "";
+  const left = text.slice(0, predicate.index).trim();
+  if (predicate[0] === "arvestatakse") return left;
+  const right = text.slice(predicate.index + predicate[0].length).trim().split(" ");
+  const firstFactor = right.findIndex((word) => word.length >= 5 && word.endsWith("st"));
+  // “X sõltub Y-st” and “sõltub X Y-st” name the affected thing
+  // before the first elative factor. A word only on the factor side cannot
+  // make the same extract answer how to assess that factor itself.
+  return firstFactor >= 0 ? `${left} ${right.slice(0, firstFactor).join(" ")}`.trim() : "";
+}
+
+export function openAnswerRelationMatches(query, text) {
+  const asked = stripAnswerStyleHints(normalize(query));
+  if (CONSIDERATION.test(asked) || asked.startsWith("millest soltub ")) {
+    const target = CONSIDERATION.test(asked) ? factorTarget(asked) : asked.slice("millest soltub ".length);
+    const topics = relationWords(target);
+    return splitTextPassages(text).some((passage) => containsRelationWords(dependencySubject(normalize(passage)), topics));
+  }
+  if (!asked.startsWith("miks ")) return true;
+  if (!DIRECTED_CAUSE.test(asked)) return !NOMINAL_CAUSE.test(asked);
+  const target = causalSides(asked.replace(/^miks (?:on )?/u, ""));
+  if (!target) return false;
+  return splitTextPassages(text).some((passage) => {
+    const relation = causalSides(normalize(passage));
+    return relation && containsRelationWords(relation.cause, relationWords(target.cause))
+      && containsRelationWords(relation.effect, relationWords(target.effect));
+  });
+}
+
+function damageIntervention(asked) {
+  const words = asked.split(" ");
+  if (words[0] !== "kuidas") return null;
+  const action = words.findIndex((word, index) => index > 0 && index < 6 && DAMAGE_REDUCTION.test(word));
+  if (action < 0) return null;
+  const object = words.slice(action + 1);
+  const harm = object.findIndex((word) => DAMAGE_NOUN.test(word));
+  if (harm < 1) return null;
+  const actor = relationWords(object.slice(0, harm).join(" "));
+  const affected = relationWords(object.slice(harm + 1).join(" "));
+  return actor.length && affected.length ? { actor, harm: forms(object[harm]), affected } : null;
+}
+
+function scopedProtectivePractice(document, passages, body, limit, intervention) {
+  // Keep the condition as evidence for synthesis. The exact fallback only
+  // quotes what the approach enables, not a local prescription or a claim
+  // that this measure alone solves the damage.
+  for (let index = 1; index < passages.length; index += 1) {
+    const condition = passages[index - 1];
+    const text = passages[index];
+    const context = normalize(condition);
+    const method = normalize(text);
+    const action = ENABLES.exec(method);
+    if (!action || relationWords(method.slice(0, action.index)).length < 2
+      || !containsRelationWords(context, intervention.actor)
+      || !intervention.harm.some((word) => textHasQueryRoot(context, word))
+      || !containsRelationWords(method, intervention.actor)
+      || OPEN_EXTRACT_LIMIT.test(method) || !guidanceEvidenceAppliesToClaim(document.evidenceScope, text)) continue;
+    const outcome = method.slice(action.index + action[0].length).split(" ja ", 1)[0].trim();
+    const result = BENEFICIAL_OUTCOME.exec(outcome);
+    if (!result || !containsRelationWords(outcome.slice(0, result.index).trim(), intervention.affected)) continue;
+    const selected = `${condition} ${text}`;
+    if (selected.length > limit || !body.includes(selected) || !hasCompleteSentenceEnding(text)
+      || sanitizeLlmEvidenceText(selected).replace(/\s+/gu, " ") !== selected) continue;
+    return { text, passages: [condition, text], exact: true, scopedPartial: true, coverage: intervention.actor.length + intervention.affected.length };
+  }
+  return null;
+}
+
 function openSourcePermission(document, now) {
-  if (document.evidenceScope != null || document.sourceTier !== "official"
-    || document.evidencePolicy !== "versioned" || !document.content
+  if (document.sourceTier !== "official" || document.evidencePolicy !== "versioned" || !document.content
     || document._lawSection || document._focusedLawTerm || document._focusedLawTopic
     || document.routeClasses?.includes("official_legal_context")
     || !sourceWitnessKey(document) || !sourceCanSupportPublicCitation(document, { now }).eligible) return null;
@@ -103,7 +203,7 @@ export function prepareOrdinaryOpenEvidence(query) {
   const intent = analyzeQueryIntent(raw);
   if (intent.intent !== "general" || intent.topic === "forest_notice") return null;
   const consideration = CONSIDERATION.test(asked);
-  const coverageQuery = consideration ? asked.replace(CONSIDERATION, "").replace(/ hindamisel$/u, "").trim() : raw;
+  const coverageQuery = consideration ? factorTarget(asked) : raw;
   const roots = queryTerms(coverageQuery).filter((term) => term.length >= 4
     && !BROAD_WORDS.has(term) && !SIGNIFICANCE.test(term) && !QUESTION_START.test(term)
     && !["eesti", "eestis", "puhul", "juures"].includes(term));
@@ -111,13 +211,17 @@ export function prepareOrdinaryOpenEvidence(query) {
   const anchors = asked.split(" ").filter((word) => word.length >= 5 && !STOP_WORDS.has(word) && !SIGNIFICANCE.test(word));
   const why = asked.startsWith("miks ") || ROLE_QUESTION.test(asked);
   const factors = consideration || asked.startsWith("millest ");
+  const intervention = damageIntervention(asked);
 
   function select(document, now) {
+    const scoped = document.evidenceScope != null;
+    if (scoped && (!intervention || !guidanceEvidenceAppliesToQuery(document, raw, { now }))) return null;
     const permission = openSourcePermission(document, now);
     if (!permission) return null;
     const limit = Math.min(permission.limit ?? SOURCE_EVIDENCE_BODY_CHARS, MAX_OPEN_PASSAGE_CHARS);
     const body = String(document.content).slice(0, SOURCE_EVIDENCE_BODY_CHARS).normalize("NFKC").replace(/\s+/gu, " ").trim();
     const passages = splitTextPassages(body);
+    if (scoped) return scopedProtectivePractice(document, passages, body, limit, intervention);
     let best;
     const passageInfo = (text) => {
       if (text.length < 36 || text.length > limit || !hasCompleteSentenceEnding(text) || text.includes("?")
@@ -134,7 +238,7 @@ export function prepareOrdinaryOpenEvidence(query) {
       const covered = pair ? new Set([...first.matched, ...last.matched]).size : last.matched.length;
       if (!covered) return;
       const relation = why ? EXPLANATION_LINK.test(last.normalized) || EXPLANATORY_RELATION.test(last.normalized)
-        : factors && FACTOR_RELATION.test(last.normalized);
+        : factors && DEPENDENCY_RELATION.test(last.normalized);
       // When the second sentence supplies the relation, the preceding subject
       // has to be present in the question and linked to that same sentence.
       if (pair && (!why || !relation || !first.matched.length
@@ -143,7 +247,7 @@ export function prepareOrdinaryOpenEvidence(query) {
         ))))) return;
       const exact = Boolean(relation && covered === roots.length
         && !OPEN_EXTRACT_LIMIT.test(first.normalized) && !OPEN_EXTRACT_LIMIT.test(last.normalized)
-        && !CONTINUED_SUBJECT.test(first.normalized));
+        && !CONTINUED_SUBJECT.test(first.normalized) && openAnswerRelationMatches(raw, text));
       if ((pair && !exact) || !body.includes(text)) return;
       if (best && (Number(best.exact) > Number(exact) || (best.exact === exact
         && (best.coverage > covered || (best.coverage === covered && best.text.length <= text.length))))) return;

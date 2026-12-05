@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { reviewedCatalogueCorpusRecords } from "../server/corpus_ingestion.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
+import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
+import { resolvePublicForestryIntent } from "../server/forestry-public.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
@@ -136,4 +138,56 @@ test("open source reader cannot use a permitted topic mention as a causal answer
   const unavailable = await readQuestion("Miks on kuuse-kooreürask oluline kuusekahjur?", [limited]);
   assert.equal(unavailable.result.answer.eyebrow, "Vastust ei leitud");
   assert.deepEqual(unavailable.result.answer.introCitations, []);
+});
+
+test("open source reader distinguishes assessing a restriction from a restriction affecting use", async () => {
+  const article = retainedArticle("forest-area");
+  const { result } = await readQuestion("Mida arvestada majandusmetsas puidu kasutuse piirangute hindamisel?", [article]);
+  assert.equal(result.searchResults.items[0]?.url, article.url);
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("open source reader cannot use the opposite direction of a requested causal relation", async () => {
+  const article = retainedArticle(birds);
+  for (const question of [
+    "Miks on metsalindude arvukuse kahanemine intensiivsema metsamajandamise põhjus?",
+    "Miks on intensiivsem metsamajandamine põhjustatud metsalindude arvukuse kahanemisest?",
+  ]) {
+    const { result } = await readQuestion(question, [article], birdWitness);
+    assert.equal(result.searchResults.items[0]?.url, article.url);
+    assert.deepEqual(result.answer.introCitations, [], question);
+  }
+});
+
+test("open source reader keeps the actual direction and uncertainty of a witnessed causal relation", async () => {
+  const article = retainedArticle(birds);
+  const { result } = await readQuestion("Miks on metsalindude arvukuse kahanemine põhjustatud intensiivsemast metsamajandamisest?", [article]);
+  assertCited(result, article, birdWitness);
+});
+
+const protectionQuestion = "Kuidas saab metsauuenduses vähendada sõraliste kahju noortele puudele?";
+
+test("open source reader keeps age trends without routing practical protection to age statistics", () => {
+  for (const question of [
+    "Miks metsad muutuvad nooremaks?",
+    "Miks muutuvad Eesti metsad nooremaks?",
+    "Eesti metsade vanuseline jaotus",
+    "Noorte metsade osakaalu muutus",
+    "Keskealiste metsade osakaal",
+    "Kas metsi on rohkem noori või vanu?",
+  ]) assert.equal(resolvePublicForestryIntent(question)?.kind, "forest-age-trend", question);
+  assert.notEqual(resolvePublicForestryIntent(protectionQuestion)?.kind, "forest-age-trend");
+  assert.notEqual(resolvePublicForestryIntent("Kuidas vähendada noorte metsade ulukikahju?")?.kind, "forest-age-trend");
+  assert.notEqual(resolvePublicForestryIntent("Kas noorte metsade kahjustuste arv väheneb?")?.kind, "forest-age-trend");
+});
+
+test("open source reader cites the licensed general protection approach without prescribing local action", async () => {
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-31");
+  const witness = "Tasakaalustatud jahipoliitika koos metsamajandamisalaste kaitsemeetmetega võimaldavad noortel puudel areneda ja samal ajal säilitada heas seisundis sõraliste populatsioonid.";
+  const { result, pack } = await readQuestion(protectionQuestion, [guide]);
+  assertCited(result, guide, witness);
+  assert.equal(result.answer.eyebrow, "Osaline vastus");
+  assert.match(result.answer.note, /vabatahtlik/u);
+  assert.match(pack.entries[0]?.content, /populatsiooni ja biotoopide seisundile ning kahju ulatusele/u);
+  assert.doesNotMatch(result.answer.intro, /\bpeab\b/u);
 });

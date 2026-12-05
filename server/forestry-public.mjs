@@ -1206,11 +1206,23 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     }
     return intent;
   }
-  if (hasForest && /\b(?:noor\w*|vana\w*|vanusjaot\w*|vanuselis\w*|keskealis\w*|keskmine\s+vanus)\b/u.test(text)
-    && (/\b(?:muutu\w*|suuren\w*|vahen\w*|rohkem|vahem|trend\w*|jaotus\w*|keskmine|kas)\b/u.test(text)
-      || /\bvanusjaot\w*\b/u.test(text))) {
-    return resolved("forest-age-trend");
-  }
+  const ageStructure = /\b(?:vanusjaot\w*|vanuseli\w* (?:jaotu\w*|struktuur\w*)|keskmis\w* vanus\w*|keskmine vanus\w*)\b/u;
+  const forestStand = /^(?:mets(?:a|as|ad|ade|ades|adele)?|metsi|puistu(?:d|te|s|tes)?)$/u;
+  const ageGroup = /^(?:noor|vana|vanem|keskealis)\w*$/u;
+  const ageLink = /^(?:on|oli|ole|uha|aina|rohkem|vahem|muutu\w*)$/u;
+  const ageTrend = /\b(?:muut\w*|suuren\w*|vahen\w*|nooren\w*|vanan\w*|rohkem|vahem|trend\w*|jaotus\w*|osakaal\w*|kas)\b/u;
+  const cohortMetric = /^(?:osakaal\w*|pindal\w*|arv\w*|hulk\w*|trend\w*|jaotu\w*|rohkem|vahem|(?:muutu|suuren[eu]|vahen[eu])\w*)$/u;
+  // An age word must describe the stand or age cohort that is changing. In
+  // an intervention question, young trees can instead be recipients of harm.
+  if (hasForest && (ageStructure.test(text) || (ageTrend.test(text) && tokens.some((token, index) => {
+    if (!forestStand.test(token)) return false;
+    const describesStand = ageGroup.test(tokens[index - 1] || "");
+    for (let at = index + 1; at <= index + 3 && at < tokens.length; at += 1) {
+      if (ageGroup.test(tokens[at]) || (describesStand && cohortMetric.test(tokens[at]))) return true;
+      if (!ageLink.test(tokens[at])) return false;
+    }
+    return false;
+  })))) return resolved("forest-age-trend");
   // "kuivad suved" is the everyday phrasing of a climate question; the older
   // pattern only matched the noun "kuivus", so those questions fell through to
   // generic retrieval and ended as a no-answer. "kuivendus" (drainage) is a
