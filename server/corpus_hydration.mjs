@@ -529,7 +529,8 @@ function compareHydrationRows(left, right, backlog) {
     || Number(left.position) - Number(right.position);
 }
 
-export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false, pdfOnly = false } = {}) {
+export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false, pdfOnly = false, reserveRefresh = false } = {}) {
+  const reserve = backlog && htmlOnly && reserveRefresh;
   const policy = corpusPolicyWitnessSql("document");
   const unwitnessed = `(NOT (document.metadata ? 'source_policy') OR NOT ${policy})`;
   const priority = backlog
@@ -574,10 +575,42 @@ export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false
     ? `priority ASC, source_order ASC, news_order ASC, portal_order ASC, guide_order ASC,
         fetched_at ASC, published_at DESC NULLS LAST, id DESC`
     : `priority ASC, candidate_order ASC NULLS LAST, fetched_at ASC, position ASC`;
+  const sourcePolicy = "document.metadata->'source_policy'";
+  const directives = `${sourcePolicy}->'directives'`;
+  // Priority 2 already means a nonempty body with a matching policy witness.
+  // The reserved lane is narrower than repair, including for known copy denials.
+  const refreshEligibility = reserve ? `,
+           CASE WHEN document.row_priority = 2
+             AND document.source_key = 'official-page-hydration'
+             AND document.source_tier = 'official'
+             AND document.metadata->>'source_kind' = 'official-page-hydration'
+             AND document.metadata->'hydrated' = 'true'::JSONB
+             AND ${sourcePolicy}->>'contentKind' = 'fetched-html'
+             AND ${sourcePolicy}->>'bodyHash' = document.metadata->>'source_body_hash'
+             AND ${sourcePolicy}->'use'->'answerEvidence' = 'true'::JSONB
+             AND ${sourcePolicy}->'use'->'retainBody' = 'true'::JSONB
+             AND (${directives}->'maxSnippetChars' = 'null'::JSONB OR ${directives}->'maxSnippetChars' >= '80'::JSONB)
+             AND document.fetched_at < NOW() - make_interval(days => ${APPROVED_PAGE_REFRESH_DAYS})
+             AND (NOT (document.metadata ? 'hydration_attempted_at') OR document.row_attempted_at < document.fetched_at)
+             AND CASE WHEN ${directives}->>'unavailableAfter' IS NULL THEN TRUE
+                      WHEN pg_input_is_valid(${directives}->>'unavailableAfter', 'timestamptz')
+                        THEN (${directives}->>'unavailableAfter')::TIMESTAMPTZ > NOW()
+                      ELSE FALSE END
+             THEN char_length(document.content) >= 80 ELSE FALSE END AS refresh_eligible` : "";
+  const columns = `canonical_url, fetched_at, fetched_at_us, published_at, id, position, priority,
+         candidate_order, source_order, news_order, portal_order, guide_order`;
+  // Both top-N selections reuse the same at most 500 inputs for this query.
+  // Keeping the full ordinary head makes unused reservation slots free to fill.
+  const selection = reserve
+    ? `(SELECT ${columns}, FALSE AS reserved_refresh FROM ranked ORDER BY ${order} LIMIT $2)
+       UNION ALL
+       (SELECT ${columns}, TRUE AS reserved_refresh FROM ranked WHERE refresh_eligible
+        ORDER BY fetched_at ASC, id ASC LIMIT $3)`
+    : `SELECT ${columns} FROM ranked ORDER BY ${order} LIMIT $2`;
   return `WITH candidates AS (
     SELECT canonical_url, position
     FROM unnest($1::TEXT[]) WITH ORDINALITY AS candidate(canonical_url, position)
-  ), ranked AS (
+  ), ranked AS ${reserve ? "MATERIALIZED " : ""}(
     SELECT document.canonical_url, document.fetched_at,
            (extract(epoch from document.fetched_at) * 1000000)::BIGINT AS fetched_at_us,
            document.published_at, document.id,
@@ -587,11 +620,11 @@ export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false
            CASE WHEN document.canonical_url ~ '/(uudised|teemad)/' THEN 0 ELSE 1 END AS news_order,
            CASE WHEN document.canonical_url LIKE 'https://keskkonnaportaal.ee/%'
              OR document.canonical_url LIKE 'https://www.keskkonnaportaal.ee/%' THEN 0 ELSE 1 END AS portal_order,
-           CASE WHEN document.canonical_url ~ '/(?:juhend|juhised|kasiraamat|kkk|kysimused|teemad|keskkonnakasutus|jaatmed|vesi|valisohk|kliima|radoon|hallitus|metsloom|loomahaig)' THEN 0 ELSE 1 END AS guide_order
+           CASE WHEN document.canonical_url ~ '/(?:juhend|juhised|kasiraamat|kkk|kysimused|teemad|keskkonnakasutus|jaatmed|vesi|valisohk|kliima|radoon|hallitus|metsloom|loomahaig)' THEN 0 ELSE 1 END AS guide_order${refreshEligibility}
     FROM candidates
     CROSS JOIN LATERAL (
       SELECT document.*, ${priority} AS row_priority,
-             ${candidateOrder} AS row_candidate_order
+             ${candidateOrder} AS row_candidate_order${reserve ? ", attempt.attempted_at AS row_attempted_at" : ""}
       FROM practice_corpus_documents document
       CROSS JOIN LATERAL (
         SELECT CASE
@@ -606,11 +639,7 @@ export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false
       LIMIT 1
     ) AS document
   )
-  SELECT canonical_url, fetched_at, fetched_at_us, published_at, id, position, priority,
-         candidate_order, source_order, news_order, portal_order, guide_order
-  FROM ranked
-  ORDER BY ${order}
-  LIMIT $2`;
+  ${selection}`;
 }
 
 export async function selectHydrationCandidates(client, rawCandidates, safeLimit, {
@@ -618,21 +647,39 @@ export async function selectHydrationCandidates(client, rawCandidates, safeLimit
   backlog = false,
   htmlOnly = false,
   pdfOnly = false,
+  reserveRefresh = false,
 } = {}) {
   const limit = Math.max(0, Math.trunc(Number(safeLimit) || 0));
   if (!limit) return [];
   if (preselected) return [...new Set(rawCandidates)].slice(0, limit);
   const selected = [];
+  // Give one fifth to refresh, keeping at least one ordinary slot when small.
+  const quota = backlog && htmlOnly && reserveRefresh && limit > 1 ? Math.max(1, Math.floor(limit / 5)) : 0;
+  const refreshes = quota ? [] : null;
   const sliceSize = 500;
-  const query = buildHydrationCandidateQuery({ backlog, htmlOnly, pdfOnly });
+  const query = buildHydrationCandidateQuery({ backlog, htmlOnly, pdfOnly, reserveRefresh: quota > 0 });
   for (let offset = 0; offset < rawCandidates.length; offset += sliceSize) {
-    const result = await client.query(
-      query,
-      [rawCandidates.slice(offset, offset + sliceSize), limit],
-    );
-    selected.push(...result.rows.map((row) => ({ ...row, position: Number(row.position) + offset })));
+    const parameters = [rawCandidates.slice(offset, offset + sliceSize), limit];
+    if (quota) parameters.push(quota);
+    const result = await client.query(query, parameters);
+    for (const row of result.rows) {
+      if (row.reserved_refresh) refreshes.push(row);
+      else selected.push({ ...row, position: Number(row.position) + offset });
+    }
     selected.sort((left, right) => compareHydrationRows(left, right, backlog));
     if (selected.length > limit) selected.length = limit;
+    if (refreshes) {
+      refreshes.sort((left, right) => Number(left.fetched_at_us) - Number(right.fetched_at_us) || Number(left.id) - Number(right.id));
+      if (refreshes.length > quota) refreshes.length = quota;
+    }
+  }
+  if (refreshes?.length) {
+    const urls = new Set(refreshes.map((row) => row.canonical_url));
+    for (const row of selected) {
+      if (urls.size === limit) break;
+      urls.add(row.canonical_url);
+    }
+    return [...urls];
   }
   return selected.map((row) => row.canonical_url);
 }
@@ -875,7 +922,7 @@ export function corpusBackfillHydrateLimit(value = process.env.CORPUS_BACKFILL_H
 // clock, so it neither blocks a body-less row nor forces a re-read, and it must
 // not abort the whole pass. A successful read clears the marker, so only a page
 // still waiting for a read that works carries one.
-export async function hydrateCorpusBacklog({ limit = 300, concurrency = 2, delayMs = 1_000 } = {}) {
+export async function hydrateCorpusBacklog({ limit = 300, concurrency = 2, delayMs = 1_000, reserveRefresh = false } = {}) {
   await ensureCorpusSchema();
   startCorpusIndexBackfill();
   const safeLimit = Math.max(0, Math.trunc(Number(limit) || 0));
@@ -888,7 +935,7 @@ export async function hydrateCorpusBacklog({ limit = 300, concurrency = 2, delay
       // would discard them without recording an attempt, so they could block it
       // again on every pass.
       const rawCandidates = corpusHydrationCandidates(await listHydrationCandidateUrls(client));
-      const urls = await selectHydrationCandidates(client, rawCandidates, safeLimit, { backlog: true, htmlOnly: true });
+      const urls = await selectHydrationCandidates(client, rawCandidates, safeLimit, { backlog: true, htmlOnly: true, reserveRefresh });
       const result = await hydrateUrls(client, urls, null, {
         limit: safeLimit,
         concurrency,

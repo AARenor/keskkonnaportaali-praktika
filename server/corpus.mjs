@@ -322,10 +322,9 @@ export function startContinuousCorpusBackfill({
     if (running) return;
     running = true;
     try {
-      // 150 pages per 10 minutes is a ceiling of 21,600 a day, which outruns the
-      // 5,316 a day a six day refresh of the official corpus needs while each
-      // pass stays a short burst of two-request batches one second apart.
-      await hydrateCorpusBacklog({ limit: batchSize, concurrency: 2, delayMs: 1_000 });
+      // Share the existing allowance between ordinary hydration and due
+      // refreshes of previously readable, policy-bound official pages.
+      await hydrateCorpusBacklog({ limit: batchSize, concurrency: 2, delayMs: 1_000, reserveRefresh: true });
     } catch {
       // A transient database or upstream failure must not stop the loop.
     } finally {

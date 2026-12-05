@@ -1497,3 +1497,98 @@ test("the corpus backlog refreshes bodies before the seven day evidence window c
     }
   }
 });
+
+test("continuous reservation selects the oldest eligible refresh while advancing ordinary hydration", { timeout: 30_000 }, async (t) => {
+  if (!dockerImageAvailable(POSTGRES_IMAGE)) {
+    if (process.env.ALLOW_POSTGRES_TEST_SKIP === "1") {
+      t.skip("isolated PostgreSQL fixture image is unavailable");
+      return;
+    }
+    assert.fail(`${POSTGRES_IMAGE} must already be available for the isolated fixture`);
+  }
+  const name = `corpus-refresh-reservation-${process.pid}-${randomBytes(3).toString("hex")}`;
+  const port = await reserveLoopbackPort();
+  const connectionString = `postgres://postgres@127.0.0.1:${port}/${POSTGRES_DATABASE}`;
+  const container = startPostgresContainer(name, port);
+  const client = new Client({ connectionString });
+  try {
+    await waitForPostgres(connectionString, { timeoutMs: 15_000 });
+    await client.connect();
+    await client.query(`
+      CREATE TEMP TABLE practice_corpus_documents (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        canonical_url TEXT UNIQUE NOT NULL, content TEXT NOT NULL, content_hash TEXT NOT NULL,
+        source_key TEXT NOT NULL, source_tier TEXT NOT NULL, is_available BOOLEAN NOT NULL DEFAULT TRUE,
+        fetched_at TIMESTAMPTZ NOT NULL, published_at DATE, metadata JSONB NOT NULL
+      )
+    `);
+    const now = Date.now();
+    const pending = Array.from({ length: 501 }, (_, index) => `${FIXTURE_ORIGIN}/reservation/empty-${index}`);
+    await client.query(`
+      INSERT INTO practice_corpus_documents (canonical_url, content, content_hash, source_key, source_tier, fetched_at, metadata)
+      SELECT url, '', '', 'official-sitemap', 'official', $2::TIMESTAMPTZ, '{}'::JSONB
+      FROM unnest($1::TEXT[]) WITH ORDINALITY AS items(url, position) ORDER BY position
+    `, [pending, new Date(now)]);
+    const fixture = async (label, age, mutation) => {
+      const url = `${FIXTURE_ORIGIN}/reservation/${label}`;
+      const fetchedAt = new Date(now - age * DAY_MS).toISOString();
+      const witness = structuredClone(bodyWitness(url, PREVIOUS_BODY, fetchedAt));
+      const metadata = {
+        hydrated: true, source_kind: "official-page-hydration",
+        source_body_hash: witness.bodyHash, sourceResourceKey: sourceResourceKey(url), source_policy: witness,
+      };
+      mutation?.(metadata, fetchedAt);
+      await client.query(`
+        INSERT INTO practice_corpus_documents (canonical_url, content, content_hash, source_key, source_tier, fetched_at, metadata)
+        VALUES ($1, $2, $3, 'official-page-hydration', 'official', $4, $5)
+        ON CONFLICT (canonical_url) DO UPDATE SET fetched_at = EXCLUDED.fetched_at, metadata = EXCLUDED.metadata
+      `, [url, PREVIOUS_BODY, sha256(PREVIOUS_BODY), fetchedAt, metadata]);
+      return url;
+    };
+    const newer = await fixture("due-before-expiry", 6.5);
+    const oldest = await fixture("oldest-success", 8);
+    const negatives = [
+      await fixture("still-fresh", 3),
+      await fixture("old-failed-attempt", 15, (metadata, stamp) => {
+        metadata.hydration_attempted_at = stamp;
+      }),
+      await fixture("recent-cooldown", 16, (metadata) => {
+        metadata.hydration_attempted_at = new Date(now - DAY_MS).toISOString();
+      }),
+      await fixture("copy-denied", 17, ({ source_policy: policy }) => {
+        policy.directives.nosnippet = true;
+        policy.use.displaySnippet = false;
+        policy.use.answerEvidence = false;
+      }),
+      await fixture("publisher-expired", 18, ({ source_policy: policy }) => {
+        policy.directives.unavailableAfter = new Date(now - DAY_MS).toISOString();
+      }),
+      await fixture("mismatched-hash", 19, ({ source_policy: policy }) => {
+        policy.artifactHash = sha256("wrong artifact");
+      }),
+      await fixture("noindex", 20, (metadata) => {
+        metadata.robots_noindex = true;
+      }),
+    ];
+    const { selectHydrationCandidates } = await import(CORPUS_HYDRATION_MODULE_URL);
+    // The two due resources live in different SQL slices. The older one wins
+    // even though hundreds of empty rows normally outrank both of them.
+    const candidates = [newer, ...pending, oldest, ...negatives];
+    const backlog = { backlog: true, htmlOnly: true };
+    const continuous = { ...backlog, reserveRefresh: true };
+    const ordinary = pending.slice(-5).reverse();
+    assert.deepEqual(await selectHydrationCandidates(client, candidates, 5, backlog), ordinary);
+    assert.deepEqual(await selectHydrationCandidates(client, candidates, 5, continuous), [oldest, ...ordinary.slice(0, 4)]);
+    assert.deepEqual(await selectHydrationCandidates(client, candidates, 2, continuous), [oldest, ordinary[0]]);
+    assert.deepEqual(await selectHydrationCandidates(client, candidates, 1, continuous), [ordinary[0]]);
+    assert.deepEqual(await selectHydrationCandidates(client, [newer, oldest], 5, continuous), [oldest, newer]);
+
+    await fixture("oldest-success", 0);
+    assert.deepEqual(await selectHydrationCandidates(client, candidates, 5, continuous), [newer, ...ordinary.slice(0, 4)]);
+    await fixture("due-before-expiry", 0);
+    assert.deepEqual(await selectHydrationCandidates(client, candidates, 5, continuous), ordinary);
+  } finally {
+    await client.end().catch(() => undefined);
+    assert.equal(removeContainer(container), true, "isolated refresh fixture container must be removed");
+  }
+});
