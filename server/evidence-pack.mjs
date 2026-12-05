@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
-import { openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
@@ -246,6 +246,36 @@ export function selectOpenExplanationEvidence(query, candidates, { now = Date.no
   return null;
 }
 
+export function selectOrdinaryOpenEvidence(query, candidates, { now = Date.now() } = {}) {
+  const reader = prepareOrdinaryOpenEvidence(query);
+  if (!reader) return null;
+  let best;
+  // This is the existing three-page retained listing, not a second search.
+  for (const document of candidates) {
+    const witness = reader.select(document, now);
+    if (!witness || instructionPassage(witness.text)) continue;
+    if (!best || (witness.exact && !best.exact)
+      || (witness.exact === best.exact && witness.coverage > best.coverage)) {
+      best = { document, coverageQuery: reader.coverageQuery, ...witness };
+    }
+  }
+  return best || null;
+}
+
+function projectReadingEvidence(source, passages, now) {
+  return projectSourceCopy({ ...source, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
+    purpose: "evidence",
+    now,
+    strict: true,
+    limit: SOURCE_EVIDENCE_BODY_CHARS,
+    selector: (text, limit) => {
+      const selected = passages.join(" ");
+      const body = text.normalize("NFKC").replace(/\s+/gu, " ").trim();
+      return selected.length <= limit && body.includes(selected) ? selected : "";
+    },
+  });
+}
+
 export function buildEvidencePack({ sources = [], query = "", plan = null, now = Date.now() } = {}) {
   const requiredRoles = [...new Set(plan?.requiredRoles || [])];
   const requiredIds = new Set(requiredRoles.map((role) => plan?.roleWitnesses?.[role]?.documentId).filter(Boolean));
@@ -267,14 +297,16 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     // the publisher allows. Inside that budget this selection names the passages
     // that answer the question, so a capped page hands over its measurement and
     // not the first sentences of its introduction.
-    const copy = alignment
-      ? projectOpenQuestionEvidenceCopy(source, { alignment, now })
-      : projectSourceCopy(source, {
-        purpose: "evidence",
-        now,
-        limit: SOURCE_EVIDENCE_BODY_CHARS,
-        selector: (text, limit) => selectEvidenceCopy(text, { query, limit }),
-      });
+    const copy = plan?.kind === "ordinary-open-reading"
+      ? projectReadingEvidence(source, plan.roleWitnesses?.["open-passage"]?.passages || [], now)
+      : alignment
+        ? projectOpenQuestionEvidenceCopy(source, { alignment, now })
+        : projectSourceCopy(source, {
+          purpose: "evidence",
+          now,
+          limit: SOURCE_EVIDENCE_BODY_CHARS,
+          selector: (text, limit) => selectEvidenceCopy(text, { query, limit }),
+        });
     if (!copy.permitted) return false;
     const windows = alignment ? rawWindows(copy.fields, query, alignment) : null;
     if (alignment && !windows.length) return false;

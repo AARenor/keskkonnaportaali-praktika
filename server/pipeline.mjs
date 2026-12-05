@@ -17,7 +17,7 @@ import {
 } from "./integrations.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
-import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence } from "./evidence-pack.mjs";
+import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence } from "./evidence-pack.mjs";
 import { openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
@@ -180,7 +180,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v121-bounded-source-quotes";
+export const SEARCH_RESPONSE_REVISION = "answer-v122-ordinary-source-reader";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -1094,6 +1094,50 @@ function descriptiveModelCandidate(query, documents) {
     })) || null;
 }
 
+function composeOrdinaryOpenReading(query, reading, total) {
+  if (!reading) return null;
+  const draft = composeSearchResponse(query, [reading.document], {
+    answerable: true, evidenceKind: "broad-grounded-answer", total,
+  });
+  const source = draft.sources[0];
+  const pack = buildEvidencePack({
+    query,
+    sources: draft.sources,
+    plan: {
+      kind: "ordinary-open-reading",
+      requiredRoles: ["open-passage"],
+      requiredOnly: true,
+      roleWitnesses: {
+        "open-passage": {
+          documentId: source.id,
+          ...sourceEvidenceBinding(source),
+          passages: reading.passages,
+        },
+      },
+    },
+  });
+  if (!evidencePackMatchesSources(pack, draft.sources)) return null;
+  draft.evidence.sourceEvidencePack = pack;
+  const noAnswer = {
+    ...draft,
+    answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO },
+  };
+  if (!reading.exact) return attachEvidenceExcerpts(noAnswer, query, pack);
+  try {
+    assertAnswerAddressesQuery(reading.text, reading.coverageQuery);
+  } catch {
+    return attachEvidenceExcerpts(noAnswer, query, pack);
+  }
+  const witnessed = finalizeVisibleAnswerWitnesses({
+    ...draft,
+    answer: { ...draft.answer, eyebrow: "Allikapõhine vastus", intro: reading.text, introCitations: [1] },
+  }, query, pack);
+  if (witnessed.answer.intro !== reading.text || !answerCardAnswersQuery(witnessed, query)
+    || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
+  witnessed.evidence.openReadingCoverageQuery = reading.coverageQuery;
+  return witnessed;
+}
+
 /** Internal draft builder. Its source admission metadata remains private. */
 export async function createPortalDraft(query, {
   deadlineAt,
@@ -1126,6 +1170,11 @@ export async function createPortalDraft(query, {
     return completeFellingComparison(baseline, contextualComparison, retrievalQuery, listing, { signal, sort, clientKey });
   }
   const intentClassification = analyzeQueryIntent(templateQuery);
+  const reading = !compoundPlan && !splitIndependentQuestions(query) && query === retrievalQuery && !forestEvidenceIntent(query)
+    && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
+    && assessSearchQuery(query).kind === "answerable"
+    ? selectOrdinaryOpenEvidence(query, listing.evidenceCandidates || listing.items || [])
+    : null;
   const candidates = conventionalEvidenceDocumentsFromListing(listing, retrievalQuery)
     .filter((document) => !isPermissionFocusedLawCandidate(document, intentClassification.intent));
   const statutoryGuidance = naturalRegenerationGuidance(retrievalQuery, candidates)
@@ -1136,6 +1185,8 @@ export async function createPortalDraft(query, {
     { allowModel: !statutoryGuidance },
   );
   if (practicalAnswer) return practicalAnswer;
+  const openReading = composeOrdinaryOpenReading(query, reading, Number(listing.total || candidates.length));
+  if (openReading && openReading.answer.eyebrow !== NO_ANSWER_EYEBROW) return openReading;
   // Route-only federated cards stay visible as discovery results but cannot
   // become answer evidence. Hydrate only independently eligible sources so a
   // search never spends six page requests on cards discarded immediately.
@@ -1703,6 +1754,8 @@ export async function createPortalDraft(query, {
       if (independent) return independent;
     }
   }
+  if (openReading && finalized.answer?.eyebrow === NO_ANSWER_EYEBROW
+    && (!shouldGenerateGroundedAnswer(finalized) || !finalized.evidence.sourceEvidencePack?.complete)) return openReading;
   return finalized;
 }
 
@@ -2228,7 +2281,8 @@ async function searchWithinBudget(cleanQuery, {
     } else {
       cardAnswers = true;
       try {
-        assertAnswerAddressesQuery([draft.answer.intro, ...(draft.answer.parts || []).map((part) => part.text)].join(" "), retrievalQuery);
+        assertAnswerAddressesQuery([draft.answer.intro, ...(draft.answer.parts || []).map((part) => part.text)].join(" "),
+          draft.evidence?.openReadingCoverageQuery || retrievalQuery);
       } catch {
         cardAnswers = false;
       }

@@ -4,8 +4,8 @@ import { comparisonSubjects } from "./comparison_query.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { classifyForestryGeographyScope } from "./municipalities.mjs";
-import { splitTextPassages } from "./search_evidence.mjs";
-import { FOREST_VOCABULARY_PATTERN, normalize, STOP_WORDS } from "./search_query_terms.mjs";
+import { hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages } from "./search_evidence.mjs";
+import { FOREST_VOCABULARY_PATTERN, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
 import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
@@ -38,6 +38,14 @@ const EXPLANATION_LIMIT = /\d|\b(?:ainult|aasta\w*|kevad\w*|suvel|sugisel|talvel
 const ROLE_PREDICATE = /\b(?:omab|taidab|mangib)\b/u;
 const EXPLANATION_LINK = /\b(?:sest|kuna|pakkudes|andes|luues|tagades|voimaldades|toetades|aidates)\b/u;
 const MAX_EXPLANATION_SOURCES = 12;
+const OPEN_PROSE = /^(?:miks|kuidas|mis|mida|millest|millele|millega)\b/u;
+const OPEN_SCOPE_LIMIT = /\b(?:koik\w*|iga\w*|kogu\w*|terve\w*|alati|kunagi|pole|noud\w*|kohustus\w*|seadus\w*|eeskiri\w*|luba\w*|peab|pean|tuleb|eraldise\w*|maatuk\w*|omanik\w*)\b/u;
+const CONSIDERATION = /^mida (?:peaks )?(?:arvestada|arvestama)\b/u;
+const EXPLANATORY_RELATION = /\b(?:pohjust\w*|soltub|soltuvad|parandab|parandavad|vahendab|vahendavad|soodustab|soodustavad|takistab|takistavad|aitab|aitavad)\b/u;
+const FACTOR_RELATION = /\b(?:soltub|soltuvad|arvestatakse|mojutab|mojutavad|olene[bv]\w*)\b/u;
+const CONTINUED_SUBJECT = /^(?:see|selle|seda|need|nende|ta|tema|nad)\b/u;
+const OPEN_EXTRACT_LIMIT = /\b(?:ei|pole|mitte|tohi\w*|keela\w*|lubat\w*|esita(?:ge)?|raiu(?:ge)?|langeta(?:ge)?)\b/u;
+const MAX_OPEN_PASSAGE_CHARS = 540;
 // Subject terminology only. The broad dead-tree expression includes material
 // outside the reviewed passage, so its relation to lagupuit is partial.
 const EXPLANATION_SUBJECT_TERMS = [
@@ -61,6 +69,99 @@ function forms(word) {
   if (stem === word || stem.length < 5) return [word];
   const second = stem.replace(CASE_ENDING, "");
   return second !== stem && second.length >= 8 ? [word, stem, second] : [word, stem];
+}
+
+function openSourcePermission(document, now) {
+  if (document.evidenceScope != null || document.sourceTier !== "official"
+    || document.evidencePolicy !== "versioned" || !document.content
+    || document._lawSection || document._focusedLawTerm || document._focusedLawTopic
+    || document.routeClasses?.includes("official_legal_context")
+    || !sourceWitnessKey(document) || !sourceCanSupportPublicCitation(document, { now }).eligible) return null;
+  const permission = sourceCopyPermission(document, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS, strict: true });
+  if (!permission.permitted) return null;
+  if (permission.binding) {
+    // Technical access to a fetched body is not a recorded rights decision.
+    return permission.policy?.rightsReview?.status === "reviewed" ? permission : null;
+  }
+  // These producers already verified their own reviewed snapshot. A directory
+  // link or a federated result cannot make a body reviewed.
+  return ["reviewed-catalogue-source", "official-service-directory"].includes(document.retrieval) ? permission : null;
+}
+
+/**
+ * One real passage can support an open question without matching its wording.
+ * A coherent subject match gives the model context; a witnessed explanation
+ * or dependency is required to copy it as the answer.
+ */
+export function prepareOrdinaryOpenEvidence(query) {
+  const raw = String(query || "");
+  const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
+  if (raw.length > 240 || (!OPEN_PROSE.test(asked) && !ROLE_QUESTION.test(asked))
+    || /\d/u.test(raw) || EXPLANATION_LIMIT.test(asked) || OPEN_SCOPE_LIMIT.test(asked)
+    || comparisonSubjects(raw).length
+    || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)) return null;
+  const intent = analyzeQueryIntent(raw);
+  if (intent.intent !== "general" || intent.topic === "forest_notice") return null;
+  const consideration = CONSIDERATION.test(asked);
+  const coverageQuery = consideration ? asked.replace(CONSIDERATION, "").replace(/ hindamisel$/u, "").trim() : raw;
+  const roots = queryTerms(coverageQuery).filter((term) => term.length >= 4
+    && !BROAD_WORDS.has(term) && !SIGNIFICANCE.test(term) && !QUESTION_START.test(term)
+    && !["eesti", "eestis", "puhul", "juures"].includes(term));
+  if (!roots.length || roots.length > 10) return null;
+  const anchors = asked.split(" ").filter((word) => word.length >= 5 && !STOP_WORDS.has(word) && !SIGNIFICANCE.test(word));
+  const why = asked.startsWith("miks ") || ROLE_QUESTION.test(asked);
+  const factors = consideration || asked.startsWith("millest ");
+
+  function select(document, now) {
+    const permission = openSourcePermission(document, now);
+    if (!permission) return null;
+    const limit = Math.min(permission.limit ?? SOURCE_EVIDENCE_BODY_CHARS, MAX_OPEN_PASSAGE_CHARS);
+    const body = String(document.content).slice(0, SOURCE_EVIDENCE_BODY_CHARS).normalize("NFKC").replace(/\s+/gu, " ").trim();
+    const passages = splitTextPassages(body);
+    let best;
+    const passageInfo = (text) => {
+      if (text.length < 36 || text.length > limit || !hasCompleteSentenceEnding(text) || text.includes("?")
+        || passageDisclaimsEvidence(text) || sanitizeLlmEvidenceText(text) !== text) return null;
+      const normalized = normalize(text);
+      const stems = new Set(queryTerms(normalized).flatMap(forms));
+      const matched = roots.filter((root) => textHasQueryRoot(normalized, root) || forms(root).some((term) => stems.has(term)));
+      return { text, normalized, matched };
+    };
+    const consider = (first, last) => {
+      const pair = first !== last;
+      const text = pair ? `${first.text} ${last.text}` : last.text;
+      if (text.length > limit) return;
+      const covered = pair ? new Set([...first.matched, ...last.matched]).size : last.matched.length;
+      if (!covered) return;
+      const relation = why ? EXPLANATION_LINK.test(last.normalized) || EXPLANATORY_RELATION.test(last.normalized)
+        : factors && FACTOR_RELATION.test(last.normalized);
+      // When the second sentence supplies the relation, the preceding subject
+      // has to be present in the question and linked to that same sentence.
+      if (pair && (!why || !relation || !first.matched.length
+        || (!CONTINUED_SUBJECT.test(last.normalized) && !anchors.some((word) => (
+          textHasQueryRoot(first.normalized, word) && textHasQueryRoot(last.normalized, word)
+        ))))) return;
+      const exact = Boolean(relation && covered === roots.length
+        && !OPEN_EXTRACT_LIMIT.test(first.normalized) && !OPEN_EXTRACT_LIMIT.test(last.normalized)
+        && !CONTINUED_SUBJECT.test(first.normalized));
+      if ((pair && !exact) || !body.includes(text)) return;
+      if (best && (Number(best.exact) > Number(exact) || (best.exact === exact
+        && (best.coverage > covered || (best.coverage === covered && best.text.length <= text.length))))) return;
+      best = { text, passages: pair ? [first.text, last.text] : [last.text], exact, coverage: covered };
+    };
+    let previous;
+    for (const passage of passages) {
+      const current = passageInfo(passage);
+      if (current) {
+        consider(current, current);
+        if (previous) consider(previous, current);
+      }
+      previous = current;
+    }
+    return best || null;
+  }
+
+  return { select, coverageQuery };
 }
 
 function explanationKey(query) {
@@ -101,6 +202,7 @@ function prepareExplicitExplanation(query, question, rawQuestion) {
   const anchor = terms.find(([word]) => word.length >= 5)?.[0].slice(0, 5);
   if (!anchor || terms.length > 5) return null;
   const selected = new Map();
+  const ordinary = prepareOrdinaryOpenEvidence(query);
 
   function scorePassage(passage) {
     if (!permittedScope || passage.length > SOURCE_EVIDENCE_COPY_CHARS || passage.includes("?")) return 0;
@@ -121,10 +223,18 @@ function prepareExplicitExplanation(query, question, rawQuestion) {
   }
 
   function projectEvidence(document, now) {
-    // Only the producer's exact licensed excerpt is supported here. The
-    // verifier checks its immutable resource, locator, bytes and permission.
-    if (!permittedScope || document.evidenceScope !== EU_FOREST_GUIDANCE_SCOPE
-      || document.sourceTier !== "official" || !document.content
+    if (document.evidenceScope !== EU_FOREST_GUIDANCE_SCOPE) {
+      if (subject.partial) return null;
+      const witness = ordinary?.select(document, now);
+      if (!witness) return null;
+      return projectSourceCopy({ ...document, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
+        purpose: "evidence", now, limit: SOURCE_EVIDENCE_BODY_CHARS, strict: true,
+        selector: () => witness.text,
+      });
+    }
+    // The EU producer's licensed excerpt still needs its exact resource,
+    // locator, bytes and permission.
+    if (!permittedScope || document.sourceTier !== "official" || !document.content
       || !sourceCanSupportPublicCitation(document, { now }).eligible
       || !guidanceEvidenceAppliesToQuery(document, query, { now })) return null;
     const permission = sourceCopyPermission(document, { purpose: "evidence", now, limit: SOURCE_EVIDENCE_COPY_CHARS, strict: true });
