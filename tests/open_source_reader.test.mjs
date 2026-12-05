@@ -152,10 +152,14 @@ test("open source reader cannot use the opposite direction of a requested causal
   for (const question of [
     "Miks on metsalindude arvukuse kahanemine intensiivsema metsamajandamise põhjus?",
     "Miks on intensiivsem metsamajandamine põhjustatud metsalindude arvukuse kahanemisest?",
+    "Miks põhjustab metsalindude arvukuse kahanemine intensiivsemat metsamajandamist?",
+    "Miks põhjustab intensiivsemat metsamajandamist metsalindude arvukuse kahanemine?",
+    "Miks on metsalindude arvukuse kahanemine põhjustanud intensiivsemat metsamajandamist?",
   ]) {
     const { result } = await readQuestion(question, [article], birdWitness);
     assert.equal(result.searchResults.items[0]?.url, article.url);
     assert.deepEqual(result.answer.introCitations, [], question);
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud", question);
   }
 });
 
@@ -163,6 +167,25 @@ test("open source reader keeps the actual direction and uncertainty of a witness
   const article = retainedArticle(birds);
   const { result } = await readQuestion("Miks on metsalindude arvukuse kahanemine põhjustatud intensiivsemast metsamajandamisest?", [article]);
   assertCited(result, article, birdWitness);
+  assert.equal(result.answer.eyebrow, "Osaline vastus");
+  assert.match(result.answer.note, /ei selgita, kuidas mõju tekib/u);
+});
+
+test("open source reader keeps the same causal direction across finite and nominal question forms", async () => {
+  const article = retainedArticle(birds);
+  for (const question of [
+    "Miks põhjustab intensiivsem metsamajandamine metsalindude arvukuse kahanemist?",
+    "Miks põhjustab metsalindude arvukuse kahanemist intensiivsem metsamajandamine?",
+    "Miks on intensiivsem metsamajandamine metsalindude arvukuse kahanemise põhjus?",
+    "Miks on metsalindude arvukuse kahanemine intensiivsema metsamajandamise tagajärg?",
+    "Miks on intensiivsem metsamajandamine põhjustanud metsalindude arvukuse kahanemise?",
+  ]) {
+    const { result, validation } = await readQuestion(question, [article], birdSynthesis);
+    assert.equal(validation?.acceptedClaims.length, 1, question);
+    assertCited(result, article, birdSynthesis);
+    assert.equal(result.answer.eyebrow, "Osaline vastus", question);
+    assert.match(result.answer.note, /ei selgita, kuidas mõju tekib/u, question);
+  }
 });
 
 const protectionQuestion = "Kuidas saab metsauuenduses vähendada sõraliste kahju noortele puudele?";
@@ -172,6 +195,7 @@ test("open source reader keeps age trends without routing practical protection t
     "Miks metsad muutuvad nooremaks?",
     "Miks muutuvad Eesti metsad nooremaks?",
     "Eesti metsade vanuseline jaotus",
+    "Kas puistute vanusejaotuse järgi nihkub osakaal noorte poole?",
     "Noorte metsade osakaalu muutus",
     "Keskealiste metsade osakaal",
     "Kas metsi on rohkem noori või vanu?",

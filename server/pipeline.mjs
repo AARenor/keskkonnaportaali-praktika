@@ -18,7 +18,7 @@ import {
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence } from "./evidence-pack.mjs";
-import { openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -1772,6 +1772,21 @@ const SMI_FIGURE_PATTERN = /Eesti metsamaa pindala \d/u;
 function answerCardText(draft) {
   return [draft.answer?.intro, ...(draft.answer?.parts || []).map((part) => part?.text)].filter(Boolean).join(" ");
 }
+
+function withCausalAttributionScope(response, query) {
+  const answer = response.answer;
+  if (!answer?.introCitations?.length || answer.eyebrow === NO_ANSWER_EYEBROW
+    || !openAnswerProvidesOnlyCausalAttribution(query, answerCardText(response))) return response;
+  return {
+    ...response,
+    answer: {
+      ...answer,
+      eyebrow: "Osaline vastus",
+      note: [answer.note, "Vastus ei selgita, kuidas mõju tekib."].filter(Boolean).join(" "),
+    },
+  };
+}
+
 function checkedNarrowExplanation(draft, query) {
   if (draft.answer?.introCitations?.length !== 1 || draft.answer?.parts?.length) return null;
   const source = draft.sources?.find((item) => item.citation === draft.answer.introCitations[0]);
@@ -2136,8 +2151,10 @@ async function searchWithinBudget(cleanQuery, {
     // The final answer event still carries it if no better answer is accepted.
     const provisionalNoAnswer = streamedDraft.answer?.eyebrow === NO_ANSWER_EYEBROW;
     if (typeof onPrivateDraft === "function") onPrivateDraft(structuredClone(streamedDraft));
-    if (typeof onDraft === "function" && !provisionalNoAnswer) onDraft(publicResponse(streamedDraft, { now: startedAt }));
+    if (typeof onDraft === "function" && !provisionalNoAnswer) {
+      onDraft(withCausalAttributionScope(publicResponse(streamedDraft, { now: startedAt }), relevanceQuery));
     }
+  }
   // Keep the accepted deterministic result detached from both the provider
   // input and any streamed consumer. A ready model answer must rebind its
   // visible citation witnesses before it can replace this snapshot.
@@ -2362,20 +2379,21 @@ async function searchWithinBudget(cleanQuery, {
       ? (fields) => practicalGuidanceContribution(missingFacets, fields, deterministicResponse, retrievalQuery)
       : undefined,
   });
+  const scopedResponse = withCausalAttributionScope(outcome.response, relevanceQuery);
   // Status words only, never question or provider text: why the model did or
   // did not contribute is otherwise visible only inside the database. A local
   // rejection records the rejected sentence and the source sentence it was
   // public card carries the codes alone.
   const response = outcome.attempt
     ? {
-      ...outcome.response,
+      ...scopedResponse,
       answerAttempt: {
         status: outcome.attempt.status,
         reason: outcome.attempt.reason,
         ...(attemptCheckCode(visibleCheck, llmResult.attempt) ? { check: attemptCheckCode(visibleCheck, llmResult.attempt) } : {}),
       },
     }
-    : outcome.response;
+    : scopedResponse;
   const acceptedModelAnswer = outcome.answerProvider !== "deterministic-current-evidence"
     && outcome.answerStatus === "ready"
     && !visibleRejected

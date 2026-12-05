@@ -1206,7 +1206,7 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     }
     return intent;
   }
-  const ageStructure = /\b(?:vanusjaot\w*|vanuseli\w* (?:jaotu\w*|struktuur\w*)|keskmis\w* vanus\w*|keskmine vanus\w*)\b/u;
+  const ageStructure = /\b(?:vanuse?jaot\w*|vanuseli\w* (?:jaotu\w*|struktuur\w*)|keskmis\w* vanus\w*|keskmine vanus\w*)\b/u;
   const forestStand = /^(?:mets(?:a|as|ad|ade|ades|adele)?|metsi|puistu(?:d|te|s|tes)?)$/u;
   const ageGroup = /^(?:noor|vana|vanem|keskealis)\w*$/u;
   const ageLink = /^(?:on|oli|ole|uha|aina|rohkem|vahem|muutu\w*)$/u;

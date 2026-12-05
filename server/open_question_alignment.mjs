@@ -43,8 +43,11 @@ const OPEN_SCOPE_LIMIT = /\b(?:koik\w*|iga\w*|kogu\w*|terve\w*|alati|kunagi|pole
 const CONSIDERATION = /^mida (?:peaks )?(?:arvestada|arvestama)\b/u;
 const EXPLANATORY_RELATION = /\b(?:pohjust\w*|soltub|soltuvad|parandab|parandavad|vahendab|vahendavad|soodustab|soodustavad|takistab|takistavad|aitab|aitavad)\b/u;
 const DEPENDENCY_RELATION = /\b(?:soltub|soltuvad|oleneb|olenevad|arvestatakse)\b/u;
-const DIRECTED_CAUSE = /\b(?:pohjustab|pohjustavad|pohjustas|pohjustasid|pohjustatud|tingitud)\b/u;
+const DIRECTED_CAUSE = /\b(?:pohjust(?:ab|avad|as|asid|anud|atud)|tingitud)\b/u;
 const NOMINAL_CAUSE = /\b(?:pohjus|pohjuseks|tagajarg|tagajarjeks)\b/u;
+const CAUSAL_PROCESS_CASE = /[a-z]{3}mi(ne|se|st|sest)$/u;
+const CAUSAL_AUXILIARY = /\b(?:on|oli)(?: (?:toenaoliselt|ilmselt|arvatavasti|vahest))?$/u;
+const CAUSAL_MECHANISM = /\b(?:kaudu|teel|sellega|mistottu|seetottu|tottu)\b/u;
 const CONTINUED_SUBJECT = /^(?:see|selle|seda|need|nende|ta|tema|nad)\b/u;
 const OPEN_EXTRACT_LIMIT = /\b(?:ei|pole|mitte|tohi\w*|keela\w*|lubat\w*|esita(?:ge)?|raiu(?:ge)?|langeta(?:ge)?)\b/u;
 const DAMAGE_REDUCTION = /^(?:vahendada|leevendada|ennetada|valtida)$/u;
@@ -85,21 +88,90 @@ function relationWords(text) {
   return text.split(" ").filter((word) => word.length >= 4 && !STOP_WORDS.has(word));
 }
 
-function containsRelationWords(text, words) {
-  const formsInText = new Set(relationWords(text).flatMap(forms));
+function containsRelationWords(text, words, wordForms = forms) {
+  const formsInText = new Set(relationWords(text).flatMap(wordForms));
   return words.length > 0 && words.every((word) => (
-    forms(word).some((form) => formsInText.has(form))
+    wordForms(word).some((form) => formsInText.has(form))
     || (word.length >= 6 && word.endsWith("le") && formsInText.has(word.slice(0, -1)))
   ));
 }
 
-function causalSides(text) {
-  const relation = DIRECTED_CAUSE.exec(text);
-  if (!relation) return null;
-  const left = text.slice(0, relation.index).trim();
-  const right = text.slice(relation.index + relation[0].length).trim();
-  return ["pohjustatud", "tingitud"].includes(relation[0])
-    ? { cause: right, effect: left } : { cause: left, effect: right };
+function processCase(word) {
+  return CAUSAL_PROCESS_CASE.exec(word)?.[1];
+}
+
+function objectCase(ending) {
+  return ending === "se" || ending === "st";
+}
+
+function orderedCausalSides(left, right, causeFirst) {
+  if (!left || !right) return null;
+  return causeFirst ? { cause: left, effect: right } : { cause: right, effect: left };
+}
+
+function consecutiveCausalSides(text, nominalPredicate) {
+  const words = text.split(" ");
+  const tail = processCase(words.at(-1));
+  if (nominalPredicate ? tail !== "se" : tail !== "ne" && !objectCase(tail)) return null;
+  // In verb-first questions, either operand can come first. The action
+  // nouns must mark one subject and one object with an unambiguous split.
+  // A nominal relation has a subject followed by a genitive complement.
+  let boundary = 0;
+  for (let at = 0; at < words.length - 1; at += 1) {
+    const ending = processCase(words[at]);
+    if (tail === "ne" ? !objectCase(ending) : ending !== "ne") continue;
+    if (boundary) return null;
+    boundary = at + 1;
+  }
+  if (!boundary) return null;
+  const causeFirst = nominalPredicate ? nominalPredicate.startsWith("pohjus") : tail !== "ne";
+  return orderedCausalSides(words.slice(0, boundary).join(" "), words.slice(boundary).join(" "), causeFirst);
+}
+
+function causalSides(value) {
+  const text = value.replace(/^(?:on|oli) /u, "");
+  const verb = DIRECTED_CAUSE.exec(text);
+  if (!verb) {
+    const noun = NOMINAL_CAUSE.exec(text);
+    return noun && noun.index + noun[0].length === text.length
+      ? consecutiveCausalSides(text.slice(0, noun.index).trim(), noun[0]) : null;
+  }
+  const left = text.slice(0, verb.index).trimEnd().replace(CAUSAL_AUXILIARY, "").trimEnd();
+  const right = text.slice(verb.index + verb[0].length).trim();
+  const passive = verb[0] === "pohjustatud" || verb[0] === "tingitud";
+  if (!left) return passive ? null : consecutiveCausalSides(right);
+  const leftCase = processCase(left.split(" ").at(-1));
+  return orderedCausalSides(left, right, passive ? leftCase === "sest" : !objectCase(leftCase));
+}
+
+function requestedCausalSides(asked) {
+  if (!asked.startsWith("miks ") || !(DIRECTED_CAUSE.test(asked) || NOMINAL_CAUSE.test(asked))) return undefined;
+  return causalSides(asked.slice(5));
+}
+
+function causalWordForms(word) {
+  const ending = processCase(word);
+  if (ending) return [word, word.slice(0, -ending.length - 2)];
+  const variants = forms(word);
+  const comparative = word.replace(/([aeu]m)(?:ast|at|a)$/u, "$1");
+  if (comparative !== word && comparative.length >= 5) variants.push(comparative);
+  return variants;
+}
+
+function causalSidesMatch(target, sentence) {
+  const relation = causalSides(sentence);
+  return relation && containsRelationWords(relation.cause, relationWords(target.cause), causalWordForms)
+    && containsRelationWords(relation.effect, relationWords(target.effect), causalWordForms);
+}
+
+export function openAnswerProvidesOnlyCausalAttribution(query, text) {
+  const target = requestedCausalSides(stripAnswerStyleHints(normalize(query)));
+  if (!target) return false;
+  const passages = splitTextPassages(text);
+  if (passages.length !== 1 || /[,;:]/u.test(passages[0])) return false;
+  const statement = normalize(passages[0]);
+  return !EXPLANATION_LINK.test(statement) && !CAUSAL_MECHANISM.test(statement)
+    && Boolean(causalSidesMatch(target, statement));
 }
 
 function dependencySubject(text) {
@@ -122,15 +194,9 @@ export function openAnswerRelationMatches(query, text) {
     const topics = relationWords(target);
     return splitTextPassages(text).some((passage) => containsRelationWords(dependencySubject(normalize(passage)), topics));
   }
-  if (!asked.startsWith("miks ")) return true;
-  if (!DIRECTED_CAUSE.test(asked)) return !NOMINAL_CAUSE.test(asked);
-  const target = causalSides(asked.replace(/^miks (?:on )?/u, ""));
-  if (!target) return false;
-  return splitTextPassages(text).some((passage) => {
-    const relation = causalSides(normalize(passage));
-    return relation && containsRelationWords(relation.cause, relationWords(target.cause))
-      && containsRelationWords(relation.effect, relationWords(target.effect));
-  });
+  const target = requestedCausalSides(asked);
+  return target === undefined || Boolean(target && splitTextPassages(text)
+    .some((passage) => causalSidesMatch(target, normalize(passage))));
 }
 
 function damageIntervention(asked) {
@@ -211,6 +277,7 @@ export function prepareOrdinaryOpenEvidence(query) {
   const anchors = asked.split(" ").filter((word) => word.length >= 5 && !STOP_WORDS.has(word) && !SIGNIFICANCE.test(word));
   const why = asked.startsWith("miks ") || ROLE_QUESTION.test(asked);
   const factors = consideration || asked.startsWith("millest ");
+  const causalTarget = requestedCausalSides(asked);
   const intervention = damageIntervention(asked);
 
   function select(document, now) {
@@ -245,9 +312,11 @@ export function prepareOrdinaryOpenEvidence(query) {
         || (!CONTINUED_SUBJECT.test(last.normalized) && !anchors.some((word) => (
           textHasQueryRoot(first.normalized, word) && textHasQueryRoot(last.normalized, word)
         ))))) return;
-      const exact = Boolean(relation && covered === roots.length
+      // Bind the operands, not the queried choice of verb or noun.
+      const directCause = !pair && causalTarget && causalSidesMatch(causalTarget, last.normalized);
+      const exact = Boolean((directCause || (relation && covered === roots.length))
         && !OPEN_EXTRACT_LIMIT.test(first.normalized) && !OPEN_EXTRACT_LIMIT.test(last.normalized)
-        && !CONTINUED_SUBJECT.test(first.normalized) && openAnswerRelationMatches(raw, text));
+        && !CONTINUED_SUBJECT.test(first.normalized) && (directCause || openAnswerRelationMatches(raw, text)));
       if ((pair && !exact) || !body.includes(text)) return;
       if (best && (Number(best.exact) > Number(exact) || (best.exact === exact
         && (best.coverage > covered || (best.coverage === covered && best.text.length <= text.length))))) return;
