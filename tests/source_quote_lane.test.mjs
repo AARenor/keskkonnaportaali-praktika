@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
+import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
 import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
@@ -13,7 +14,7 @@ const filters = { source: "official", category: "", year: null, sort: "relevance
 const soilQuote = "Metsamuld on omaette ökosüsteem. Selles toimub aktiivne elutegevus ja see säilitab suures koguses süsinikku.";
 const trendsQuote = "Metsad on keerukad süsteemid ning paljudes metsades on majandamise eesmärgil juba sajandeid regulatiivsed sekkumised toimunud. Seetõttu on keeruline hinnata elurikkusega seotud suundumusi ning prognoosida, kuidas metsaökosüsteem ja selle elurikkus rakendatavatele meetmetele reageerivad.";
 
-async function runJob(question, sources = documents) {
+async function runJob(question, sources = documents, proposeAnswer) {
   const ranked = rankPublicSearchCandidates(question, sources, { intentDocuments: sources });
   const listing = {
     status: "ready", total: ranked.length, totalRelation: "eq", truncated: false,
@@ -26,9 +27,10 @@ async function runJob(question, sources = documents) {
     kind: "search", scope: { question, retrievalQuery: question, page: 1, pageSize: 12, filters },
     clientKey: "offline-source-quote", acquireSlot: async () => () => undefined, listing: async () => listing,
     answerSearch: (options) => searchEnvironmentLive(question, {
-      ...options, useCache: false, recordSearch: async () => undefined,
-      generateAnswer: async () => {
+      ...options, useCache: false, retainRequest: false, persistSearch: async () => ({ status: "disabled" }),
+      generateAnswer: async (...args) => {
         modelCalls += 1;
+        if (proposeAnswer) return proposeAnswer(...args);
         return { answer: null, acceptedClaims: [], attempt: { provider: "offline-fixture", status: "disabled", reason: "disabled" } };
       },
     }),
@@ -39,7 +41,7 @@ async function runJob(question, sources = documents) {
   });
   await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, ...payload }) });
   assert.equal(events.at(-1)?.type, "answer");
-  return { result: events.at(-1).result, listing: publicSearchListing(listing), modelCalls };
+  return { result: events.at(-1).result, listing: publicSearchListing(listing), modelCalls, events };
 }
 
 function assertExactVisibleQuote({ result, listing, modelCalls }, quote) {
@@ -99,14 +101,27 @@ test("unsupported frequency and time modifiers cannot gain an answer", async () 
 });
 
 test("an unresolved causal fragment is withheld for broader questions", async () => {
+  const fragment = trendsQuote.slice(trendsQuote.indexOf("Seetõttu "));
+  const guide = documents.find(({ content }) => content.includes(trendsQuote));
   for (const question of [
     "Miks on metsa elurikkust keeruline hinnata?",
     "Miks on metsa suundumusi keeruline hinnata?",
   ]) {
-    const { result, modelCalls } = await runJob(question);
-    assert.equal(result.answer.eyebrow, "Vastust ei leitud");
-    assert.deepEqual(result.answer.introCitations, []);
-    assert.equal(modelCalls, 0);
+    const { result, modelCalls, events } = await runJob(question, documents, (query, draft, { evidencePack, singlePassageAttempt }) => {
+      assert.equal(singlePassageAttempt, true);
+      const source = evidencePack.entries.find(({ url }) => url === guide.url);
+      assert.ok(source?.content.includes(trendsQuote), "the attempt must read the published reason and consequence together");
+      const checked = validateGroundedAnswer({ intro: fragment, intro_citations: [source.citation], parts: [] }, draft, query, evidencePack);
+      assert.equal(checked.answer, null, question);
+      return { ...checked, attempt: { provider: "offline-fixture", status: "degraded", reason: checked.rejectionReason } };
+    });
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud", question);
+    assert.deepEqual(result.answer.introCitations, [], question);
+    assert.deepEqual(result.answer.parts, [], question);
+    assert.ok(modelCalls <= 1, question);
+    for (const { result: published } of events) {
+      assert.equal(JSON.stringify(published?.answer || {}).includes(fragment), false, question);
+    }
   }
 });
 
