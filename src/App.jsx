@@ -674,7 +674,7 @@ function PrivacyDisclosure() {
     <details className="footer-privacy" id="otsingu-privaatsus">
       <summary>Otsingu ja AI-vastuse privaatsus</summary>
       <p>
-        Vastuse koostamiseks töötleb OpenAI GPT-6-Luna autenditud serveripoolse Codex gateway kaudu otsingu teksti, kuni kümmet päringu järgi valitud avaliku allika väljavõtet (kokku kuni 36 000 märki) ja jätkuküsimuse korral kuni 1 400 märki varasemate küsimuste konteksti. IP-aadressi, küpsiseid, brauseri mandaate, serverisaladusi ega kogu andmekogu mudeli sisendile ei lisata. Praktikaportaal ei säilita toorpäringut oma otsingu- või vahemälutabelis. Ära sisesta otsingusse tundlikke isikuandmeid.
+        Vastuse koostamiseks võib OpenAI mudel autenditud serveripoolse Codex gateway kaudu töödelda otsingu teksti, kuni kümmet päringu järgi valitud avaliku allika väljavõtet (kokku kuni 36 000 märki) ja jätkuküsimuse korral kuni 1 400 märki varasemate küsimuste konteksti. Teenusepakkuja tagasilükkamisel võidakse sama sisend saata seadistatud varumudelile. IP-aadressi, küpsiseid, brauseri mandaate, serverisaladusi ega kogu andmekogu mudeli sisendile ei lisata. Praktikaportaal ei säilita toorpäringut oma otsingu- või vahemälutabelis. Ära sisesta otsingusse tundlikke isikuandmeid.
       </p>
       <p>
         OpenAI Codex sisselogimine ja autentimine jäävad serveri auth brokerisse ning gateway'sse, mitte brauserisse. Teenusepakkuja ja gateway logimise, säilitamise ning mudelitreeningu tingimused tuleb enne ametlikku kasutuselevõttu eraldi kinnitada. <ExternalAnchor href="https://openai.com/policies/privacy-policy/">Vaata OpenAI privaatsustingimusi</ExternalAnchor>.

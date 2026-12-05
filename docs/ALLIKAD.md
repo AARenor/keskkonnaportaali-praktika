@@ -5,6 +5,7 @@ Uuendatud: 04.12.2026; täpsustatud viidete seos sama otsingu piiratud tulemuste
 See register kirjeldab, millised allikad on otsingu päringuteel aktiivsed, millised on kasutajale suunavad kataloogiallikad ning milliseid teenuseid ei kasutata enne eraldi valideeritud adapterit. Ükski allikas ei anna mudelile õigust kasutada üldteadmisi: vastus peab jääma tagastatud tõendite piiresse.
 
 Allika tõendatud sisu määrab, kas see selgitab mõistet, luba, menetlussammu või menetlusaega; ühte ei asendata teisega. Metsaregistri kihi allalaadimine, WFS-teenus ja kaardivaade on erinevad ligipääsuteed; teise andmestiku teenust ei esitata metsakihi omana ning võimalusi või piiranguid ei laiendata allikas öeldust kaugemale. Mitme allika kasutamisel jääb iga eristuv väide seotuks seda toetava allikaga.
+Välisele mudelile üleandmisel ei piisa veebilehe läbivaatamata teksti kasutamiseks robots-loast. Vajaliku tõendi puudumisel mudelikõnet ei tehta; heakskiidetud registrikirjeldused ja lepinguga hõlmatud struktureeritud andmed jäävad kasutatavaks ning avalikud metaandmed ja lingid võivad säilida.
 
 [Metsaseaduse § 28](https://www.riigiteataja.ee/akt/MS#para28) eristab raieliike ja nende eesmärke. [§ 29](https://www.riigiteataja.ee/akt/MS#para29) kirjeldab lageraiet ja [§ 30](https://www.riigiteataja.ee/akt/MS#para30) turberaiet, sealhulgas järgmise raiejärgu tingimusi. Need sätted ei mõõda metsa uuenemise kiirust ega anna metsateatise esitamise juhist.
 

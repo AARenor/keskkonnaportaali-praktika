@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { evidencePackMatchesSources } from "./evidence-pack.mjs";
+import { externalModelEvidencePack } from "./evidence-pack.mjs";
 import {
   agentOrchestrationEnabled,
   PROVIDER_ANSWER_TIMEOUT_CEILING_MS,
@@ -113,8 +113,8 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
     attempt: { provider: attemptedProvider, status, reason, ...(detail ? { detail } : {}) },
     usage_telemetry: usageTelemetry,
   });
-  const evidencePack = options.evidencePack;
-  if (!evidencePackMatchesSources(evidencePack, draft?.sources)) return rejected("degraded", "evidence-insufficient");
+  const evidencePack = externalModelEvidencePack(options.evidencePack, draft?.sources);
+  if (!evidencePack) return rejected("degraded", "evidence-insufficient");
   if (!apiKey || String(process.env.LLM_ENABLED || "true").toLowerCase() === "false") {
     return rejected("disabled", "disabled");
   }
@@ -133,14 +133,26 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
     if (requestTimeoutMs < 500 || options.signal?.aborted) {
       return rejected("degraded", "budget");
     }
+    const rawLeadCitations = draft.answer?.introCitations;
+    const leadCitations = validCitations(rawLeadCitations, draft.sources.length);
+    const lead = typeof draft.answer?.intro === "string" ? draft.answer.intro.trim() : "";
+    // A reduced pack cannot substantiate the original lead just because some
+    // of its citations survived. Require all original citations and the full
+    // text to be present in the retained evidence before forwarding it.
+    const keepLead = evidencePack === options.evidencePack
+      ? leadCitations.every((citation) => evidencePack.bindings[citation])
+      : lead && leadCitations.length > 0
+        && rawLeadCitations.every((citation) => evidence.some((entry) => entry.citation === citation && entry.content))
+        && evidence.some(({ citation, content }) => leadCitations.includes(citation) && content.includes(lead));
+    const providerDraft = keepLead ? draft : { ...draft, answer: { ...draft.answer, intro: "", introCitations: [] } };
     const request = buildLlmRequest({
       selectedModel,
       query,
       retrievalQuery: options.retrievalQuery || "",
       evidence,
       conversationContext: options.conversationContext || "",
-      directIntroCitations: validCitations(draft.answer?.introCitations, draft.sources.length),
-      directIntro: draft.answer?.intro || "",
+      directIntroCitations: keepLead ? leadCitations : [],
+      directIntro: providerDraft.answer?.intro || "",
       synthesisIntent: draft.evidence?.answerIntent === "multi-source-synthesis"
         ? "multi-source-synthesis"
         : draft.evidence?.kind === "broad-grounded-answer" ? "broad-qualitative" : "",
@@ -233,7 +245,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         }
         parsed = parseLlmJson(extractLlmText(payload));
       }
-      const validated = validateGroundedAnswer(parsed, draft, query, evidencePack);
+      const validated = validateGroundedAnswer(parsed, providerDraft, query, evidencePack);
       // A recoverable rejection is a wording problem, not a provider failure.
       // Retry once with a fixed directive and the remaining answer budget;
       // otherwise the reader waits for a long attempt that is discarded whole.
@@ -248,8 +260,9 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
           }
           // Await the continuation: a bare return would run the outer finally
           // here and release this request's slot before the repair settles.
-          const continuation = await generateGroundedAnswer(query, draft, {
+          const continuation = await generateGroundedAnswer(query, providerDraft, {
             ...options,
+            evidencePack,
             repairDirective: directive,
             repairDepth: repairDepth + 1,
             timeoutMs: repairBudgetMs,
@@ -292,8 +305,9 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         && isRetryableLlmProviderFailure(error);
       if (retryable) {
         // Same slot rule for a provider fallback as for a repair attempt.
-        const continuation = await generateGroundedAnswer(query, draft, {
+        const continuation = await generateGroundedAnswer(query, providerDraft, {
           ...options,
+          evidencePack,
           selectedModel: nextModel,
           retryDepth: retryDepth + 1,
           timeoutMs: retryBudgetMs,

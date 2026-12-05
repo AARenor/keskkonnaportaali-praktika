@@ -674,6 +674,10 @@ export function rankedSetCoversSubject(query, documents = []) {
 // inside this pattern would rescan a long run at every starting position.
 const PASSAGE_BOUNDARY_PATTERN = /(?:\n+|(?<=[.!?])\s+(?=[„“”"']*(?:\p{Lu}|\p{N}|\(\d+\p{No}*\)))|[…•])/gu;
 
+export function splitTextSentences(value = "") {
+  return String(value || "").split(PASSAGE_BOUNDARY_PATTERN).map((sentence) => sentence.trim()).filter(Boolean);
+}
+
 function appendPassage(passages, text, start, end) {
   const passage = text.slice(start, end).trim();
   if (passage) passages.push(passage);

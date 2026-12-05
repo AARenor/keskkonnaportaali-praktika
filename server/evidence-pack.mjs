@@ -6,8 +6,8 @@ import { selectInventoryReadings } from "./inventory_reading.mjs";
 import { allowsGeneralModelReading, allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { claimTokens, tokensShareStem } from "./llm_claim_grounding.mjs";
-import { explicitSubjectTerms, hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages, textHasExplicitSubject } from "./search_evidence.mjs";
-import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
+import { explicitSubjectTerms, hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages, splitTextSentences, textHasExplicitSubject } from "./search_evidence.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyDerivedFromPublisher, sourceCopyPermission } from "./source-registry.mjs";
 import { sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
 import { guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { EU_FOREST_GUIDANCE_SCOPE } from "./eu_forest_guide.mjs";
@@ -89,25 +89,65 @@ function metadataText(value, limit, { preserveText = false } = {}) {
 }
 
 
+function matchingCopyPermission(pack, entry, source, now) {
+  if (!source || source.evidenceScope !== entry.evidence_scope
+    || !sourceCanSupportPublicCitation(source, { now }).eligible) return null;
+  const actual = sourceEvidenceBinding(source);
+  const admitted = pack.bindings[entry.citation];
+  if (!admitted
+    || actual.witnessKey !== admitted.witnessKey
+    || actual.version !== admitted.version
+    || actual.snapshotHash !== admitted.snapshotHash) return null;
+  // The body and the publisher decision are one witness. A record whose
+  // observation is gone, replaced by a withdrawing one or past its
+  // `unavailable-after` no longer authenticates the text that was admitted
+  // under it, even when every copied character is unchanged.
+  const permission = sourceCopyPermission(source, { purpose: "evidence", now });
+  return permission.permitted && permission.binding === (admitted.policyBinding ?? null) ? permission : null;
+}
+
 export function evidencePackMatchesSources(pack, sources = [], { now = Date.now() } = {}) {
-  if (!isEvidencePack(pack)) return false;
-  return pack.entries.every((entry) => {
+  return isEvidencePack(pack) && pack.entries.every((entry) => {
     const matching = sources.filter((source) => source.citation === entry.citation);
-    if (matching.length !== 1 || matching[0].evidenceScope !== entry.evidence_scope
-      || !sourceCanSupportPublicCitation(matching[0], { now }).eligible) return false;
-    const actual = sourceEvidenceBinding(matching[0]);
-    const admitted = pack.bindings[entry.citation];
-    if (!admitted
-      || actual.witnessKey !== admitted.witnessKey
-      || actual.version !== admitted.version
-      || actual.snapshotHash !== admitted.snapshotHash) return false;
-    // The body and the publisher decision are one witness. A record whose
-    // observation is gone, replaced by a withdrawing one or past its
-    // `unavailable-after` no longer authenticates the text that was admitted
-    // under it, even when every copied character is unchanged.
-    const permission = sourceCopyPermission(matching[0], { purpose: "evidence", now });
-    return permission.permitted && permission.binding === (admitted.policyBinding ?? null);
+    return matching.length === 1 && matchingCopyPermission(pack, entry, matching[0], now) !== null;
   });
+}
+
+function permitsExternalModelCopy(source, { policy }) {
+  if (!policy) return !sourceCopyDerivedFromPublisher(source, { strict: true });
+  if (policy.contentKind === "authored-metadata" || policy.contentKind === "structured-data") return true;
+  const { status, reference } = policy.rightsReview;
+  return status === "reviewed" && typeof reference === "string" && reference.length <= 200 && reference.trim() !== "";
+}
+
+// The provider gets a subset of the local pack. Technical copy directives
+// alone do not grant reuse of publisher prose outside the application.
+export function externalModelEvidencePack(pack, sources = [], { now = Date.now() } = {}) {
+  if (!isEvidencePack(pack)) return null;
+  const omitted = new Set();
+  for (const entry of pack.entries) {
+    const matching = sources.filter((source) => source.citation === entry.citation);
+    if (matching.length !== 1) return null;
+    const [source] = matching;
+    const permission = matchingCopyPermission(pack, entry, source, now);
+    if (!permission) return null;
+    if (permitsExternalModelCopy(source, permission)) continue;
+    if (Object.values(pack.roleWitnesses).some(({ documentId }) => documentId === source.id)) return null;
+    omitted.add(entry.citation);
+  }
+  if (!omitted.size) return pack;
+  const entries = pack.entries.filter(({ citation }) => !omitted.has(citation));
+  if (!entries.some(({ content }) => content)) return null;
+  const serialized = JSON.stringify(entries);
+  const projected = freeze({
+    ...pack,
+    entries,
+    bindings: Object.fromEntries(entries.map(({ citation }) => [citation, pack.bindings[citation]])),
+    packVersion: createHash("sha256").update(serialized).digest("hex"),
+    serializedChars: serialized.length,
+  });
+  constructedPacks.add(projected);
+  return projected;
 }
 
 function windowScore(passage, query, intent) {
@@ -310,7 +350,9 @@ function disclaimsUnknownSiteStatus(value, queryTokens) {
 // witness. Keep neighbouring complete sentences together in the source order.
 function generalReadingWindow(value, query, limit, scope = null) {
   const body = String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
-  const passages = splitTextPassages(body);
+  // A semicolon splits claims for validation, but can divide the answer from
+  // its result or qualification. Keep its full published sentence in view.
+  const passages = splitTextSentences(body);
   const continued = scope == null ? null : passages.map((passage) => CONTINUED_SCOPED_PASSAGE.test(normalize(passage)));
   const queryTokens = claimTokens(query);
   const subjects = explicitSubjectTerms(query);
@@ -326,7 +368,8 @@ function generalReadingWindow(value, query, limit, scope = null) {
       const text = adjacent.join(" ");
       if (text.length > limit) break;
       if (!body.includes(text) || instructionPassage(text)
-        || sanitizeLlmEvidenceText(text).replace(/\s+/gu, " ").trim() !== text) continue;
+        || sanitizeLlmEvidenceText(text, { preserveText: true }).replace(/\s+/gu, " ").trim() !== text
+        || (text.includes(";") && instructionPassage(splitTextPassages(text).join(" ")))) continue;
       if (!subjects.every((subject) => textHasExplicitSubject(normalize(text), subject))) continue;
       if (continued && (continued[index + 1] || !guidanceEvidenceAppliesToClaim(scope, text))) continue;
       const tokens = claimTokens(text);

@@ -2251,7 +2251,7 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
   const narrow = sourceExtract ? checkedNarrowExplanation(draft, query) : null;
   return (answersAskedConcept(query, text, definitionBodies)
     || (narrow && answersAskedConcept(narrow.partialCoverageQuery, text, definitionBodies)))
-    && namesDefinitionTerm(query, intro, definitionBodies)
+    && namesDefinitionTerm(query, intro, definitionBodies, { deterministicEvidence })
     && rawLawLeadAnswersQuery(query, intro)
     && (municipalComparison || comparisonAnswersQuery(query, text, comparisonEvidenceKind));
 }

@@ -7,6 +7,7 @@ import { noticeFilingCandidate } from "./notice_query.mjs";
 import { answersAskedDuration, splitTextPassages } from "./search_evidence.mjs";
 import { numberOccurrences } from "./numeric_occurrences.mjs";
 import { leadingDefinitionAcronym, parentheticalAcronymDefinition } from "./source_term_alias.mjs";
+import { atomicTokensShareInflection } from "./llm_claim_grounding.mjs";
 const ADMIN_CONTEXT_ROOTS = new Set([
   "tallinn", "tartu", "parnu", "parnumaa", "narva", "viljandi", "rakvere", "voru",
   "kuressaare", "haapsalu", "johvi", "harjumaa", "saaremaa", "kohtla", "ida", "virumaa",
@@ -503,10 +504,15 @@ export function citedDefinitionExpansion(query, text, citedBodies = []) {
   return textHasQueryRoot(expansion, defined, true) && ` ${asked} `.includes(` ${name} `) ? expansion : "";
 }
 
-export function namesDefinitionTerm(query, text, citedBodies) {
+export function namesDefinitionTerm(query, text, citedBodies, { deterministicEvidence = false } = {}) {
   const defined = askedDefinitionTerm(query);
-  return !defined || textHasQueryRoot(text, defined, true)
-    || Boolean(citedBodies?.length && citedDefinitionExpansion(query, text, citedBodies));
+  if (!defined) return true;
+  // An unreviewed definition term may inflect, but a search prefix can erase
+  // its distinguishing ending and turn a neighboring subject into the answer.
+  const namesSubject = deterministicEvidence && !hasReviewedAnswerForms(defined)
+    ? normalize(text).split(" ").some((word) => atomicTokensShareInflection(word, defined))
+    : textHasQueryRoot(text, defined, true);
+  return namesSubject || Boolean(citedBodies?.length && citedDefinitionExpansion(query, text, citedBodies));
 }
 
 export function answersAskedConcept(query, text, citedDefinitionBodies) {

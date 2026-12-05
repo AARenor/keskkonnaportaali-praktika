@@ -109,6 +109,42 @@ test("a differently worded ordinary question receives the same complete local co
   assert.ok(entry.content.includes(counting));
 });
 
+const growthMethod = officialServiceCatalogueDocuments().find(({ id }) => id === "increment-method");
+const growthFlowQuery = "Kuidas liiguvad mudelpuude andmed alalistele ja ajutistele proovitükkidele?";
+const growthFlow = "Mõlemad lähtuvad mudelpuude andmetest, liiguvad alalistele proovitükkidele ja sealt juhumetsa meetodiga ajutistele proovitükkidele; tulemuseks on kogujuurdekasvu hinnang hektari kohta aastas.";
+const growthProposal = {
+  intro: "Mudelpuude andmed liiguvad alalistele proovitükkidele ja sealt juhumetsa meetodiga ajutistele proovitükkidele.",
+  intro_citations: [1],
+  parts: [],
+};
+
+function growthReading(query = growthFlowQuery) {
+  const sources = [{ ...growthMethod, citation: 1 }];
+  const draft = { query, sources, answer: { title: query, intro: "", introCitations: [], parts: [] } };
+  const pack = buildEvidencePack({ sources, query: growthFlowQuery, plan: { kind: "general-passage-reading" } });
+  return { draft, pack };
+}
+
+test("the general reader keeps the answer-bearing clause of a complete source sentence", () => {
+  const { draft, pack } = growthReading();
+  assert.equal(pack.entries[0]?.url, growthMethod.url);
+  assert.ok(pack.entries[0].content.includes(growthFlow), pack.entries[0].content);
+  assert.ok(pack.entries[0].content.length <= 700);
+  const validation = validateGroundedAnswer(growthProposal, draft, growthFlowQuery, pack);
+  assert.equal(validation.answer?.intro, growthProposal.intro, validation.rejectionDetail);
+  assert.deepEqual(validation.answer?.introCitations, [1]);
+});
+
+test("a grounded method sentence still cannot answer another forest measurement question", () => {
+  const query = "Kuidas valitakse metsainventuuris juhuslikud mõõtmiskohad?";
+  const { draft, pack } = growthReading(query);
+  assert.ok(pack.entries[0]?.content.includes(growthFlow));
+  const validation = validateGroundedAnswer(growthProposal, draft, query, pack);
+  assert.equal(validation.answer, null);
+  assert.deepEqual(validation.acceptedClaims, []);
+  assert.match(validation.rejectionDetail, /does not answer the requested intent/u);
+});
+
 test("a second official article answers a different natural question with a locally checked claim", async () => {
   const bird = fetchedCopy(distractors[0]);
   const query = "Kuidas seostub metsalindude arvukuse kahanemine metsamajandamisega?";
