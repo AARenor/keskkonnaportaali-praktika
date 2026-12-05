@@ -18,9 +18,18 @@ function pageCountFor(listing) {
   return Math.min(MAX_RESULT_PAGES, reported);
 }
 
-function resultCount(value, incomplete) {
-  const formatted = Math.max(0, Number(value) || 0).toLocaleString("et-EE");
-  return incomplete ? `vähemalt ${formatted}` : formatted;
+function availableResultCount(listing, items, pageCount, current) {
+  const pageSize = Number(listing?.pageSize);
+  const validPageSize = Number.isSafeInteger(pageSize) && pageSize > 0 && pageSize <= 50;
+  const reportedPages = Number(listing?.pageCount);
+  const validPages = listing?.pageCount != null && Number.isSafeInteger(reportedPages) && reportedPages >= 0;
+  if (validPages && pageCount === 0 && items.length === 0) return { count: 0, upperBound: false };
+  if (!validPageSize) return { count: null, upperBound: false };
+  if (validPages && current === pageCount && reportedPages <= MAX_RESULT_PAGES) {
+    return { count: (current - 1) * pageSize + items.length, upperBound: false };
+  }
+  const pages = validPages ? pageCount : MAX_RESULT_PAGES;
+  return { count: pages * pageSize, upperBound: true };
 }
 
 export default function BroadSearchResults({
@@ -43,7 +52,6 @@ export default function BroadSearchResults({
   if (!listing && !busy) return null;
   const items = Array.isArray(listing?.items) ? listing.items : [];
   const total = Math.max(0, Number(listing?.total) || 0);
-  const distinctTotal = Math.max(0, Number(listing?.distinctTotal ?? total) || 0);
   const current = Math.min(MAX_RESULT_PAGES, Math.max(1, Number(listing?.page) || 1));
   const pageCount = pageCountFor(listing);
   const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
@@ -61,8 +69,10 @@ export default function BroadSearchResults({
     ...filters,
     [key]: key === "year" ? (value ? Number(value) : null) : value,
   });
-  const countText = resultCount(total, incomplete);
-  const distinctText = resultCount(distinctTotal, incomplete);
+  const available = availableResultCount(listing, items, pageCount, current);
+  const countText = available.count === null ? "Arv teadmata" : available.count.toLocaleString("et-EE");
+  const accessibleCount = available.count === null ? "Tulemuste arv teadmata"
+    : `${available.upperBound ? "Kuni " : ""}${countText} ${available.count === 1 && !available.upperBound ? "tulemus" : "tulemust"}`;
   const summaryMessage = unavailable
     ? "Tulemuste loendit ei saanud laadida. Vastusekaart jääb alles, kuid allikate loend vajab uut päringut."
     : answerPending
@@ -79,9 +89,7 @@ export default function BroadSearchResults({
           ? total
             ? "Vastust ei leitud. Leitud tulemused on loetletud siin."
             : "Vastust ei leitud. Laiast indeksist tulemusi ei leitud."
-          : distinctTotal < total
-            ? `Leidsin ${countText} vastet ja ühendasin need ${distinctText} eri leheks. Ülal olev koondvastus kasutab sama filtreeritud tulemuste hulka.`
-            : "Ülal olev koondvastus põhineb sama päringu filtreeritud ja järjestatud tulemustel.";
+          : "Ülal olev koondvastus põhineb sama päringu filtreeritud ja järjestatud tulemustel.";
   const summary = limitedPages
     ? `${summaryMessage} Näitan kuni kolme esimest kasulikku lehte.`
     : summaryMessage;
@@ -96,8 +104,8 @@ export default function BroadSearchResults({
         </div>
         {unavailable ? null : (
           <strong>
-            <span aria-hidden="true">{incomplete ? "≥ " : ""}{total.toLocaleString("et-EE")}</span>
-            <span className="sr-only">{incomplete ? "Vähemalt " : ""}{total.toLocaleString("et-EE")} vastet</span>
+            <span aria-hidden="true">{available.upperBound ? "kuni " : ""}{countText}</span>
+            <span className="sr-only">{accessibleCount}</span>
           </strong>
         )}
       </div>

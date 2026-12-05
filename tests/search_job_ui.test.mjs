@@ -1864,3 +1864,28 @@ test("a legacy deep link starts at page one even when it names page four", async
   }
 });
 
+
+test("the public result count describes the accessible listing, not the estimated index", async () => {
+  const { default: BroadSearchResults } = await vite.ssrLoadModule("/src/BroadSearchResults.jsx");
+  const renderer = createRenderer(reactInternals);
+  const items = (count) => Array.from({ length: count }, (_, index) => ({
+    id: `page-${index}`, title: `Leht ${index}`, url: `https://example.test/${index}`,
+  }));
+  const cases = [
+    { listing: { total: 229, totalRelation: "gte", truncated: true, page: 1, pageSize: 12, pageCount: 3, items: items(12) }, visible: "kuni 36", accessible: "Kuni 36 tulemust" },
+    { listing: { total: 0, page: 1, pageSize: 12, pageCount: 0, items: [] }, visible: "0", accessible: "0 tulemust" },
+    { listing: { total: 1, page: 1, pageSize: 12, pageCount: 1, items: items(1) }, visible: "1", accessible: "1 tulemus" },
+    { listing: { total: 8, page: 1, pageSize: 12, pageCount: 1, items: items(8), appliedFilters: { source: "official" } }, visible: "8", accessible: "8 tulemust" },
+    { listing: { total: 229, totalRelation: "gte", page: 3, pageSize: 12, pageCount: 3, items: items(4) }, visible: "28", accessible: "28 tulemust" },
+    { listing: { total: 229, totalRelation: "gte", page: 1, pageSize: 12, pageCount: 2, items: items(12) }, visible: "kuni 24", accessible: "Kuni 24 tulemust" },
+    { listing: { total: 229, totalRelation: "gte", page: 1, pageSize: 12, pageCount: 9, items: items(12) }, visible: "kuni 36", accessible: "Kuni 36 tulemust" },
+    { listing: { total: 229, totalRelation: "gte", page: 1, items: items(12) }, visible: "Arv teadmata", accessible: "Tulemuste arv teadmata" },
+  ];
+  for (const { listing, visible, accessible } of cases) {
+    const tree = renderer.render(BroadSearchResults, { listing, onPage() {}, onFilters() {} });
+    const html = renderToStaticMarkup(tree);
+    assert.match(html, new RegExp(`<span aria-hidden="true">${visible}</span>`, "u"));
+    assert.match(html, new RegExp(`<span class="sr-only">${accessible}</span>`, "u"));
+    assert.doesNotMatch(html, /229/u);
+  }
+});
