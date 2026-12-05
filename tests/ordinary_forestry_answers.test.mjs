@@ -443,3 +443,25 @@ test("a Europe-wide forest effect is only partial for a named Estonian county", 
   assert.deepEqual(general.answer.introCitations, [1]);
   assert.ok(!general.clarification);
 });
+
+test("a general effect cannot fill an unsupported regional claim", async () => {
+  const source = reviewedEuForestGuideDocuments().find((item) => item.id === "eu-forest-guide-page-30");
+  const matching = "Kuidas mõjutab sõraliste toitumisega seotud surve metsauuendust Harjumaal?";
+  for (const [query, items] of [
+    [matching, []],
+    [matching, [{ ...source, content: "Ülevaade käsitleb metsa uuenemist Harjumaal." }]],
+    ["Kuidas mõjutavad sõralised metsamulla viljakust Harjumaal?", [source]],
+    ["Kuidas mõjutab metsauuendus sõraliste toitumisega seotud survet Harjumaal?", [source]],
+    ["Kui palju vähenes metsauuendus sõraliste toitumisega seotud surve tõttu Harjumaal?", [source]],
+  ]) {
+    const response = await searchEnvironmentLive(query, {
+      deadlineAt: Date.now() + 6_500,
+      searchResults: listing(items),
+      useCache: false,
+      recordSearch: async () => ({ status: "disabled" }),
+      generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }),
+    });
+    assert.deepEqual(response.answer.introCitations || [], [], query);
+    assert.deepEqual(response.answer.parts || [], [], query);
+  }
+});

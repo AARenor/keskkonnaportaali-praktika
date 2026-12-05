@@ -197,7 +197,7 @@ function documentSearchText(document) {
 export function explicitSubjectTerms(query) {
   const tokens = String(query || "").split(/\s+/u).filter(Boolean);
   const firstWord = normalize(tokens[0] || "").replace(/[^\p{L}\p{N}]+/gu, "");
-  const startsWithQuestionWord = /^(?:kuidas|missugune|milline|mis|mida|kes|kuhu|kus|kust|kui|kas|millal|miks|mitu|kuivord)$/u.test(firstWord);
+  const startsWithQuestionWord = /^(?:kuidas|missug\w*|milline|mille|millis\w*|mis|mida|kes|keda|kelle\w*|kuhu|kus|kust|kui|kas|millal|miks|mitu|mitme\w*|kuivord)$/u.test(firstWord);
   const words = tokens.slice(startsWithQuestionWord ? 1 : 0);
   return [...new Set(words
     .filter((word) => /^\p{Lu}/u.test(word) && word.replace(/[^\p{L}\p{N}]+/gu, "").length >= 3)

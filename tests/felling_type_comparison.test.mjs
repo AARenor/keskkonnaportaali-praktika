@@ -326,16 +326,21 @@ test("another independently sourced topic is merged without a topic-specific rou
 });
 
 test("a missing quantity in either question order remains explicitly unanswered", async () => {
-  const source = approvedSupplement("Eestis raiuti 2024. aastal metsa ning metsaraiete tulemused avaldatakse aastaraamatus.");
+  const supplements = [
+    approvedSupplement("Eestis raiuti 2024. aastal metsa ning metsaraiete tulemused avaldatakse aastaraamatus."),
+    approvedSupplement("2024. aasta aruandes märgiti, et 2023. aastal raiuti Eestis 3,2 miljonit tihumeetrit metsa."),
+  ];
   for (const query of [
     "Mis vahe on valgustusraiel ja harvendusraiel? Kui palju metsa Eestis 2024. aastal raiuti?",
     "Kui palju metsa Eestis 2024. aastal raiuti? Mis vahe on valgustusraiel ja harvendusraiel?",
   ]) {
-    const response = await search(query, [raied, source]);
-    assert.equal(response.answer.eyebrow, "Osaline vastus", query);
-    assert.match(response.clarification, /kui palju/iu, query);
-    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
-    assert.ok(!claims(response).some(({ text }) => /2024/iu.test(text)), query);
+    for (const source of supplements) {
+      const response = await search(query, [raied, source]);
+      assert.equal(response.answer.eyebrow, "Osaline vastus", query);
+      assert.match(response.clarification, /kui palju/iu, query);
+      citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+      assert.ok(!claims(response).some(({ text }) => /202[34]|3[,.]2/iu.test(text)), query);
+    }
   }
 });
 

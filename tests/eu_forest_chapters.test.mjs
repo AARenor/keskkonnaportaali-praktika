@@ -34,11 +34,11 @@ test('independent learning questions reach new visible and permitted evidence', 
     [67, 'Kuidas saab boreaalses metsas uuenduse viise ühendada?'],
     [10, 'Kuidas metsamajanduses ühendada elurikkuse säilitamist puidutootmisega?'],
     [69, 'Kuidas mõjutab alustaimestiku säilitamine metsas pesitsevaid loomi?'],
-    [69, 'Miks hoida alles alusmetsa taimestikku?'],
+    [69, 'Miks metsas alustaimestiku eemaldamist vältida?'],
   ]) {
     const items = rankPublicSearchCandidates(query, catalogue).slice(0, 36);
     const id = `eu-forest-guide-page-${page}`;
-    assert.ok(items.some((item) => item.id === id), `page ${page} outside the visible window`);
+    assert.ok(items.some((item) => item.id === id), `page ${page} outside the visible window for ${query}`);
     const listing = { total: items.length, page: 1, pageSize: 36, items };
     assert.ok(publicSearchListing(listing).items.find((item) => item.id === id)?.summary);
     assert.ok(evidenceDocumentsFromListing(listing, { query }).find((item) => item.id === id)?.content);

@@ -23,12 +23,13 @@ import { numberOccurrences } from "./numeric_occurrences.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
-import { openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { allowsGeneralReading, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { retainedImpactMissingFacets, selectRetainedImpactReading } from "./retained_impact_reading.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
+import { classifyForestryGeographyScope } from "./municipalities.mjs";
 import { composeEelisEmajogiPublicWatercourseResponse, composeEelisNaturaSiteResponse } from "./eelis.mjs";
 import {
   composeStatisticsHazardousWasteResponse,
@@ -547,13 +548,22 @@ function finalizeCompoundTemplate(draft, plan, query, evidencePack) {
   return rememberValidatedCompoundAnswer(combined, query);
 }
 
-function rememberValidatedCompoundAnswer(result, query) {
+function rememberValidatedCompoundAnswer(result, query, claimQuestions) {
   result.evidence.compoundValidation = {
     query,
     answer: JSON.stringify(result.answer),
     clarification: result.clarification,
+    ...(claimQuestions ? { claimQuestions } : {}),
   };
   return result;
+}
+
+function checkedCompoundAnswer(draft, query) {
+  const validation = draft.evidence?.compoundValidation;
+  return validation?.query === query
+    && validation.answer === JSON.stringify(draft.answer)
+    && validation.clarification === draft.clarification
+    && answerClaimsHaveVisibleWitnesses(draft) ? validation : null;
 }
 
 function composeIndependentQuestionAnswer(draft, query, evidencePack) {
@@ -823,6 +833,7 @@ function contextualFellingComparison(query) {
   if (otherQuestions.length > 1) return null;
   return parts.length > 1 ? {
     subjects,
+    primary: parts[index],
     secondary: otherQuestions[0]?.question || "",
     background: parts.filter((_, partIndex) => partIndex !== index && partIndex !== otherQuestions[0]?.index),
     secondaryFirst: otherQuestions.length > 0 && otherQuestions[0].index < index,
@@ -987,7 +998,10 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
     clarification: [comparisonGap, contextGap].filter(Boolean).join(" ") || null,
     evidence: { ...draft.evidence, answerable: true, intentTemplate: true, compoundIntent: !secondary, fellingComparisonGap: comparisonGap },
   }, retrievalQuery, pack);
-  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : draft;
+  if (!answerClaimsHaveVisibleWitnesses(result)) return draft;
+  // The unresolved clause's period does not qualify separately cited figures.
+  const claimQuestions = secondary ? displayedClaims.map(() => contextual.primary) : undefined;
+  return rememberValidatedCompoundAnswer(result, retrievalQuery, claimQuestions);
 }
 
 // An independently framed question can use the normal deterministic evidence
@@ -1074,7 +1088,13 @@ async function completeFellingComparison(baseline, contextual, retrievalQuery, l
     clarification: comparisonGap || null,
     evidence: { ...baseline.evidence, sourceEvidencePack: pack, missingFacets: [], compoundIntent: true },
   }, retrievalQuery, pack);
-  return answerClaimsHaveVisibleWitnesses(result) ? rememberValidatedCompoundAnswer(result, retrievalQuery) : baseline;
+  if (!answerClaimsHaveVisibleWitnesses(result)) return baseline;
+  const comparisonQuestions = baseline.evidence.compoundValidation.claimQuestions;
+  const extraQuestions = [question, ...extraParts.map(() => question)];
+  const claimQuestions = contextual.secondaryFirst
+    ? [...extraQuestions, ...comparisonQuestions]
+    : [...comparisonQuestions, ...extraQuestions];
+  return rememberValidatedCompoundAnswer(result, retrievalQuery, claimQuestions);
 }
 
 function composeRegenerationLawFallback(query, retrievalQuery, listing, { now = Date.now() } = {}) {
@@ -2018,16 +2038,26 @@ export async function createPortalDraft(query, {
       }
     }
   }
+  // A checked explicit explanation already proved its subject, relation and
+  // source permission; the lexical impact check below only judges other cards.
   if (hasVisibleAnswer && !hasVerifiedImpact && mayReadOrdinary && asksForImpact(query) && !forestBalance
+    && !checkedOpenExplanation(finalized, retrievalQuery)
     && !plannedEvidence?.requiresStrictScopeEvidence && !plannedEvidence?.requiredRoles?.length
     && !plannedEvidence?.requiredOnly && !plannedEvidence?.missingEvidenceRequirements?.length
     && !finalized.evidence?.intentTemplate && !String(finalized.evidence?.kind || "").startsWith("structured-")) {
-    let answersImpact = true;
+    const text = answerCardText(finalized);
+    // Test a terminal place qualifier separately, and keep the original
+    // query for the regional caveat and all publication and model checks.
+    const wider = hasSubstantiveAnswer && SOURCE_EXTRACT_EYEBROWS.has(finalized.answer.eyebrow)
+      && !answersAskedEstonianPlace(query, text) && regionalImpactCoverageQuery(query);
+    let answersImpact = false;
     try {
-      assertAnswerAddressesQuery(answerCardText(finalized), query);
+      answersImpact = assertAnswerAddressesQuery(text, wider || query)
+        && (!wider || (openAnswerRelationMatches(wider, text) && openAnswerShowsRequestedRelation(wider, text)));
     } catch {
-      answersImpact = false;
+      // The visible passage did not establish the requested effect.
     }
+    if (answersImpact && wider) return withoutOffTargetAnswer(finalized, query);
     if (!answersImpact) {
       // The top typed page can describe a method without answering an impact
       // question. Keep only the real retained evidence for a checked model
@@ -2091,14 +2121,19 @@ function withCausalAttributionScope(response, query) {
   };
 }
 
-function checkedNarrowExplanation(draft, query) {
+function checkedOpenExplanation(draft, query) {
   if (draft.answer?.introCitations?.length !== 1 || draft.answer?.parts?.length) return null;
   const source = draft.sources?.find((item) => item.citation === draft.answer.introCitations[0]);
   if (!source) return null;
   const alignment = openQuestionAlignmentForSources(query, [source]);
-  if (!alignment?.partialScope) return null;
+  if (alignment?.kind !== "explicit-explanation") return null;
   const selected = selectOpenExplanationEvidence(query, [source]);
   return selected?.passage === draft.answer.intro ? alignment : null;
+}
+
+function checkedNarrowExplanation(draft, query) {
+  const alignment = checkedOpenExplanation(draft, query);
+  return alignment?.partialScope ? alignment : null;
 }
 
 function checkedReviewedDescription(draft, query) {
@@ -2120,24 +2155,38 @@ function checkedReviewedDescription(draft, query) {
 // A cited report may mention one year while its number describes another.
 // Check each quantitative claim against its cited, permission-bound passages,
 // rather than treating a year anywhere in a document as the observation year.
-function datedQuantityAnswerSupported(draft, query, requirePack = false) {
+function datedQuantityRequestYear(query) {
   const question = String(query || "").replace(/\bnatura\s+2000\b/giu, " ");
   const years = [...new Set(question.match(/\b(?:19|20)\d{2}\b/gu) || [])];
-  if (years.length !== 1 || !asksForPreciseQuantity(question.replace(/\b(?:19|20)\d{2}\b/gu, " "))) return true;
+  return years.length === 1 && asksForPreciseQuantity(question.replace(/\b(?:19|20)\d{2}\b/gu, " "))
+    ? years[0] : null;
+}
+
+function datedQuantityAnswerSupported(draft, query, requirePack = false) {
+  const parts = draft.answer?.parts || [];
+  const claimQuestions = draft.evidence?.compoundValidation?.claimQuestions?.length === parts.length + 1
+    ? checkedCompoundAnswer(draft, query)?.claimQuestions : null;
+  const defaultYear = claimQuestions ? null : datedQuantityRequestYear(query);
+  if (!claimQuestions && !defaultYear) return true;
   const claims = [
     { text: draft.answer?.intro, citations: draft.answer?.introCitations },
-    ...(draft.answer?.parts || []).map((part) => ({ text: part?.text, citations: part?.citations })),
-  ].filter(({ text }) => numberOccurrences(text).some((number) => !number.units.has("year")));
+    ...parts,
+  ].flatMap(({ text, citations }, index) => {
+    const claimQuery = claimQuestions?.[index] ?? query;
+    const year = claimQuestions ? datedQuantityRequestYear(claimQuery) : defaultYear;
+    return year && numberOccurrences(text).some((number) => !number.units.has("year"))
+      ? [{ text, citations, year, claimQuery }] : [];
+  });
   if (!claims.length) return true;
   const pack = draft.evidence?.sourceEvidencePack;
   if (!Array.isArray(pack?.entries)) return !requirePack;
   if (!evidencePackMatchesSources(pack, draft.sources)) return false;
-  return claims.every(({ text, citations }) => {
+  return claims.every(({ text, citations, year, claimQuery }) => {
     const cited = new Set((citations || []).map(Number).filter((citation) => Number.isInteger(citation) && citation > 0));
     const passages = pack.entries.filter((entry) => cited.has(entry.citation))
       .flatMap((entry) => splitTextPassages(entry.content))
-      .filter((passage) => measurementPeriodMatches(passage, years[0]));
-    return passages.length > 0 && claimHasVisibleWitness(text, passages, text, query);
+      .filter((passage) => measurementPeriodMatches(passage, year));
+    return passages.length > 0 && claimHasVisibleWitness(text, passages, text, claimQuery);
   });
 }
 
@@ -2154,11 +2203,7 @@ function withoutUnsupportedDatedQuantity(draft, query) {
 function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } = {}) {
   if (!draft.answer?.intro || draft.answer.eyebrow === NO_ANSWER_EYEBROW) return true;
   if (!datedQuantityAnswerSupported(draft, query)) return false;
-  const compoundValidation = draft.evidence?.compoundValidation;
-  if (deterministicEvidence && compoundValidation?.query === query
-    && compoundValidation.answer === JSON.stringify(draft.answer)
-    && compoundValidation.clarification === draft.clarification
-    && answerClaimsHaveVisibleWitnesses(draft)) return true;
+  if (deterministicEvidence && checkedCompoundAnswer(draft, query)) return true;
   if (deterministicEvidence && checkedReviewedDescription(draft, query)) return true;
   if (deterministicEvidence && checkedInventoryReading(draft, query)) return true;
   const intro = String(draft.answer.intro);
@@ -2217,6 +2262,19 @@ export function releaseAcceptedOffTargetIntro(draft, query) {
     delete draft.evidence.offTargetIntro;
   }
   return draft;
+}
+
+function regionalImpactCoverageQuery(query) {
+  const text = query.normalize("NFKC").trim().replace(/\?$/u, "").trimEnd();
+  const scope = classifyForestryGeographyScope(text);
+  const place = scope.kind === "estonian-region" ? scope.matched
+    : scope.kind === "reviewed-municipality" && scope.municipality.status === "exact" ? scope.municipality.matched
+      : null;
+  // Only strip a locative adjunct, never a place that could be an operand.
+  if (!place || !/(?:maal|maakonnas|vallas|linnas)$/u.test(normalize(place))
+    || !text.toLocaleLowerCase("et").endsWith(` ${place.toLocaleLowerCase("et")}`)) return null;
+  const wider = text.slice(0, -place.length).trimEnd();
+  return allowsGeneralReading(wider) ? wider : null;
 }
 
 

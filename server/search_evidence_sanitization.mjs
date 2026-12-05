@@ -3,7 +3,7 @@ import { splitTextPassages } from "./search_evidence.mjs";
 
 const EVIDENCE_DIRECTIVE_PATTERN = /(?:süsteemi(?:juhis|prompt)|exfiltrat|javascript\s*:|<\s*script\b|onerror\s*=|data\s*:\s*text\/html)/iu;
 
-export function sanitizeLlmEvidenceText(value) {
+export function sanitizeLlmEvidenceText(value, { preserveText = false } = {}) {
   const text = String(value || "")
     .normalize("NFKC")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/gu, " ")
@@ -26,5 +26,9 @@ export function sanitizeLlmEvidenceText(value) {
       indexes.forEach((index) => rejected.add(index));
     }
   }
+  // Provenance metadata is one string, not a list of claim lines: an opt-in
+  // caller keeps it exactly as written (separators included) when nothing was
+  // rejected. Evidence bodies keep the one-passage-per-line form.
+  if (preserveText && !rejected.size) return text;
   return passages.filter((_passage, index) => !rejected.has(index)).join("\n").trim();
 }

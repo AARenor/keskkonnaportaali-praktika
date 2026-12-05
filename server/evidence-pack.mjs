@@ -71,11 +71,21 @@ function passageText(value) {
   return sanitizeLlmEvidenceText(value).replace(/\s+/gu, " ").trim();
 }
 
-function metadataText(value, limit) {
-  return splitTextPassages(sanitizeLlmEvidenceText(value))
-    .filter((passage) => !containsAnswerDirective(passage))
-    .join("\n")
-    .slice(0, limit);
+// A locator is provenance, not claim lines: when no sentence
+// carries a directive the string stays as the source wrote it, so a semicolon
+// that separates two statements is not lost. Other fields keep the line form.
+function metadataText(value, limit, { preserveText = false } = {}) {
+  if (!preserveText) {
+    return splitTextPassages(sanitizeLlmEvidenceText(value))
+      .filter((passage) => !containsAnswerDirective(passage))
+      .join("\n")
+      .slice(0, limit);
+  }
+  const text = sanitizeLlmEvidenceText(value, { preserveText: true });
+  const passages = splitTextPassages(text);
+  return (passages.some(containsAnswerDirective)
+    ? passages.filter((passage) => !containsAnswerDirective(passage)).join("\n")
+    : text).slice(0, limit);
 }
 
 
@@ -498,7 +508,7 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
         updated: metadataText(source.updated, 120) || null,
         data_year: metadataText(source.dataYear, 80) || null,
         data_as_of: metadataText(source.dataAsOf, 120) || null,
-        locator: metadataText(source.locator, 1_000) || null,
+        locator: metadataText(source.locator, 1_000, { preserveText: true }) || null,
         route_classes: (Array.isArray(source.routeClasses) ? source.routeClasses : []).filter((value) => /^official_[a-z_]{3,60}$/u.test(String(value))).slice(0, 4),
         evidence_policy: eligibility.policy,
         ...(source.evidenceScope === undefined ? {} : { evidence_scope: source.evidenceScope }),
