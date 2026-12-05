@@ -237,6 +237,30 @@ test("copied text matches and ranks only under a current allowing index policy",
     // The production path creates the table, the trigger and the backfill column.
     await corpusRuntime.searchCorpus("soojendus", { preferSnapshot: false });
 
+    await t.test("query revision selects the latest numeric run", async () => {
+      const search = () => corpusRuntime.searchCorpus("revisionfixture", { preferSnapshot: false });
+      const empty = await search();
+      assert.deepEqual(empty.queryRevision.split(":").slice(-4, -2), ["0", "none"]);
+      try {
+        await admin.query(`
+          INSERT INTO practice_corpus_runs (id, mode, status, finished_at)
+          VALUES (999, 'revision-fixture', 'failed', NOW()),
+                 (1000, 'revision-fixture', 'ready', NOW())
+        `);
+        const initial = await search();
+        assert.deepEqual(initial.queryRevision.split(":").slice(-4, -2), ["1000", "ready"]);
+        await admin.query(`
+          INSERT INTO practice_corpus_runs (id, mode, status, finished_at)
+          VALUES (1001, 'revision-fixture', 'ready', NOW())
+        `);
+        const refreshed = await search();
+        assert.deepEqual(refreshed.queryRevision.split(":").slice(-4, -2), ["1001", "ready"]);
+        assert.notEqual(refreshed.queryRevision, initial.queryRevision);
+      } finally {
+        await admin.query("DELETE FROM practice_corpus_runs WHERE id IN (999, 1000, 1001)");
+      }
+    });
+
     const fetchedAt = new Date(Date.now() - 60_000).toISOString();
     const staleAt = new Date(Date.now() - 86_400_000).toISOString();
     const policy = currentPolicy(fetchedAt);

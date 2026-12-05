@@ -323,8 +323,8 @@ function throwIfCorpusSearchClosed(signal, deadlineAt) {
 async function currentCorpusQueryRevision(queryOptions, generation, candidateLimit) {
   const result = await databaseQuery(`
     SELECT id::TEXT AS id, status
-    FROM practice_corpus_runs
-    ORDER BY id DESC
+    FROM practice_corpus_runs AS run
+    ORDER BY run.id DESC
     LIMIT 1
   `, [], queryOptions);
   const run = result?.rows?.[0] || {};
