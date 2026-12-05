@@ -5,6 +5,7 @@ import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewe
 import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants, queryTerms as expandedQueryTerms } from "./search_query_terms.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
 import { answersAskedDuration, splitTextPassages } from "./search_evidence.mjs";
+import { numberOccurrences } from "./numeric_occurrences.mjs";
 import { leadingDefinitionAcronym, parentheticalAcronymDefinition } from "./source_term_alias.mjs";
 const ADMIN_CONTEXT_ROOTS = new Set([
   "tallinn", "tartu", "parnu", "parnumaa", "narva", "viljandi", "rakvere", "voru",
@@ -313,6 +314,35 @@ function matchesForestPerAreaMeasure(query, text) {
     });
 }
 
+// Explicit linear units define a measurable dimension. Keep the requested
+// object and a number in that unit together in one clause, instead of letting
+// an unrelated count or a different object's length stand in for the answer.
+function matchesExplicitLinearMeasure(query, text) {
+  const words = normalize(String(query || "").normalize("NFKC")).split(/\s+/u);
+  const unitIndex = words.findIndex((word) => /^(?:kilomeetr\w*|km|meetr\w*|m)$/u.test(word));
+  if (unitIndex < 0) return true;
+  const unit = /^(?:kilomeetr|km)/u.test(words[unitIndex])
+    ? /^(?:kilomeetr\w*|km)\b/u
+    : /^(?:meetr\w*|m)\b/u;
+  const frame = /^(?:kui|pikk\w*|lai\w*|suur\w*|mis|mitu|on|oli|olid|eesti\w*|aasta\w*|kohta|pikkus|laius|moodeti|\d+)$/u;
+  const subjectWords = (tokens) => tokens.filter((word) => word.length >= 4 && !frame.test(word));
+  const subject = subjectWords(words.slice(0, unitIndex)).at(-1)
+    || subjectWords(words.slice(unitIndex + 1)).at(-1);
+  if (!subject) return false;
+  const requestedYears = [...new Set(String(query || "").match(/\b(?:19|20)\d{2}\b/gu) || [])];
+  return splitTextPassages(String(text || ""))
+    .flatMap((passage) => passage.split(/;\s+|\s+(?:ja|ning|kuid|aga)\s+/iu))
+    .some((passage) => {
+      const candidate = passage.normalize("NFKC").toLocaleLowerCase("et");
+      if (!queryRootVariants(subject).some((variant) => normalize(candidate).includes(normalize(variant)))) return false;
+      const citedYears = candidate.match(/\b(?:19|20)\d{2}\b/gu) || [];
+      if (requestedYears.some((year) => !citedYears.includes(year))) return false;
+      return numberOccurrences(candidate).some((occurrence) => (
+        unit.test(candidate.slice(occurrence.end).trimStart())
+      ));
+    });
+}
+
 // For counted forest events and records, a number of hectares, cubic metres,
 // percent or years in the same passage is not an event or record count.
 function matchesForestEventCount(query, text) {
@@ -347,7 +377,8 @@ export function givesAskedAmount(query, text) {
   return (!AMOUNT_QUESTION.test(normalize(query)) || STATED_AMOUNT.test(withoutYears))
     && answersAskedDuration(query, text)
     && matchesForestPerAreaMeasure(query, text)
-    && matchesForestEventCount(query, text);
+    && matchesForestEventCount(query, text)
+    && matchesExplicitLinearMeasure(query, text);
 }
 
 // "Üle 100 aasta vana" asks about stand age; county forest cover does not answer it.

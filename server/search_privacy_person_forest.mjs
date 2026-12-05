@@ -25,6 +25,10 @@ import {
   PUBLIC_FOREST_RELATION_TOKEN_PATTERN,
 } from "./search_privacy_protected_area.mjs";
 import { isEcologicalCommonNamePair, isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
+// Positive, limited stand-description vocabulary. Unknown words and genitive
+// personal names are not proved public by this grammar.
+const STAND_QUALITATIVE_ADJECTIVE = /^(?:hõre|hõreda|hõredam|hõredama|hõredas|horedam|hore|tihe|tiheda|tihedam|tihedama|tihedas|madal|madala|madalam|madalama|kõrge|kõrgeima|kõrgem|kõrgema|noor|noore|vanem|vanema|vana|suurem|suurema|väike|väikese|väiksem|väiksema)$/u;
+const STAND_DEGREE_OR_DETERMINER = /^(?:mõni|moni|väga|vaga|üsna|usna|eriti|üpris|upris|pigem)$/u;
 export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIdentity) {
   const hasPrivateAssetReference = CADASTRE_PATTERN.test(text)
     || /\b(?:katastri(?:üksus|uksus|tunnus|number|andmed)\w*|(?:naaber|naabri)?kinnist\w*|maa(?:u|ü)ksus\w*|puurkaev\w*|aadress\w*)\b/iu.test(text);
@@ -60,6 +64,23 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       && /^(?:vajab|vajavad|talub|taluvad)$/u.test(first)
       && /^(?:noor|vana|keskealine|tihe)$/u.test(second);
   };
+  // Recognize a typed descriptive subject, not a name pair, only directly
+  // after a question and finite predicate. This is intentionally incomplete:
+  // unrecognized words remain under the existing private-identity rules.
+  const isGenericStandDescription = (index) => {
+    const first = privateScopeWords[index - 2] || "";
+    const second = privateScopeWords[index - 1] || "";
+    return !hasPrivateAssetReference && !hasPersonOrOwnerPredicate
+      && /^puistu\p{L}*$/u.test(privateScopeWords[index] || "")
+      && /^(?:miks|kuidas|millal|kas)$/iu.test(privateScopeWords[index - 4] || "")
+      && /^\p{Ll}{2,}(?:b|vad)$/u.test(privateScopeWords[index - 3] || "")
+      && (STAND_DEGREE_OR_DETERMINER.test(first) || STAND_QUALITATIVE_ADJECTIVE.test(first))
+      && privateScopeWords.slice(index + 1).every((word) => (
+        !isSuspiciousIdentityFragment(word)
+        || /^(?:teistest|varem|hiljem|aeglaselt|kiiresti|kiiremini|aeglasemalt)$/u.test(word)
+      ))
+      && STAND_QUALITATIVE_ADJECTIVE.test(second);
+  };
   const precedingForestIdentityFirst = privateScopeWords[forestAssetIndex - 2] || "";
   const precedingForestIdentitySecond = privateScopeWords[forestAssetIndex - 1] || "";
   // An interrogative suitability predicate followed by an age adjective is
@@ -81,6 +102,7 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   const hasDirectNamedForestRelation = forestAssetIndex >= 2
     && !isGenericStandSuitability
     && !isGenericStandNeed(forestAssetIndex)
+    && !isGenericStandDescription(forestAssetIndex)
     && !isGenericConceptQuestion
     && isPotentialForestIdentityToken(precedingForestIdentityFirst)
     && isPotentialForestIdentityToken(precedingForestIdentitySecond)
@@ -185,7 +207,7 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       && /^(?:tegur|tasand|põhimõt|pohimot)\p{L}*$/iu.test(first)
       && /^(?:mõjuta|mojuta|tuleks)\p{L}*$/iu.test(second)
       && !/\p{Lu}/u.test(first + second);
-    if (genericStand || genericConcept || isGenericStandNeed(index)) return false;
+    if (genericStand || genericConcept || isGenericStandNeed(index) || isGenericStandDescription(index)) return false;
     if (!isPotentialForestIdentityToken(first) || !isPotentialForestIdentityToken(second)
       || isEcologicalCommonNamePair(first, second)) return false;
     const following = privateScopeWords[index + 1] || "";

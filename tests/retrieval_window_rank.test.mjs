@@ -7,7 +7,7 @@ import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { pageListingWindow } from "../server/listing_window.mjs";
 import { evidenceDocumentsFromListing, publicSearchListing, resultMatchesFilters } from "../server/retrieval_listing.mjs";
-import { rankAndDeduplicate, rankPublicSearchCandidates, scoreSearchCandidate } from "../server/retrieval_ranking.mjs";
+import { rankAndDeduplicate, rankPublicSearchCandidates, scoreSearchCandidate, selectAnswerEvidence } from "../server/retrieval_ranking.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "../server/source-registry.mjs";
 import { sourceResourceKey } from "../server/source-identity.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
@@ -164,6 +164,48 @@ test("ordinary multipart questions retain independently usable tagged sources", 
     const evidence = evidenceDocumentsFromListing({ items: ranked.slice(0, 36) }, { query, now });
     assert.ok(evidence.some((document) => document.id === id && document.content), `${id} must remain copy-permitted`);
   }
+});
+
+test("a typed measurement route still lists independently relevant climate prose", () => {
+  const catalogue = originalCatalogue();
+  const query = "Kuidas mõjutavad põud ja tormikahjustused metsa juurdekasvu soojenevas kliimas?";
+  const id = "forest-climate-physical-report";
+  const options = { now, intentDocuments: catalogue, scoreCache: new Map() };
+  const ranked = rankPublicSearchCandidates(query, catalogue, options);
+  const position = ranked.findIndex((source) => source.id === id);
+  assert.ok(position >= 0 && position < 36, `the reviewed climate report must remain visible, got ${position + 1}`);
+  assert.equal(ranked[0].id, "increment-method");
+  const plan = selectAnswerEvidence(query, ranked, { ...options, preRanked: true });
+  assert.equal(plan.directDocumentId, "increment-method");
+  assert.ok(!plan.supportingDocumentIds.includes(id), "climate prose is not proof of the typed measurement method");
+  const newest = rankPublicSearchCandidates(query, catalogue, { ...options, sort: "newest" });
+  assert.ok(!newest.some((source) => source.id === id), "the relevance cache cannot add a result to newest");
+});
+
+test("cross-topic listing respects the subject, geography, date and source copy rights", () => {
+  const catalogue = originalCatalogue();
+  const target = catalogue.find(({ id }) => id === "forest-climate-physical-report");
+  const query = "Kuidas mõjutavad põud ja tormikahjustused metsa juurdekasvu soojenevas kliimas?";
+  const typed = "Kuidas mõjutavad põud, tormikahjustused ja soojemad talved metsa?";
+  const ranked = rankPublicSearchCandidates(typed, catalogue, { now, intentDocuments: catalogue });
+  assert.deepEqual(ranked.slice(0, 2).map(({ id }) => id), ["forest-condition-review", target.id]);
+  for (const unrelated of [
+    "mets",
+    "Kuidas arvutatakse metsade aastast juurdekasvu?",
+    "Kuidas mõõdetakse põua ja tormikahjustuste taustal metsa juurdekasvu?",
+    "Kuidas mõjutasid põud ja tormikahjustused 2024. aastal metsa juurdekasvu?",
+    "Kuidas mõjutavad põud ja tormikahjustused Saaremaa metsa juurdekasvu?",
+  ]) assert.equal(scoreSearchCandidate(unrelated, target, 0, now).matched, false, unrelated);
+  assert.equal(scoreSearchCandidate(query, { ...target, summary: "", content: "" }, 0, now).matched, false);
+  assert.equal(scoreSearchCandidate(query, { ...target, retrieval: "approved-page-hydration" }, 0, now).matched, false);
+  const denied = {
+    ...observedArticle({ id: "climate_context_denied", title: target.title, summary: target.summary,
+      content: target.content, relevance: 8, directive: "nosnippet" }),
+    retrieval: target.retrieval,
+    _forestryIntentKinds: target._forestryIntentKinds,
+  };
+  assert.equal(sourceCopyPermission(denied, { purpose: "evidence", strict: true, now }).permitted, false);
+  assert.equal(scoreSearchCandidate(query, denied, 0, now).matched, false);
 });
 
 test("ordinary admission does not override tagged typed, copy or source filters", () => {

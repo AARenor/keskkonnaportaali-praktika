@@ -33,7 +33,7 @@ import {
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
 } from "./search_privacy_public_exceptions.mjs";
 import { compileNormalizedRootMatcher, FOREST_STAND_PATTERN, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
+import { asksForImpact, currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
 import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { projectSourceCopy, sourceCanSupportPublicCitation, sourceCopyPermission, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
@@ -112,7 +112,7 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
   if (!intent) return null;
   if (intent.kind === "forest-fact-check") {
     const selected = (documents || [])
-      .filter((document) => document && sourceCanSupportPublicCitation(document).eligible)
+      .filter((document) => document && !document._ranking?.typedListingContext && sourceCanSupportPublicCitation(document).eligible)
       .map((document) => ({ document, factCheck: factCheckEvidence(document, query) }))
       .find((candidate) => candidate.factCheck);
     if (!selected) {
@@ -263,7 +263,8 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
     }
     partialSpeciesStockComparison = wantsStock && wantsArea;
   }
-  const eligibleDocuments = (documents || []).filter((document) => sourceCanSupportPublicCitation(document).eligible);
+  const eligibleDocuments = (documents || []).filter((document) =>
+    !document._ranking?.typedListingContext && sourceCanSupportPublicCitation(document).eligible);
   const edition = measurementEdition(query, eligibleDocuments, rankingOptions.now);
   const dimensions = statisticalReferenceDimensions(query);
   if (numericForestAreaIntent && dimensions && /\bsmi\b/iu.test(String(query))
@@ -278,7 +279,7 @@ export function selectAnswerEvidence(query, documents = [], rankingOptions = {})
   }
   const rankedDocuments = rankingOptions.preRanked === true && eligibleDocuments.every((document) => document._ranking)
     ? eligibleDocuments
-    : rankSearchCandidates(query, eligibleDocuments, rankingOptions);
+    : rankSearchCandidates(query, eligibleDocuments, rankingOptions).filter((document) => !document._ranking.typedListingContext);
   if (intent.kind === "smi-definition") {
     const direct = rankedDocuments.find((document) => selectSmiDefinitionEvidence(document).satisfies);
     const passages = direct ? selectSmiDefinitionEvidence(direct).passages : [];
@@ -584,6 +585,14 @@ function rootCoverage(field, terms) {
     if (term.matches(field)) matches += 1;
   }
   return matches / terms.length;
+}
+
+function hasSpecificProseSupport(text, terms) {
+  let matched = 0;
+  for (const term of terms) {
+    if (term.core && term.specific && term.matches(text) && ++matched >= 2) return true;
+  }
+  return false;
 }
 
 function normalizedDocumentFields(document) {
@@ -1104,13 +1113,19 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
     && (!numericIntent || (!requestsUnsupportedForestAreaBreakdown(query)
       && !requestsUnsupportedForestAreaTimeSeries(requestedPeriodQuery(query))
       && !requestsUnsupportedForestAreaUnit(query)));
+  const queryYear = requestedQueryYear(query);
+  // The route classifier's "historical" flag also covers climate as a topic;
+  // an explicit year, rather than that flag, makes this a dated request.
+  const allowsTypedListingContext = Boolean(forestryIntent && scopeAllowsClaims && sort !== "newest"
+    && !balanceIntent && !numericIntent && !queryYear && !analysis.current
+    && !analysis.comparedSubjects?.length && asksForImpact(normalizedQuery) && prepareOrdinaryOpenEvidence(query));
   const inventoryTerm = sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
     ? prepareInventoryTerminology(analysis, now)
     : null;
   return {
     normalizedQuery, roots, terms, analysis, forestryIntent, balanceIntent, numericIntent, scopeAllowsClaims, observedNow,
     forestryFact: Boolean(forestryIntent || balanceIntent),
-    queryYear: requestedQueryYear(query),
+    queryYear, allowsTypedListingContext,
     wantsFreshness: freshnessIntent(normalizedQuery),
     coreCount: terms.filter((term) => term.core).length,
     hasSpecificTerms: terms.some((term) => term.specific),
@@ -1314,16 +1329,30 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
       if (!copy.permitted || !current.permitted || (copy.limit !== null && copy.limit < 36)
         || (copy.binding && copy.policy?.rightsReview?.status !== "reviewed")) return false;
       const prose = normalize([copy.fields.summary, copy.fields.content].filter(Boolean).join(" "));
-      let matched = 0;
-      for (const term of terms) {
-        if (term.core && term.specific && term.matches(prose) && ++matched >= 2) return true;
-      }
-      return false;
+      return hasSpecificProseSupport(prose, terms);
     })();
   const forestryRestrictionMatched = !restrictedForestryKinds.length
     || ordinaryTaggedMatch
     || restrictedForestryKinds.includes(forestryIntent?.kind)
     || (document.id === "forest-spatial-data" && scoring.serviceContext.requestsForestSpatialData);
+  // An explanatory question can reach a typed intent through one subject
+  // word. Its other subject can still lead to an independently reviewed
+  // catalogue page. Keep that page visible without adding a typed witness.
+  const typedListingContext = scoring.allowsTypedListingContext && !forestryRestrictionMatched
+    && !futureDated && claimEligible && document.sourceTier === "official"
+    && document.evidencePolicy === "versioned" && document.evidenceScope === undefined
+    && !document._lawSection && !document._focusedLawTerm && !document._focusedLawTopic
+    && !document.routeClasses?.includes("official_legal_context")
+    && ["reviewed-catalogue-source", "official-service-directory"].includes(document.retrieval)
+    && hasSpecificProseSupport(bodyText, terms) && sourceWitnessKey(document)
+    && (now === scoring.observedNow || sourceCanSupportPublicCitation(document, { now }).eligible)
+    && guidanceEvidenceAppliesToQuery(document, query, { now: scoring.observedNow })
+    // The local reviewed copy has no publisher cap. Do not select or project
+    // additional fetched text to make a source qualify for this listing path.
+    && (() => {
+      const permission = sourceCopyPermission(document, { purpose: "evidence", strict: true, now: scoring.observedNow });
+      return permission.permitted && permission.scope === "unfetched";
+    })();
   // Public topics can recover a habitat link, not establish a claim. This
   // considers no extra copied source text or answer evidence.
   const habitatTopicMatch = scoring.forestHabitatMatcher
@@ -1428,8 +1457,8 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     ? (hasForestRegisterRole(document) ? 1 : intentEvidence.satisfies ? 0.5 : 0)
     : Number(intentEvidence.satisfies === true);
   const prefix = [Number(scopeMatch),
-    claimEligible ? propertyDataSatisfaction : 0,
-    claimEligible ? Math.min(1, finiteMetric(roleCoverage / roleCount)) : 0,
+    claimEligible && !typedListingContext ? propertyDataSatisfaction : 0,
+    claimEligible && !typedListingContext ? Math.min(1, finiteMetric(roleCoverage / roleCount)) : 0,
     Math.max(0, Math.min(1, finiteMetric(coherentCoverage))),
     Math.max(0, Math.min(1, finiteMetric(coreCoverage))),
     finiteMetric(forestryHierarchy), Number(!futureDated)];
@@ -1440,7 +1469,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     forestryFact,
     factTuple: [...prefix, baseRelevance, strictPublishedAt],
     factNewestTuple: [...prefix, strictPublishedAt, baseRelevance],
-    matched: forestryRestrictionMatched
+    matched: (forestryRestrictionMatched || typedListingContext)
       && primaryIntentMatched
       && semanticIntentMatched
       && specializedDirectoryIntentMatched
@@ -1457,7 +1486,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     // A merely related passage must not outrank a complete direct
     // measurement. Composite forestry plans still receive every required
     // directory source in ensureForestryIntentCandidates below.
-    answerEvidencePriority: directlyExplainsForestMethod ? 7 : intentEvidence.satisfies ? 6 : 0,
+    answerEvidencePriority: typedListingContext ? 0 : directlyExplainsForestMethod ? 7 : intentEvidence.satisfies ? 6 : 0,
     relevanceBucket: Math.floor(Math.max(score, 0) / 6),
     publishedAt: publishedAt || 0,
     futureDated,
@@ -1467,6 +1496,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     yearMatch,
   };
   if (passageAlignment > 0) ranking.passageAlignment = passageAlignment;
+  if (typedListingContext) ranking.typedListingContext = true;
   return ranking;
 }
 
@@ -1493,7 +1523,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
   // The cache belongs to one request, and none of its keys retain search text.
   const queryDigest = cache ? createHash("sha256").update(String(query), "utf16le").digest("hex") : null;
   const editionAndTime = cache
-    ? `${measurementEditionKey(edition)}\u0000${Math.floor(now / 60_000)}\u0000${scoring.openQuestionAlignment ? "aligned" : ""}\u0000${scoring.inventoryTerm?.witnessKey || ""}`
+    ? `${measurementEditionKey(edition)}\u0000${Math.floor(now / 60_000)}\u0000${scoring.openQuestionAlignment ? "aligned" : ""}\u0000${scoring.inventoryTerm?.witnessKey || ""}\u0000${scoring.allowsTypedListingContext ? "context" : ""}`
     : null;
   const ranked = [];
   for (let index = 0; index < documents.length; index += 1) {
