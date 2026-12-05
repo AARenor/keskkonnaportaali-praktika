@@ -596,7 +596,7 @@ export function buildHydrationCandidateQuery({ backlog = false, htmlOnly = false
                       WHEN pg_input_is_valid(${directives}->>'unavailableAfter', 'timestamptz')
                         THEN (${directives}->>'unavailableAfter')::TIMESTAMPTZ > NOW()
                       ELSE FALSE END
-             THEN char_length(document.content) >= 80 ELSE FALSE END AS refresh_eligible` : "";
+             THEN char_length(substring(document.content FROM 1 FOR 80)) = 80 ELSE FALSE END AS refresh_eligible` : "";
   const columns = `canonical_url, fetched_at, fetched_at_us, published_at, id, position, priority,
          candidate_order, source_order, news_order, portal_order, guide_order`;
   // Both top-N selections reuse the same at most 500 inputs for this query.

@@ -1529,10 +1529,10 @@ test("continuous reservation selects the oldest eligible refresh while advancing
       SELECT url, '', '', 'official-sitemap', 'official', $2::TIMESTAMPTZ, '{}'::JSONB
       FROM unnest($1::TEXT[]) WITH ORDINALITY AS items(url, position) ORDER BY position
     `, [pending, new Date(now)]);
-    const fixture = async (label, age, mutation) => {
+    const fixture = async (label, age, mutation, body = PREVIOUS_BODY) => {
       const url = `${FIXTURE_ORIGIN}/reservation/${label}`;
       const fetchedAt = new Date(now - age * DAY_MS).toISOString();
-      const witness = structuredClone(bodyWitness(url, PREVIOUS_BODY, fetchedAt));
+      const witness = structuredClone(bodyWitness(url, body, fetchedAt));
       const metadata = {
         hydrated: true, source_kind: "official-page-hydration",
         source_body_hash: witness.bodyHash, sourceResourceKey: sourceResourceKey(url), source_policy: witness,
@@ -1542,7 +1542,7 @@ test("continuous reservation selects the oldest eligible refresh while advancing
         INSERT INTO practice_corpus_documents (canonical_url, content, content_hash, source_key, source_tier, fetched_at, metadata)
         VALUES ($1, $2, $3, 'official-page-hydration', 'official', $4, $5)
         ON CONFLICT (canonical_url) DO UPDATE SET fetched_at = EXCLUDED.fetched_at, metadata = EXCLUDED.metadata
-      `, [url, PREVIOUS_BODY, sha256(PREVIOUS_BODY), fetchedAt, metadata]);
+      `, [url, body, sha256(body), fetchedAt, metadata]);
       return url;
     };
     const newer = await fixture("due-before-expiry", 6.5);
@@ -1569,6 +1569,9 @@ test("continuous reservation selects the oldest eligible refresh while advancing
       await fixture("noindex", 20, (metadata) => {
         metadata.robots_noindex = true;
       }),
+      await fixture("malformed-snippet-cap", 21, ({ source_policy: policy }) => {
+        policy.directives.maxSnippetChars = { limit: 500 };
+      }),
     ];
     const { selectHydrationCandidates } = await import(CORPUS_HYDRATION_MODULE_URL);
     // The two due resources live in different SQL slices. The older one wins
@@ -1587,6 +1590,14 @@ test("continuous reservation selects the oldest eligible refresh while advancing
     assert.deepEqual(await selectHydrationCandidates(client, candidates, 5, continuous), [newer, ...ordinary.slice(0, 4)]);
     await fixture("due-before-expiry", 0);
     assert.deepEqual(await selectHydrationCandidates(client, candidates, 5, continuous), ordinary);
+
+    // Both bodies exceed 80 UTF-8 bytes. Only one has 80 characters.
+    const short = await fixture("body-79-characters", 25, undefined, "õ".repeat(79));
+    const exact = await fixture("body-80-characters", 24, undefined, "õ".repeat(80));
+    assert.deepEqual(
+      await selectHydrationCandidates(client, [...pending, short, exact], 2, continuous),
+      [exact, ordinary[0]],
+    );
   } finally {
     await client.end().catch(() => undefined);
     assert.equal(removeContainer(container), true, "isolated refresh fixture container must be removed");
