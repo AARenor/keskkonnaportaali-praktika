@@ -2251,9 +2251,13 @@ test("model credentials are bound to the exact approved HTTPS gateway base", () 
     validateLlmProviderUrl("https://terrapoint.arle.top/v1/"),
     "https://terrapoint.arle.top/v1",
   );
+  assert.equal(
+    validateLlmProviderUrl("https://api.mistral.ai/v1"),
+    "https://api.mistral.ai/v1",
+  );
   for (const unsafe of [
     "http://terrapoint.arle.top/v1",
-    "https://user:secret@terrapoint.arle.top/v1",
+    "https://user:pass@terrapoint.arle.top/v1",
     "https://terrapoint.arle.top.evil.test/v1",
     "https://terrapoint.arle.top:444/v1",
     "https://127.0.0.1/v1",
@@ -2264,6 +2268,10 @@ test("model credentials are bound to the exact approved HTTPS gateway base", () 
     "https://terrapoint.arle.top/v1/responses",
     "https://terrapoint.arle.top/v1/collect",
     "https://attacker.invalid/v1",
+    "http://api.mistral.ai/v1",
+    "https://api.mistral.ai.evil.test/v1",
+    "https://api.mistral.ai:444/v1",
+    "https://api.mistral.ai/v2",
   ]) {
     assert.throws(() => validateLlmProviderUrl(unsafe), /LLM_BASE_URL/u);
     assert.throws(() => validateLlmProviderUrl(unsafe, {
