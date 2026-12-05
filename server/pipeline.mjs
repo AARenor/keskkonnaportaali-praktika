@@ -17,7 +17,7 @@ import {
 } from "./integrations.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
-import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence } from "./evidence-pack.mjs";
+import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence } from "./evidence-pack.mjs";
 import { openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
@@ -61,7 +61,7 @@ import {
 } from "./retrieval_ranking.mjs";
 import { resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { prepareRankedSearchResults } from "./retrieval.mjs";
-import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
+import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, statesAskedTime, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { noticeFilingCandidate, volunteeredNoticePersonalPreamble } from "./notice_query.mjs";
 import { hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
@@ -180,7 +180,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v122-ordinary-source-reader";
+export const SEARCH_RESPONSE_REVISION = "answer-v123-general-passage-reader";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -1094,12 +1094,12 @@ function descriptiveModelCandidate(query, documents) {
     })) || null;
 }
 
-function composeOrdinaryOpenReading(query, reading, total) {
+function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
   if (!reading) return null;
-  const draft = composeSearchResponse(query, [reading.document], {
+  const draft = composeSearchResponse(query, [...preceding, reading.document], {
     answerable: true, evidenceKind: "broad-grounded-answer", total,
   });
-  const source = draft.sources[0];
+  const source = draft.sources.at(-1);
   const pack = buildEvidencePack({
     query,
     sources: draft.sources,
@@ -1136,7 +1136,7 @@ function composeOrdinaryOpenReading(query, reading, total) {
       ...draft.answer,
       eyebrow: reading.scopedPartial ? "Osaline vastus" : "Allikapõhine vastus",
       intro: reading.text,
-      introCitations: [1],
+      introCitations: [source.citation],
       note: reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : "",
     },
   }, query, pack);
@@ -1144,6 +1144,25 @@ function composeOrdinaryOpenReading(query, reading, total) {
     || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
   witnessed.evidence.openReadingCoverageQuery = reading.coverageQuery;
   return witnessed;
+}
+
+function composeGeneralPassageReading(query, listing, total) {
+  const pageSize = Number.isInteger(listing?.pageSize) && listing.pageSize > 0 ? listing.pageSize : 12;
+  const retained = (listing?.evidenceCandidates || listing?.items || [])
+    .slice(0, pageSize * 3)
+    .filter((source) => !QUERY_BOUND_ADAPTER_RETRIEVALS.has(source.retrieval)
+      && source.retrieval !== "official-federated-search"
+      && resultMatchesFilters(source, listing?.appliedFilters || {}));
+  const sources = selectGeneralReadingSources(query, retained);
+  if (!sources.length) return null;
+  const draft = composeSearchResponse(query, sources, {
+    answerable: true, evidenceKind: "broad-grounded-answer", total,
+  });
+  const pack = buildEvidencePack({ sources: draft.sources, query, plan: { kind: "general-passage-reading" } });
+  if (!pack.complete || pack.entries.length !== draft.sources.length || !evidencePackMatchesSources(pack, draft.sources)) return null;
+  draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] };
+  draft.evidence = { ...draft.evidence, generalPassageReading: true, sourceEvidencePack: pack };
+  return draft;
 }
 
 /** Internal draft builder. Its source admission metadata remains private. */
@@ -1178,11 +1197,9 @@ export async function createPortalDraft(query, {
     return completeFellingComparison(baseline, contextualComparison, retrievalQuery, listing, { signal, sort, clientKey });
   }
   const intentClassification = analyzeQueryIntent(templateQuery);
-  const reading = !compoundPlan && !splitIndependentQuestions(query) && query === retrievalQuery && !forestEvidenceIntent(query)
+  const mayReadOrdinary = !compoundPlan && !splitIndependentQuestions(query) && query === retrievalQuery && !forestEvidenceIntent(query)
     && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
-    && assessSearchQuery(query).kind === "answerable"
-    ? selectOrdinaryOpenEvidence(query, listing.evidenceCandidates || listing.items || [])
-    : null;
+    && assessSearchQuery(query).kind === "answerable";
   const candidates = conventionalEvidenceDocumentsFromListing(listing, retrievalQuery)
     .filter((document) => !isPermissionFocusedLawCandidate(document, intentClassification.intent));
   const statutoryGuidance = naturalRegenerationGuidance(retrievalQuery, candidates)
@@ -1193,8 +1210,24 @@ export async function createPortalDraft(query, {
     { allowModel: !statutoryGuidance },
   );
   if (practicalAnswer) return practicalAnswer;
-  const openReading = composeOrdinaryOpenReading(query, reading, Number(listing.total || candidates.length));
-  if (openReading && openReading.answer.eyebrow !== NO_ANSWER_EYEBROW) return openReading;
+  let openReading = null;
+  if (mayReadOrdinary) {
+    const pageSize = Number.isInteger(listing.pageSize) && listing.pageSize > 0 ? listing.pageSize : 12;
+    let remaining = (listing.evidenceCandidates || listing.items || []).slice(0, pageSize * 3);
+    const preceding = [];
+    for (let attempt = 0; attempt < 3 && remaining.length; attempt += 1) {
+      const reading = selectOrdinaryOpenEvidence(query, remaining);
+      if (!reading) break;
+      const prior = preceding.filter((source) => source.id !== reading.document.id
+        && sourceWitnessKey(source) !== sourceWitnessKey(reading.document));
+      const candidate = composeOrdinaryOpenReading(query, reading, Number(listing.total || candidates.length), prior);
+      if (candidate && !openReading) openReading = candidate;
+      if (candidate && candidate.answer.eyebrow !== NO_ANSWER_EYEBROW) return candidate;
+      preceding.push(reading.document);
+      const witness = sourceWitnessKey(reading.document);
+      remaining = remaining.filter((source) => sourceWitnessKey(source) !== witness);
+    }
+  }
   // Route-only federated cards stay visible as discovery results but cannot
   // become answer evidence. Hydrate only independently eligible sources so a
   // search never spends six page requests on cards discarded immediately.
@@ -1762,6 +1795,22 @@ export async function createPortalDraft(query, {
       if (independent) return independent;
     }
   }
+  const hasSubstantiveAnswer = finalized.answer?.eyebrow !== NO_ANSWER_EYEBROW
+    && Boolean(finalized.answer?.introCitations?.length || finalized.answer?.parts?.some((part) => part.citations?.length))
+    && !repeatsOffTargetLead(finalized, finalized.answer?.intro)
+    && answerClaimsHaveVisibleWitnesses(finalized) && answerCardAnswersQuery(finalized, retrievalQuery);
+  if (!hasSubstantiveAnswer && query === retrievalQuery && intentCovered
+    && assessSearchQuery(query).kind === "answerable"
+    && !compoundPlan && !splitIndependentQuestions(query) && !comparisonSubjects(query).length
+    && !forestBalance && !plannedEvidence?.strong && !plannedEvidence?.requiresStrictScopeEvidence
+    && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.requiredOnly
+    && !plannedEvidence?.missingEvidenceRequirements?.length && !finalized.evidence?.intentTemplate
+    && !String(finalized.evidence?.kind || "").startsWith("structured-")
+    && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
+    && statesAskedTime(query, "")) {
+    const reading = composeGeneralPassageReading(query, listing, Number(listing.total || 0));
+    if (reading) return reading;
+  }
   if (openReading && finalized.answer?.eyebrow === NO_ANSWER_EYEBROW
     && (!shouldGenerateGroundedAnswer(finalized) || !finalized.evidence.sourceEvidencePack?.complete)) return openReading;
   return finalized;
@@ -2188,6 +2237,7 @@ async function searchWithinBudget(cleanQuery, {
       retrievalQuery,
       clientKey: llmClientKey,
       evidencePack,
+      ...(draft.evidence?.generalPassageReading ? { singlePassageAttempt: true } : {}),
     })
     : { answer: null, acceptedClaims: [], attempt: {
       provider: "deterministic-current-evidence",
@@ -2257,7 +2307,8 @@ async function searchWithinBudget(cleanQuery, {
   } else {
     draft = withoutRawLawSection(deterministicDraft);
   }
-  if (modelStarted && (!llmResult.answer || visibleRejected) && draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
+  if (modelStarted && !deterministicDraft.evidence?.generalPassageReading
+    && (!llmResult.answer || visibleRejected) && draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
     const candidate = exactSourceDurationFallback(retrievalQuery, deterministicDraft, evidencePack)
       || exactSourceRelationFallback(retrievalQuery, deterministicDraft, evidencePack);
     if (candidate && draftMatchesListingAndFilters(candidate, searchResults, filters)) {

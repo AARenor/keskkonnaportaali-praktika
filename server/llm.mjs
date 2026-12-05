@@ -98,9 +98,10 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
   const retryDepth = Math.max(0, Number(options.retryDepth) || 0);
   const repairDepth = Math.max(0, Number(options.repairDepth) || 0);
   const continuesRequest = retryDepth > 0 || repairDepth > 0;
+  const singlePassageAttempt = options.singlePassageAttempt === true && draft?.evidence?.generalPassageReading === true;
   const attemptStartedAt = Date.now();
   const selectedModel = String(options.selectedModel || model);
-  const attemptedProvider = `${agentOrchestrationEnabled() ? "openai-agents" : "codex-gateway"}/${selectedModel}`;
+  const attemptedProvider = `${!singlePassageAttempt && agentOrchestrationEnabled() ? "openai-agents" : "codex-gateway"}/${selectedModel}`;
   const rejected = (
     status,
     reason,
@@ -146,7 +147,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       reasoningEffort: llmReasoningEffort,
       repairDirective: options.repairDirective || "",
     });
-    const orchestrated = agentOrchestrationEnabled() && evidence.length > 1;
+    const orchestrated = !singlePassageAttempt && agentOrchestrationEnabled() && evidence.length > 1;
     const requestBody = JSON.stringify(request.body);
     let reservation = null;
     if (!orchestrated) {
@@ -236,7 +237,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       // A recoverable rejection is a wording problem, not a provider failure.
       // Retry once with a fixed directive and the remaining answer budget;
       // otherwise the reader waits for a long attempt that is discarded whole.
-      if (!validated.answer && repairDepth < 1
+      if (!singlePassageAttempt && !validated.answer && repairDepth < 1
         && isRepairableRejection(validated.rejectionReason, validated.rejectionDetail)) {
         const directive = repairDirectiveFor(validated.rejectionReason, validated.rejectionDetail);
         const repairBudgetMs = requestTimeoutMs - (Date.now() - attemptStartedAt) - 500;
@@ -284,7 +285,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       const chainIndex = modelChain.indexOf(selectedModel);
       const nextModel = chainIndex >= 0 ? modelChain[chainIndex + 1] : undefined;
       const retryBudgetMs = requestTimeoutMs - (Date.now() - attemptStartedAt) - 250;
-      const retryable = Boolean(nextModel)
+      const retryable = !singlePassageAttempt && Boolean(nextModel)
         && retryDepth < modelChain.length
         && !options.signal?.aborted
         && retryBudgetMs >= 500

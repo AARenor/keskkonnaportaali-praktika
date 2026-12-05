@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
-import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence } from "./open_question_alignment.mjs";
+import { allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { splitTextPassages } from "./search_evidence.mjs";
+import { claimTokens, tokensShareStem } from "./llm_claim_grounding.mjs";
+import { hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
-import { sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
-import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
+import { sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
+import { guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
+import { EU_FOREST_GUIDANCE_SCOPE } from "./eu_forest_guide.mjs";
 
 const MAX_SOURCES = 10;
 // What one source may contribute to the model. The selection below runs over the
@@ -262,6 +264,79 @@ export function selectOrdinaryOpenEvidence(query, candidates, { now = Date.now()
   return best || null;
 }
 
+// A reading window is context for one model attempt, not a claim or a required
+// witness. Keep neighbouring complete sentences together in the source order.
+function generalReadingWindow(value, query, limit) {
+  const body = String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const passages = splitTextPassages(body);
+  const queryTokens = claimTokens(query);
+  const roots = queryTerms(query);
+  let best = null;
+  for (let start = 0; start < passages.length; start += 1) {
+    const adjacent = [];
+    for (let index = start; index < Math.min(start + 4, passages.length); index += 1) {
+      const passage = passages[index];
+      if (!hasCompleteSentenceEnding(passage) || instructionPassage(passage)) break;
+      adjacent.push(passage);
+      const text = adjacent.join(" ");
+      if (text.length > limit) break;
+      if (!body.includes(text) || instructionPassage(text)
+        || sanitizeLlmEvidenceText(text).replace(/\s+/gu, " ").trim() !== text) continue;
+      const tokens = claimTokens(text);
+      const lexicalMatches = queryTokens.filter((token) => tokens.some((candidate) => tokensShareStem(token, candidate))).length;
+      const score = windowScore(text, query, null) + lexicalMatches * 14;
+      const rootMatches = roots.filter((root) => textHasQueryRoot(text, root)).length;
+      if (!best || score > best.score || (score === best.score && (rootMatches > best.rootMatches
+        || (rootMatches === best.rootMatches && adjacent.length > best.count)))) {
+        best = { text, score, rootMatches, count: adjacent.length };
+      }
+    }
+  }
+  return best;
+}
+
+function projectGeneralReading(source, query, now) {
+  const permission = sourceCopyPermission(source, { purpose: "evidence", now, strict: true });
+  if (!permission.permitted || (permission.binding && permission.policy?.rightsReview?.status !== "reviewed")) return null;
+  const copy = projectSourceCopy({
+    ...source, summary: "", excerpt: "", answer: "", evidenceExcerpt: "",
+    content: String(source.content || "").slice(0, SOURCE_EVIDENCE_BODY_CHARS),
+  }, {
+    purpose: "evidence", now, strict: true, limit: 700,
+    selector: (text, limit) => generalReadingWindow(text, query, limit)?.text || "",
+  });
+  if (!copy.permitted) return null;
+  const window = generalReadingWindow(copy.fields.content, query, Math.min(copy.limit ?? 700, 700));
+  return window ? { copy, window } : null;
+}
+
+export function selectGeneralReadingSources(query, candidates, { now = Date.now() } = {}) {
+  if (!allowsGeneralReading(query)) return [];
+  const seen = new Set();
+  const ranked = [];
+  for (const [order, source] of candidates.entries()) {
+    const witness = sourceWitnessKey(source);
+    const resource = sourceResourceKey(source?.url);
+    if (!["official", "reviewed"].includes(source?.sourceTier) || !witness || !resource
+      || seen.has(witness) || seen.has(resource) || !sourceCanSupportPublicCitation(source, { now }).eligible
+      || !guidanceEvidenceAppliesToQuery(source, query, { now })
+      || (source.evidenceScope != null && source.evidenceScope !== EU_FOREST_GUIDANCE_SCOPE)
+      || source._lawSection || source._focusedLawTerm || source._focusedLawTopic
+      || source.routeClasses?.includes("official_legal_context")) continue;
+    const projected = projectGeneralReading(source, query, now);
+    if (!projected) continue;
+    // The applicability gate verifies the exact reviewed page. Use its prose
+    // only for a relevant, nonbinding and nonnumerical guidance passage.
+    if (source.evidenceScope === EU_FOREST_GUIDANCE_SCOPE
+      && (!projected.window.rootMatches || !guidanceEvidenceAppliesToClaim(source.evidenceScope, projected.window.text))) continue;
+    seen.add(witness);
+    seen.add(resource);
+    ranked.push({ source, order, score: projected.window.score });
+  }
+  return ranked.sort((left, right) => right.score - left.score || left.order - right.order)
+    .slice(0, 3).map(({ source }) => source);
+}
+
 function projectReadingEvidence(source, passages, now) {
   return projectSourceCopy({ ...source, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
     purpose: "evidence",
@@ -281,7 +356,8 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   const requiredIds = new Set(requiredRoles.map((role) => plan?.roleWitnesses?.[role]?.documentId).filter(Boolean));
   const citationCounts = new Map();
   sources.forEach((source) => citationCounts.set(source.citation, (citationCounts.get(source.citation) || 0) + 1));
-  const alignment = requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
+  const generalReading = plan?.kind === "general-passage-reading";
+  const alignment = generalReading || requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
     ? null
     : openQuestionAlignmentForSources(query, sources);
   // A source becomes model input only through this projection: the publisher
@@ -297,7 +373,8 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     // the publisher allows. Inside that budget this selection names the passages
     // that answer the question, so a capped page hands over its measurement and
     // not the first sentences of its introduction.
-    const copy = plan?.kind === "ordinary-open-reading"
+    const reading = generalReading ? projectGeneralReading(source, query, now) : null;
+    const copy = generalReading ? reading?.copy : plan?.kind === "ordinary-open-reading"
       ? projectReadingEvidence(source, plan.roleWitnesses?.["open-passage"]?.passages || [], now)
       : alignment
         ? projectOpenQuestionEvidenceCopy(source, { alignment, now })
@@ -307,13 +384,16 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
           limit: SOURCE_EVIDENCE_BODY_CHARS,
           selector: (text, limit) => selectEvidenceCopy(text, { query, limit }),
         });
-    if (!copy.permitted) return false;
-    const windows = alignment ? rawWindows(copy.fields, query, alignment) : null;
-    if (alignment && !windows.length) return false;
+    if (!copy?.permitted) return false;
+    const windows = generalReading
+      ? [{ ...reading.window, order: 0 }]
+      : alignment ? rawWindows(copy.fields, query, alignment) : null;
+    if ((generalReading || alignment) && !windows?.length) return false;
     copies.set(source, { copy, windows });
     return true;
   });
-  const selectedSources = [...eligible.filter((source) => requiredIds.has(source.id)), ...eligible.filter((source) => !requiredIds.has(source.id))].slice(0, MAX_SOURCES);
+  const selectedSources = [...eligible.filter((source) => requiredIds.has(source.id)), ...eligible.filter((source) => !requiredIds.has(source.id))]
+    .slice(0, generalReading ? 3 : MAX_SOURCES);
   const records = selectedSources.map((source) => {
     const eligibility = sourceCanSupportPublicCitation(source);
     const binding = sourceEvidenceBinding(source);

@@ -15,7 +15,7 @@ import { forestrySourcePreference } from "./forestry-source-policy.mjs";
 import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
 import { landUseShareIntent, validatedLandUseShareProjection, validatedSmiLandCategoryDocument } from "./land-use-share.mjs";
-import { openQuestionAlignmentForSources, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
+import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
 import {
   analyzePublicSearchQuery,
   assessSearchQuery,
@@ -33,7 +33,7 @@ import {
 } from "./search_privacy_public_exceptions.mjs";
 import { compileNormalizedRootMatcher, FOREST_STAND_PATTERN, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
-import { projectSourceCopy, sourceCanSupportPublicCitation, sourceSupportsRouteClass } from "./source-registry.mjs";
+import { projectSourceCopy, sourceCanSupportPublicCitation, sourceCopyPermission, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
 import { isStatisticsHazardousWasteQuery, isStatisticsTotalWasteRecoveryQuery, isStatisticsWastewaterBht7Query, isStatisticsWaterAbstractionQuery } from "./statistics.mjs";
 import { clean, finiteMetric, hasIndependentEvidenceCapability, resultPublishedAt, deduplicateResults } from "./retrieval_deduplication.mjs";
@@ -1350,7 +1350,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     - broadGatewayPenalty
     - (futureDated ? 0.6 : 0)
     + (Number(document._cataloguePriority) || 0) * 2;
-  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document).eligible;
+  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document, { now }).eligible;
   const scopeMatch = claimEligible && forestryRestrictionMatched && scopeAllowsClaims
     && (!balanceIntent || intentEvidence.satisfies)
     && matchesRequestedRankingPeriod(document, scoring, edition, intentEvidence);
@@ -1580,6 +1580,77 @@ function hasDecisiveServiceRanking(document) {
   return Number(document?._ranking?.servicePriority) >= DECISIVE_SERVICE_PRIORITY;
 }
 
+// Reserve at most two first-page places when strong current evidence is
+// scarce. A competitive SQL score cannot make a partial subject match more
+// relevant than complete, already visible evidence.
+function placeCompetitiveOpenEvidence(query, ranked, { sort = "relevance", now = Date.now() } = {}) {
+  if (sort !== "relevance" || ranked.length <= 10) return ranked;
+  const normalizedQuery = normalize(query);
+  const analysis = analyzePublicSearchQuery(query);
+  if (freshnessIntent(normalizedQuery) || analysis.current || analysis.historical
+    || requestedQueryYear(query) || forestEvidenceIntent(query) || isForestHarvestBalanceQuery(query)
+    || comparisonSubjects(query).length || forestNavigationRequest(query)?.supported
+    || /\b(?:uudis\w*|leian|leid\w*|otsi\w*|ava\w*|link\w*|veebileht\w*)\b/u.test(normalizedQuery)) return ranked;
+  const ordinary = prepareOrdinaryOpenEvidence(query);
+  if (!ordinary) return ranked;
+  const matchers = ordinary.roots.map(compileNormalizedRootMatcher);
+  const anchored = [];
+  for (const [index, document] of ranked.entries()) {
+    const title = normalize(document.title);
+    if (!matchers.some((matches) => matches(title))) continue;
+    const completeSubject = matchers.every((matches) => matches(title))
+      || [document.summary, document.excerpt].some((field) => splitTextPassages(field || "")
+        .some((passage) => {
+          const text = normalize(passage);
+          return matchers.every((matches) => matches(text));
+        }));
+    if (!completeSubject) continue;
+    anchored.push({
+      document,
+      index,
+      sql: Math.max(0, Math.min(Number(document._relevance) || 0, 8)),
+      score: Math.max(0, Number(document._ranking?.score) || 0),
+    });
+  }
+  if (!anchored.length) return ranked;
+  const maxSql = Math.max(...anchored.map(({ sql }) => sql));
+  const maxScore = Math.max(...anchored.map(({ score }) => score));
+  const competitive = [];
+  let visibleEvidence = 0;
+  for (const candidate of anchored) {
+    const { document, index, sql, score } = candidate;
+    const visible = index < 10;
+    if ((!visible && !((maxSql > 0 && sql >= maxSql * 0.8) || (maxScore > 0 && score >= maxScore * 0.8)))
+      || document._ranking?.factTuple?.[0] !== 1 || document._ranking?.futureDated
+      || document.sourceTier !== "official" || document.evidencePolicy !== "versioned"
+      || document.evidenceScope != null || document._lawSection || document._focusedLawTerm || document._focusedLawTopic
+      || document.routeClasses?.includes("official_legal_context")
+      || typeof document.content !== "string" || document.content.length < 36 || !sourceWitnessKey(document)) continue;
+    const permission = sourceCopyPermission(document, { purpose: "evidence", now, strict: true });
+    if (!permission.permitted || (permission.limit !== null && permission.limit < 36)
+      || (permission.binding
+        ? permission.policy?.rightsReview?.status !== "reviewed"
+        : !["reviewed-catalogue-source", "official-service-directory"].includes(document.retrieval))) continue;
+    if (visible) {
+      visibleEvidence += 1;
+      if (visibleEvidence >= 2) return ranked;
+    } else {
+      competitive.push(candidate);
+    }
+  }
+  const promoted = competitive.sort((left, right) => right.score - left.score || right.sql - left.sql || left.index - right.index)
+    .slice(0, 2 - visibleEvidence);
+  if (!promoted.length) return ranked;
+  let insertion = 5;
+  for (const [index, document] of ranked.entries()) {
+    if (hasDecisiveServiceRanking(document)) insertion = Math.max(insertion, index + 1);
+  }
+  if (insertion >= 10) return ranked;
+  const moved = new Set(promoted.map(({ document }) => document));
+  const leading = ranked.slice(0, insertion).filter((document) => !moved.has(document));
+  return [...leading, ...promoted.map(({ document }) => document), ...ranked.slice(insertion).filter((document) => !moved.has(document))];
+}
+
 function ensureDirectDirectoryCandidates(query, ranked = [], available = []) {
   if (forestEvidenceIntent(query) || isForestHarvestBalanceQuery(query)) return ranked;
   const preferredIds = directDirectoryDocumentIds(query);
@@ -1627,11 +1698,11 @@ export function rankPublicSearchCandidates(query, documents = [], {
 } = {}) {
   const available = [...intentDocuments, ...documents];
   const forestry = ensureForestryIntentCandidates(query, rankAndDeduplicate(query, documents, rankingOptions), intentDocuments, rankingOptions);
-  const result = promoteForestNavigationCandidate(query, ensureForestSeriesCandidates(
+  const result = placeCompetitiveOpenEvidence(query, promoteForestNavigationCandidate(query, ensureForestSeriesCandidates(
     query,
     ensureDirectDirectoryCandidates(query, forestry.ranked, available),
     Number.isFinite(Number(rankingOptions.now)) ? Number(rankingOptions.now) : Date.now(),
-  ).filter(publicSourceAllowed), rankingOptions.filters);
+  ).filter(publicSourceAllowed), rankingOptions.filters), rankingOptions);
   retainOverviewPlan(result, query, forestry.plan, rankingOptions.sort || "relevance");
   const fellingTypes = plainFellingTypeComparisonSubjects(query);
   if (fellingTypes.length) return withCurrentLawComparisonCandidates(query, result, available, rankingOptions, fellingTypes);

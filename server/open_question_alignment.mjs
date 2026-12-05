@@ -254,6 +254,20 @@ function openSourcePermission(document, now) {
   return ["reviewed-catalogue-source", "official-service-directory"].includes(document.retrieval) ? permission : null;
 }
 
+function generalReadingEligible(raw, asked) {
+  if (!asked || raw.length > 240 || /\d/u.test(raw) || EXPLANATION_LIMIT.test(asked) || OPEN_SCOPE_LIMIT.test(asked)
+    || comparisonSubjects(raw).length
+    || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)) return false;
+  const intent = analyzeQueryIntent(raw);
+  return intent.intent === "general" && intent.topic !== "forest_notice";
+}
+
+export function allowsGeneralReading(query) {
+  const raw = String(query || "");
+  const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
+  return generalReadingEligible(raw, asked);
+}
+
 /**
  * One real passage can support an open question without matching its wording.
  * A coherent subject match gives the model context; a witnessed explanation
@@ -262,12 +276,7 @@ function openSourcePermission(document, now) {
 export function prepareOrdinaryOpenEvidence(query) {
   const raw = String(query || "");
   const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
-  if (raw.length > 240 || (!OPEN_PROSE.test(asked) && !ROLE_QUESTION.test(asked))
-    || /\d/u.test(raw) || EXPLANATION_LIMIT.test(asked) || OPEN_SCOPE_LIMIT.test(asked)
-    || comparisonSubjects(raw).length
-    || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)) return null;
-  const intent = analyzeQueryIntent(raw);
-  if (intent.intent !== "general" || intent.topic === "forest_notice") return null;
+  if ((!OPEN_PROSE.test(asked) && !ROLE_QUESTION.test(asked)) || !generalReadingEligible(raw, asked)) return null;
   const consideration = CONSIDERATION.test(asked);
   const coverageQuery = consideration ? factorTarget(asked) : raw;
   const roots = queryTerms(coverageQuery).filter((term) => term.length >= 4
@@ -314,8 +323,13 @@ export function prepareOrdinaryOpenEvidence(query) {
         ))))) return;
       // Bind the operands, not the queried choice of verb or noun.
       const directCause = !pair && causalTarget && causalSidesMatch(causalTarget, last.normalized);
+      // Conditional advice says what someone can do, not why the questioned
+      // phenomenon occurs. Keep it as context unless the passage also states
+      // an explicit causal explanation.
+      const conditionalAdvice = why && CONDITION.test(normalize(text))
+        && !EXPLANATION_LINK.test(normalize(text)) && !DIRECTED_CAUSE.test(normalize(text));
       const exact = Boolean((directCause || (relation && covered === roots.length))
-        && !OPEN_EXTRACT_LIMIT.test(first.normalized) && !OPEN_EXTRACT_LIMIT.test(last.normalized)
+        && !conditionalAdvice && !OPEN_EXTRACT_LIMIT.test(first.normalized) && !OPEN_EXTRACT_LIMIT.test(last.normalized)
         && !CONTINUED_SUBJECT.test(first.normalized) && (directCause || openAnswerRelationMatches(raw, text)));
       if ((pair && !exact) || !body.includes(text)) return;
       if (best && (Number(best.exact) > Number(exact) || (best.exact === exact
@@ -334,7 +348,7 @@ export function prepareOrdinaryOpenEvidence(query) {
     return best || null;
   }
 
-  return { select, coverageQuery };
+  return { select, coverageQuery, roots };
 }
 
 function explanationKey(query) {
