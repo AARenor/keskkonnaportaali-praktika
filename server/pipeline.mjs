@@ -16,6 +16,7 @@ import {
 import { generateGroundedAnswer } from "./llm.mjs";
 import { assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence } from "./evidence-pack.mjs";
+import { hasUnresolvedCausalLead, selectSourceQuote } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
@@ -176,7 +177,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v120-forestry-grounding-three-pages";
+export const SEARCH_RESPONSE_REVISION = "answer-v121-bounded-source-quotes";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -1525,6 +1526,69 @@ export async function createPortalDraft(query, {
       intentTemplate: true,
     };
     draft.clarification = null;
+  }
+  // A copied explanation may use adjacent sentences only when the source
+  // itself binds the subject or the reason. Keep a complete direct answer
+  // first; replace only an off-target lead or its dangling source reference.
+  const mayQuote = !compoundPlan && !draft.evidence?.intentTemplate
+    && query === retrievalQuery && !plannedEvidence?.requiresStrictScopeEvidence
+    && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.missingEvidenceRequirements?.length
+    && !draft.clarification && !draft.answer?.parts?.length && !draft.answer?.note;
+  const sourceQuote = mayQuote ? selectSourceQuote(query, draft.sources) : null;
+  const quoteCompletesLead = sourceQuote
+    && SOURCE_EXTRACT_EYEBROWS.has(draft.answer?.eyebrow)
+    && draft.answer.intro === sourceQuote.current
+    && draft.answer.introCitations?.length === 1
+    && draft.answer.introCitations[0] === sourceQuote.citation;
+  const quoteReplacesOffTarget = Boolean(draft.evidence?.offTargetIntro)
+    && draft.evidence.offTargetIntro === draft.answer?.intro;
+  if (sourceQuote && (draft.answer?.eyebrow === NO_ANSWER_EYEBROW || quoteCompletesLead || quoteReplacesOffTarget)) {
+    const source = draft.sources.find((item) => item.citation === sourceQuote.citation);
+    const quotePack = buildEvidencePack({
+      sources: draft.sources,
+      query: retrievalQuery,
+      plan: {
+        requiredRoles: ["source-quotation"],
+        requiredOnly: true,
+        roleWitnesses: {
+          "source-quotation": {
+            documentId: source.id,
+            ...sourceEvidenceBinding(source),
+            passages: [sourceQuote.previous, sourceQuote.current],
+          },
+        },
+      },
+    });
+    if (quotePack.complete && evidencePackMatchesSources(quotePack, draft.sources)) {
+      const quoteDraft = {
+        ...draft,
+        answer: {
+          ...draft.answer,
+          eyebrow: "Allikapõhine vastus",
+          intro: sourceQuote.quote,
+          introCitations: [sourceQuote.citation],
+          parts: [],
+        },
+        evidence: { ...draft.evidence, answerable: true, intentTemplate: true, sourceEvidencePack: quotePack },
+      };
+      delete quoteDraft.evidence.offTargetIntro;
+      const checked = finalizeVisibleAnswerWitnesses(quoteDraft, retrievalQuery, quotePack);
+      if (checked.answer?.intro === sourceQuote.quote
+        && checked.answer.introCitations?.length === 1
+        && checked.answer.introCitations[0] === sourceQuote.citation
+        && answerCardAnswersQuery(checked, retrievalQuery)
+        && answerClaimsHaveVisibleWitnesses(checked)) return checked;
+    }
+  }
+  // A standalone "therefore" is not a reason. If the matching source
+  // context cannot be bound above, keep its link without publishing the
+  // incomplete extract as an answer to a why-question.
+  if (!compoundPlan && !draft.evidence?.intentTemplate
+    && SOURCE_EXTRACT_EYEBROWS.has(draft.answer?.eyebrow)
+    && hasUnresolvedCausalLead(query, draft.answer)) {
+    draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" };
+    draft.evidence.answerable = false;
+    delete draft.evidence.offTargetIntro;
   }
   const evidencePack = buildEvidencePack({
     sources: draft.sources,

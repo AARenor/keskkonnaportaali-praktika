@@ -65,7 +65,9 @@ export function openQuestionAlignmentForSources(query, sources = []) {
   let key;
   for (const source of sources) {
     const plan = rankedExplanationPlans.get(source?._ranking);
-    if (plan && plan.queryKey === (key ||= explanationKey(query))) return plan;
+    if (!plan) continue;
+    key ||= explanationKey(query);
+    if (plan.queryKey === key) return plan;
   }
   return prepareOpenQuestionAlignment(query);
 }

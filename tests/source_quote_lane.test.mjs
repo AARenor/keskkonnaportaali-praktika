@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
+import { streamListingThenAnswer } from "../server/http-stream.mjs";
+import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { publicSearchListing } from "../server/retrieval_listing.mjs";
+import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
+import { selectSourceQuote } from "../server/source_quote_lane.mjs";
+
+const documents = reviewedEuForestGuideDocuments();
+const filters = { source: "official", category: "", year: null, sort: "relevance" };
+const soilQuote = "Metsamuld on omaette ökosüsteem. Selles toimub aktiivne elutegevus ja see säilitab suures koguses süsinikku.";
+const trendsQuote = "Metsad on keerukad süsteemid ning paljudes metsades on majandamise eesmärgil juba sajandeid regulatiivsed sekkumised toimunud. Seetõttu on keeruline hinnata elurikkusega seotud suundumusi ning prognoosida, kuidas metsaökosüsteem ja selle elurikkus rakendatavatele meetmetele reageerivad.";
+
+async function runJob(question, sources = documents) {
+  const ranked = rankPublicSearchCandidates(question, sources, { intentDocuments: sources });
+  const listing = {
+    status: "ready", total: ranked.length, totalRelation: "eq", truncated: false,
+    page: 1, pageSize: 12, pageCount: 1, hasMore: false, appliedFilters: filters,
+    items: ranked, evidenceCandidates: ranked,
+  };
+  let modelCalls = 0;
+  const events = [];
+  const run = createSearchJobRun({
+    kind: "search", scope: { question, retrievalQuery: question, page: 1, pageSize: 12, filters },
+    clientKey: "offline-source-quote", acquireSlot: async () => () => undefined, listing: async () => listing,
+    answerSearch: (options) => searchEnvironmentLive(question, {
+      ...options, useCache: false, recordSearch: async () => undefined,
+      generateAnswer: async () => {
+        modelCalls += 1;
+        return { answer: null, acceptedClaims: [], attempt: { provider: "offline-fixture", status: "disabled", reason: "disabled" } };
+      },
+    }),
+    fallbackAnswer: () => assert.fail("unexpected job fallback"),
+    publishListing: publicSearchListing, emptyListing: () => assert.fail("unexpected empty listing"),
+    flow: streamListingThenAnswer, listingDeadline: (start) => start + 5_000,
+    listingWindow: ({ remainingMs }) => remainingMs, answerDeadline: (start) => start + 6_000,
+  });
+  await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, ...payload }) });
+  assert.equal(events.at(-1)?.type, "answer");
+  return { result: events.at(-1).result, listing: publicSearchListing(listing), modelCalls };
+}
+
+function assertExactVisibleQuote({ result, listing, modelCalls }, quote) {
+  const original = documents.find((source) => source.content.includes(quote));
+  assert.ok(original, "the quote must be present in a checked producer body");
+  assert.equal(result.answer.eyebrow, "Allikapõhine vastus");
+  assert.equal(result.answer.intro, quote);
+  assert.equal(modelCalls, 0);
+  assert.equal(result.answerAttempt?.status, "not-applicable");
+  assert.equal(result.answer.introCitations.length, 1);
+  const citation = result.answer.introCitations[0];
+  const source = result.sources.find((candidate) => candidate.citation === citation);
+  assert.equal(source?.url, original.url);
+  assert.equal(source?.locator, original.locator);
+  assert.ok(listing.items.some((candidate) => candidate.url === original.url));
+  assert.ok(source.evidenceExcerpt.replace(/\s+/gu, " ").includes(quote));
+}
+
+test("a source pronoun keeps its actual soil subject and its stored substance together", async () => {
+  assertExactVisibleQuote(await runJob("Mida säilitab metsa muld?"), soilQuote);
+});
+
+test("a cited explanation keeps the source reason before its therefore sentence", async () => {
+  assertExactVisibleQuote(await runJob("Miks on metsa elurikkuse suundumusi keeruline hinnata?"), trendsQuote);
+});
+
+test("the source consequence keeps its own full target and clause", () => {
+  const cited = documents.map((source, index) => ({ ...source, citation: index + 1 }));
+  assert.equal(selectSourceQuote("Miks on metsa elurikkust keeruline hinnata?", cited), null);
+  assert.equal(selectSourceQuote("Miks on metsa suundumusi keeruline hinnata?", cited), null);
+  assert.equal(selectSourceQuote("Miks on metsa seened elurikkuse suundumusi keeruline hinnata?", cited), null);
+});
+
+test("an unresolved causal fragment is withheld for broader questions", async () => {
+  for (const question of [
+    "Miks on metsa elurikkust keeruline hinnata?",
+    "Miks on metsa suundumusi keeruline hinnata?",
+  ]) {
+    const { result, modelCalls } = await runJob(question);
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+    assert.deepEqual(result.answer.introCitations, []);
+    assert.equal(modelCalls, 0);
+  }
+});
+
+test("a complete exact answer keeps its existing direct path", async () => {
+  const { result } = await runJob("Mida soodustab metsa looduslik uuendus?");
+  assert.equal(result.answer.intro, "Looduslik uuendus soodustab metsa geneetilist mitmekesisust ning seega ka selle kohanemis- ja vastupanuvõimet.");
+  assert.equal(result.answer.introCitations.length, 1);
+});
+
+test("an unsupported requested effect, time, quantity, place or legal rule does not gain a quote", async () => {
+  for (const question of [
+    "Mida säilitab metsa muld tormis?",
+    "Mida säilitab metsa muld üraskikahjustuse ajal?",
+    "Mida säilitab metsa muld, kui seal on 12 üraskit?",
+    "Mida säilitab metsa muld põua ajal?",
+    "Mitu tonni süsinikku säilitab metsa muld?",
+    "Mida säilitab minu Pärnu metsa muld?",
+    "Mida peab metsa muld seaduse järgi säilitama?",
+    "Kellele kuulub Mari Tamme mets ja mida säilitab muld?",
+  ]) {
+    const { result, modelCalls } = await runJob(question);
+    assert.ok(["Vastust ei leitud", "Vajan täpsustust", "Täpsusta päringut"].includes(result.answer.eyebrow), question);
+    assert.deepEqual(result.answer.introCitations, [], question);
+    if (question.includes("Mari Tamme")) assert.equal(modelCalls, 0);
+  }
+});
+
+test("separate topics and unrequested conditions cannot be joined into one quoted answer", async () => {
+  for (const question of [
+    "Mida säilitab metsa muld ja kuidas seened seemikuid mõjutavad?",
+    "Miks on metsa elurikkuse suundumusi keeruline hinnata pärast tormi?",
+    "Mida metsa muld ei säilita?",
+  ]) {
+    const { result } = await runJob(question);
+    assert.ok(["Vastust ei leitud", "Vajan täpsustust"].includes(result.answer.eyebrow), question);
+    assert.deepEqual(result.answer.introCitations, [], question);
+  }
+});
+
+test("the invented fungi condition does not enter the ordinary model or quote path", async () => {
+  const question = "Kui seened kasvavad metsas, kuidas see aitab metsal kohaneda?";
+  const cited = documents.map((source, index) => ({ ...source, citation: index + 1 }));
+  assert.equal(selectSourceQuote(question, cited), null);
+  const { result, modelCalls } = await runJob(question);
+  assert.equal(modelCalls, 0);
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("withdrawn or changed producer evidence cannot supply the source quotation", async () => {
+  const original = documents.find((source) => source.content.includes(soilQuote));
+  for (const changed of [
+    { ...original, evidencePolicy: "route-only" },
+    { ...original, _sourcePolicyBinding: "withdrawn" },
+    { ...original, content: `${original.content} Lisatud väide.` },
+  ]) {
+    const { result } = await runJob("Mida säilitab metsa muld?", [changed]);
+    assert.notEqual(result.answer.intro, soilQuote);
+  }
+});
