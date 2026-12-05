@@ -85,6 +85,53 @@ test("general forest questions do not turn pronouns and subjects into private na
   }
 });
 
+test("ordinary forest activity and ecology phrases are not personal names", () => {
+  for (const query of [
+    "kas ma võin metsas lõket teha?",
+    "Kas kuivanud kuused metsas tasub alles jätta?",
+    "Miks on vanad männid metsas olulised?",
+    "Miks kasvavad noored kased metsas kiiresti?",
+    "Kumb raie sobib noore metsa hooldamiseks?",
+    "Kas ma pean selle töö jaoks metsas luba küsima?",
+    "Kellelt küsida metsas selle töö jaoks luba?",
+    "Kellelt küsida metsas luba?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    const privateQuery = `${query} Kes hooldab liira tolveni metsa?`;
+    assert.equal(containsPrivatePersonLookup(privateQuery), true, privateQuery);
+    assert.equal(minimizePublicProviderQuery(privateQuery), "", privateQuery);
+  }
+});
+
+test("public forest openings cannot hide a named forest caretaker lookup", async () => {
+  for (const query of [
+    "Mida ma tohin metsas korjata? Kes hooldab liira tolveni metsa?",
+    "mida ma tohin metsas korjata? kes haldab liira tolveni metsa?",
+    "Mida ma tohin metsas korjata? Kes majandab Liira Tolveni metsa?",
+    "Kes hooldab liira tolveni metsa?",
+    "Kas liira tolven tohib oma metsas raiuda?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), true, query);
+    assert.equal(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+    const result = await searchEnvironmentLive(query, {
+      searchResults: { total: 0, items: [] },
+      useCache: false,
+      generateAnswer: async () => { throw new Error("private query reached answer generation"); },
+    });
+    assert.equal(result.sources.length, 0, query);
+  }
+  for (const query of [
+    "Mida ma tohin metsas korjata?",
+    "Kas ma tohin oma metsas raiuda?",
+    "Kes hooldab meie küla metsa?",
+    "Kes haldab Põlva valla metsa?",
+    "Kes hooldab kohaliku küla metsa?",
+    "Kes hooldab noort metsa?",
+    "Kes hooldab kahjustada saanud metsa?",
+  ]) assert.equal(containsPrivatePersonLookup(query), false, query);
+});
+
 test("management concepts cannot release a named forest, address or parcel", () => {
   for (const query of [
     "Millised tegurid mõjutavad jaan tamme metsa majandamise majanduslikku elujõulisust?",

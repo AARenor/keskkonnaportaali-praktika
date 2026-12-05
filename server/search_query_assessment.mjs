@@ -417,7 +417,7 @@ export function assessSearchQuery(query, options = {}) {
   // retrieval handle it rather than replacing an answer with a question.
   const unspecifiedWork = /\b(?:selle\s+(?:too|tegevus)\w*|seda\s+(?:teha|tegevust)|selleks)\b/u.test(normalized);
   const permissionQuestion = /\b(?:luba\w*|lo[aü]\w*|noud\w*|reegl\w*|kehti\w*|tohi\w*|voib|lubat\w*)\b/u.test(normalized);
-  const onlyGenericTerms = normalized.split(/\s+/u).every((word) => /^(?:kas|millis\w*|mis|mida|ma|pean|peab|vaja|tarvis|on|ja|voi|ning|selle|seda|selleks|jaoks|kohta|puhul|teha|tegem\w*|too\w*|tegevus\w*|mets\w*|kaitseal\w*|eesti|luba\w*|loa\w*|noud\w*|reegl\w*|kehti\w*|tohi\w*|voib|lubat\w*)$/u.test(word));
+  const onlyGenericTerms = normalized.split(/\s+/u).every((word) => /^(?:kas|millis\w*|mis|mida|ma|pean|peab|vaja|tarvis|on|ja|voi|ning|selle|seda|selleks|jaoks|kohta|puhul|teha|tegem\w*|too\w*|tegevus\w*|mets\w*|kaitseal\w*|eesti|luba\w*|loa\w*|noud\w*|reegl\w*|kehti\w*|tohi\w*|voib|lubat\w*|kusim\w*|kusida|kellelt|kust|kelle|kuidas)$/u.test(word));
   if (isForestRelatedQuery(cleanQuery) && unspecifiedWork && permissionQuestion && onlyGenericTerms) {
     return {
       kind: "needs-clarification",

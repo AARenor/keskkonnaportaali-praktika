@@ -27,6 +27,8 @@ test("an unnamed forestry activity requires the activity, not personal location"
   for (const query of [
     "Kas metsas selle töö jaoks luba vaja?",
     "Millised nõuded kehtivad metsas selle töö tegemisel?",
+    "Kas ma pean selle töö jaoks metsas luba küsima?",
+    "Kellelt küsida metsas selle töö jaoks luba?",
   ]) {
     const result = await readAnswer(query);
     const text = answerText(result);
@@ -48,6 +50,8 @@ test("general forestry and an explicitly named activity are not treated as unnam
   assert.doesNotMatch(answerText(namedAfterReference), /millis(?:e|t) (?:töö|tegevus)/iu);
 
   const overview = await readAnswer("Mida ma pean metsas lubade kohta teadma?");
+  const generalPermission = await readAnswer("Kellelt küsida metsas luba?");
+  assert.doesNotMatch(answerText(generalPermission), /millis(?:e|t) (?:töö|tegevus)/iu);
   assert.doesNotMatch(answerText(overview), /millis(?:e|t) (?:töö|tegevus)/iu);
 });
 

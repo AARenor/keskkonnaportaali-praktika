@@ -49,7 +49,9 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   // An interrogative suitability predicate followed by an age adjective is
   // not a two-token possessor ("kumb sobib noorele puistule"). Suppress only
   // this local pair; every other name and private lookup remains in the text.
-  const isGenericStandSuitability = /^(?:kumb|milline|millised)$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
+  const isGenericStandSuitability = (/^(?:kumb|milline|millised)$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
+    || (/^raie$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
+      && /^(?:kumb|milline|millised)$/iu.test(privateScopeWords[forestAssetIndex - 4] || "")))
     && (/^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(precedingForestIdentityFirst)
       || /^(?:käib|kaib)$/u.test(precedingForestIdentityFirst))
     && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(precedingForestIdentitySecond);
@@ -156,7 +158,9 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
     // Names linked to that class remain subject to the other asset checks.
     if (/^(?:era|perekonna|isiklik|naabri|naaber)$/iu.test(first)
       || /^(?:era|perekonna|isiklik|naabri|naaber)$/iu.test(second)) return false;
-    const genericStand = /^(?:kumb|milline|millised)$/iu.test(before)
+    const genericStand = (/^(?:kumb|milline|millised)$/iu.test(before)
+      || (/^raie$/iu.test(before)
+        && /^(?:kumb|milline|millised)$/iu.test(privateScopeWords[index - 4] || "")))
       && (/^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(first)
         || /^(?:käib|kaib)$/u.test(first))
       && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(second);
@@ -169,8 +173,15 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       || isEcologicalCommonNamePair(first, second)) return false;
     const following = privateScopeWords[index + 1] || "";
     const preceding = privateScopeWords[index - 3] || "";
+    const caretakerLookup = /^kes$/iu.test(privateScopeWords[index - 4] || "")
+      && /^(?:majandab|haldab|hooldab)$/iu.test(preceding)
+      && isSuspiciousIdentityFragment(first)
+      && /[aeiouõäöü]$/iu.test(second)
+      && isSuspiciousIdentityFragment(second)
+      && !/^(?:küla|kula|valla|linna|riigi|maakonna)$/iu.test(second);
     return /^(?:majanda|halda|hoolda)\p{L}*$/iu.test(following)
-      || /^(?:mitte|not|except|excluding)$/iu.test(preceding);
+      || /^(?:mitte|not|except|excluding)$/iu.test(preceding)
+      || caretakerLookup;
   });
   const hasNamedForestAssetLookup = hasDirectNamedForestRelation
     && (hasExplicitPrivateForestAsset

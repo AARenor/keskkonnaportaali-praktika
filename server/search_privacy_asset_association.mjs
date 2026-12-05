@@ -201,6 +201,14 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
       && pairIsPersonShaped(nameParts[firstIndex], nameParts[secondIndex])
     ));
   };
+  // A named person's permission question still associates that person with
+  // their forest even when it does not ask for the owner's identity.
+  const namedOwnForestPermission = /(?<!\p{L})(\p{L}{2,40})\s+(\p{L}{2,40})\s+(?:tohib|võib|voib|saab|peab)\s+oma\s+(?:metsas|metsal|metsale|metsa)(?!\p{L})/giu;
+  for (const match of text.matchAll(namedOwnForestPermission)) {
+    if (isSuspiciousIdentityFragment(match[1])
+      && isSuspiciousIdentityFragment(match[2])
+      && namePartsContainPersonPair([match[1], match[2]], match[0])) return true;
+  }
   for (const pattern of [
     ANY_CASE_CONNECTOR_NAMED_PERSON_PRIVATE_ASSET_PATTERN,
     CLAUSE_LEADING_NAMED_PERSON_PRIVATE_ASSET_PATTERN,
@@ -226,14 +234,22 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
       const [subjectHead, subjectModifier, subjectTail] = nameParts;
       const genericForestSubject = nameParts.length === 3
         && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0])
-        && ((/^(?:mida|mis|kuidas|millal|kus|miks|milleks)$/iu.test(subjectHead)
+        && ((/^(?:kas|mida|mis|kuidas|millal|kus|miks|milleks)$/iu.test(subjectHead)
           && /^(?:ma|mina|me|meie|sa|sina|te|teie)$/u.test(subjectModifier)
           && /^(?:pean|peame|võin|võime|voin|voime|saan|saame|tohin|tohime|tahan|tahame|soovin|soovime)$/u.test(subjectTail))
-          || (/^(?:on|oli|olid|oleks|pole)$/u.test(subjectHead)
-            && ECOLOGICAL_MODIFIER_PATTERN.test(subjectModifier)
+          || (/^(?:kas|on|oli|olid|oleks|pole|kasvab|kasvavad)$/iu.test(subjectHead)
+            && (ECOLOGICAL_MODIFIER_PATTERN.test(subjectModifier)
+              || /^(?:kuivanud|vana|vanad|noor|noored)$/u.test(subjectModifier))
             && /^(?:puud|kuused|kased|männid|mannid)$/u.test(subjectTail)
-            && subjectModifier === subjectModifier.toLocaleLowerCase("et")));
-      if (ecologicalSubjectClause || genericForestSubject) continue;
+            && subjectModifier === subjectModifier.toLocaleLowerCase("et"))
+          || (/^(?:selle|seda)$/u.test(subjectHead)
+            && /^(?:töö|too|tegevuse)$/u.test(subjectModifier)
+            && /^jaoks$/u.test(subjectTail)));
+      const genericRequestSubject = nameParts.length === 2
+        && /^(?:kellelt|kust|kuidas)$/iu.test(nameParts[0])
+        && /^(?:küsida|kusida|uurida)$/u.test(nameParts[1])
+        && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0]);
+      if (ecologicalSubjectClause || genericForestSubject || genericRequestSubject) continue;
       if (namePartsContainPersonPair(nameParts, match[0])) {
         pattern.lastIndex = 0;
         return true;
