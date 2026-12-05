@@ -56,6 +56,20 @@ test("stand care comparisons remain public without exposing named forest managem
   }
 });
 
+test("dead tree ecology remains public without releasing a named forest owner", () => {
+  for (const query of [
+    "Miks on surnud puud metsas kasulikud?",
+    "Milleks on surnud puud metsas vajalikud?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), query, query);
+    const privateQuery = `${query} Kes on jaan tamme metsas surnud puude omanik?`;
+    assert.equal(containsPrivatePersonLookup(privateQuery), true, privateQuery);
+    assert.equal(minimizePublicProviderQuery(privateQuery), "", privateQuery);
+  }
+});
+
 test("management concepts cannot release a named forest, address or parcel", () => {
   for (const query of [
     "Millised tegurid mõjutavad jaan tamme metsa majandamise majanduslikku elujõulisust?",

@@ -18,6 +18,7 @@ import {
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence } from "./evidence-pack.mjs";
+import { openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -1364,6 +1365,8 @@ export async function createPortalDraft(query, {
   const explanationCitation = explanation && draft.sources.find((source) => (
     sourceWitnessKey(source) === sourceWitnessKey(explanation.document)
   ))?.citation;
+  const narrowExplanation = explanationCitation
+    && openQuestionAlignmentForSources(retrievalQuery, [explanation.document])?.partialScope === true;
   if (explanationCitation) {
     draft.answer = {
       ...draft.answer,
@@ -1401,11 +1404,11 @@ export async function createPortalDraft(query, {
       draft.clarification = null;
       // The law's own definition, word for word, needs no rewording by the model.
       if (broadDocument?._lawDefinition) draft.evidence.lawDefinitionIntro = extract;
-      // A broad match shares a word with the question ("RMK", "metsamaa"), not
-      // necessarily its subject: an RMK area figure for a Christmas tree price.
-      // Without every content word of the question it is not shown as the
-      // answer; the model may still answer from the same document.
-      else if (!broadDocument?._focusedLawTerm && !cardAnswersQueryWords(retrievalQuery, extract)) {
+      // A broad lexical match can be off topic. A reviewed explanation may
+      // instead prove the exact extracted sentence through its subject and
+      // passage checks, including source permission and scope.
+      else if (!broadDocument?._focusedLawTerm && !cardAnswersQueryWords(retrievalQuery, extract)
+        && selectOpenExplanationEvidence(retrievalQuery, [broadDocument])?.passage !== extract) {
         draft.evidence.offTargetIntro = extract;
       }
     }
@@ -1478,13 +1481,13 @@ export async function createPortalDraft(query, {
     if (!answerCardAnswersQuery(draft, retrievalQuery)) {
       draft.evidence.offTargetIntro = officialForestryFallback.intro;
     }
-  } else if (directMissesQuery && !plannedEvidence?.strong) {
+  } else if (directMissesQuery && !plannedEvidence?.strong && !narrowExplanation) {
     // The model may still answer from these sources. Without it, say there is
     // no answer rather than presenting a passage that does not answer.
     draft.answer.eyebrow = NO_ANSWER_EYEBROW;
     draft.answer.intro = NO_ANSWER_INTRO;
     draft.answer.introCitations = [];
-  } else if (directExtract) {
+  } else if (directExtract && !narrowExplanation) {
     draft.answer.eyebrow = "Allikapõhine kokkuvõte";
     draft.answer.intro = directExtract;
     draft.answer.introCitations = [directCitation];
@@ -1708,6 +1711,16 @@ const SMI_FIGURE_PATTERN = /Eesti metsamaa pindala \d/u;
 function answerCardText(draft) {
   return [draft.answer?.intro, ...(draft.answer?.parts || []).map((part) => part?.text)].filter(Boolean).join(" ");
 }
+function checkedNarrowExplanation(draft, query) {
+  if (draft.answer?.introCitations?.length !== 1 || draft.answer?.parts?.length) return null;
+  const source = draft.sources?.find((item) => item.citation === draft.answer.introCitations[0]);
+  if (!source) return null;
+  const alignment = openQuestionAlignmentForSources(query, [source]);
+  if (!alignment?.partialScope) return null;
+  const selected = selectOpenExplanationEvidence(query, [source]);
+  return selected?.passage === draft.answer.intro ? alignment : null;
+}
+
 function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } = {}) {
   if (!draft.answer?.intro || draft.answer.eyebrow === NO_ANSWER_EYEBROW) return true;
   const compoundValidation = draft.evidence?.compoundValidation;
@@ -1742,7 +1755,8 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
   // give the amount asked and speak of stand age when asked. The general
   // forest notice guide comes up for every clear-cut condition question; its
   // passage answers one only when it names the clear-cut.
-  const sourceExtract = deterministicEvidence && SOURCE_EXTRACT_EYEBROWS.has(draft.answer.eyebrow);
+  const sourceExtract = deterministicEvidence && (SOURCE_EXTRACT_EYEBROWS.has(draft.answer.eyebrow)
+    || (draft.answer.eyebrow === "Osaline vastus" && draft.evidence?.narrowExplanation === true));
   const fromNoticeGuide = (draft.answer.introCitations || []).some((citation) => draft.sources?.[citation - 1]?.id === "forest-notice-guidance");
   if (sourceExtract && (!sourceCoversQuestionNegation(query, text)
     || !givesAskedAmount(query, text) || !namesAskedAgeClass(query, text)
@@ -1755,7 +1769,9 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
     ? draft.sources.filter((source) => draft.answer.introCitations?.includes(source.citation))
       .map((source) => source.evidenceExcerpt)
     : undefined;
-  return answersAskedConcept(query, text, definitionBodies)
+  const narrow = sourceExtract ? checkedNarrowExplanation(draft, query) : null;
+  return (answersAskedConcept(query, text, definitionBodies)
+    || (narrow && answersAskedConcept(narrow.partialCoverageQuery, text, definitionBodies)))
     && namesDefinitionTerm(query, intro, definitionBodies)
     && rawLawLeadAnswersQuery(query, intro)
     && (municipalComparison || comparisonAnswersQuery(query, text, comparisonEvidenceKind));
@@ -1782,6 +1798,15 @@ function withoutOffTargetAnswer(draft, query) {
   const wrongSmiFigure = statesSmiFigure && /tagavara|üldvaru/iu.test(query) && !/tagavara|üldvaru|\bm3\b|m³|tihumeet/iu.test(answerCardText(draft));
   if (answerCardAnswersQuery(draft, query) && !wrongSmiFigure
     && (!statesSmiFigure || asksOnlyForestAmount(query))) {
+    const narrow = checkedNarrowExplanation(draft, query);
+    if (narrow && answerClaimsHaveVisibleWitnesses(draft)) {
+      return {
+        ...draft,
+        answer: { ...draft.answer, eyebrow: "Osaline vastus" },
+        clarification: "Allikas käsitleb lagupuitu, mitte kõiki surnud puid.",
+        evidence: { ...draft.evidence, narrowExplanation: true },
+      };
+    }
     // A cited general source can still help, but it does not establish that
     // the same effect was observed in the county or municipality requested.
     if (SOURCE_EXTRACT_EYEBROWS.has(draft.answer.eyebrow)
@@ -2036,6 +2061,7 @@ async function searchWithinBudget(cleanQuery, {
   draft.generatedAt = new Date().toISOString();
   let evidencePack = draft.evidence?.sourceEvidencePack;
   const canGenerate = shouldGenerateGroundedAnswer(draft) && evidencePack?.complete === true
+    && !draft.evidence?.narrowExplanation
     && !(draft.evidence?.lawDefinitionIntro && draft.answer?.intro === draft.evidence.lawDefinitionIntro);
   const llmBudget = remainingBudget(deadlineAt, 300);
   const passesLawDraftGate = draft.evidence?.practicalModelCompletion === true || !citesRawLawSection(draft);

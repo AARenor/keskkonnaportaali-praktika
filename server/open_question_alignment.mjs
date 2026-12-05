@@ -38,6 +38,18 @@ const EXPLANATION_LIMIT = /\d|\b(?:ainult|aasta\w*|kevad\w*|suvel|sugisel|talvel
 const ROLE_PREDICATE = /\b(?:omab|taidab|mangib)\b/u;
 const EXPLANATION_LINK = /\b(?:sest|kuna|pakkudes|andes|luues|tagades|voimaldades|toetades|aidates)\b/u;
 const MAX_EXPLANATION_SOURCES = 12;
+// Subject terminology only. The broad dead-tree expression includes material
+// outside the reviewed passage, so its relation to lagupuit is partial.
+const EXPLANATION_SUBJECT_TERMS = [
+  [/\b(?:kodunev|lagunev|pehkiv)(?:a|ad|at|ast|ale|al|aid)? (?:puit|puidu|puitu|puidust)\b/gu, "lagupuit"],
+];
+const BROAD_DEAD_WOOD_SUBJECT = /\bsurnud (?:puu|puud|puid|puude|puit|puidu|puitu|puidust)\b/gu;
+function explanationSubjectTerms(value) {
+  const specific = EXPLANATION_SUBJECT_TERMS.reduce((text, [pattern, term]) => text.replace(pattern, term), value);
+  const narrowed = specific.replace(BROAD_DEAD_WOOD_SUBJECT, "lagupuit");
+  return { text: narrowed, partial: narrowed !== specific };
+}
+
 const rankedExplanationPlans = new WeakMap();
 
 // A bounded token-level variation, not substring search. Keep the inflected
@@ -79,9 +91,11 @@ function prepareExplicitExplanation(query, question, rawQuestion) {
   const role = ROLE_QUESTION.exec(question);
   if (!role && !(question.startsWith("miks ") && SIGNIFICANCE.test(question))) return null;
   const { kind: scope } = classifyForestryGeographyScope(rawQuestion);
+  const subject = explanationSubjectTerms(question.slice(role?.[0].length || 5));
   const permittedScope = rawQuestion.length <= 180 && !EXPLANATION_LIMIT.test(question)
+    && (!subject.partial || !/\b(?:koik\w*|iga\w*|kogu\w*|terve\w*)\b/u.test(question))
     && (scope === "national-default" || scope === "national-estonia");
-  const terms = question.slice(role?.[0].length || 5).split(" ")
+  const terms = subject.text.split(" ")
     .filter((word) => word.length >= 2 && !STOP_WORDS.has(word) && !BROAD_WORDS.has(word) && !SIGNIFICANCE.test(word))
     .map(forms);
   const anchor = terms.find(([word]) => word.length >= 5)?.[0].slice(0, 5);
@@ -133,6 +147,8 @@ function prepareExplicitExplanation(query, question, rawQuestion) {
   return {
     kind: "explicit-explanation",
     queryKey: explanationKey(query),
+    partialScope: subject.partial,
+    partialCoverageQuery: subject.partial ? explanationSubjectTerms(normalize(query)).text : null,
     scorePassage,
     projectEvidence,
     scoreDocument: (document, fields, now) => (

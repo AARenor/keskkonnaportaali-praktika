@@ -7,6 +7,7 @@ import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { createPortalDraft, searchEnvironmentLive, shouldGenerateGroundedAnswer } from "../server/pipeline.mjs";
 import { evidenceDocumentsFromListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 
 const now = Date.now();
@@ -108,6 +109,84 @@ test("the witnessed role supplies a cited answer when generation is unavailable"
   assert.deepEqual(response.answer.introCitations, [1]);
   assert.equal(response.sources.find(({ citation }) => citation === 1)?.url, positive.url);
   assert.equal(delivered?.answerProvider, "deterministic-current-evidence");
+});
+
+test("everyday decomposing wood wording retains the cited passage in the reader", async () => {
+  const query = "Miks on lagunev puit metsaökosüsteemis kasulik?";
+  const ranked = rankPublicSearchCandidates(query, officialServiceCatalogueDocuments(), { now }).slice(0, 36);
+  const guide = ranked.find((document) => document.id === "eu-forest-guide-page-26");
+  assert.ok(guide);
+  const evidence = evidenceDocumentsFromListing({ items: ranked }, { query, now });
+  assert.ok(evidence.some((document) => document.id === guide.id));
+  const response = await searchEnvironmentLive(query, {
+    searchResults: { items: ranked, evidenceCandidates: ranked, total: ranked.length },
+    useCache: false,
+    generateAnswer: async () => ({
+      answer: null,
+      acceptedClaims: [],
+      attempt: { provider: "offline-disabled", status: "degraded", reason: "disabled" },
+    }),
+    recordSearch: async () => {},
+  });
+  assert.equal(response.answer.intro, witness);
+  assert.equal(response.sources.find(({ citation }) => response.answer.introCitations.includes(citation))?.url, guide.url);
+});
+
+test("broader dead wood questions receive a cited partial answer without generalizing", async () => {
+  for (const query of [
+    "Miks on surnud puud metsas kasulikud?",
+    "Miks on surnud puit metsas tähtis?",
+  ]) {
+    const ranked = rankPublicSearchCandidates(query, officialServiceCatalogueDocuments(), { now }).slice(0, 36);
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { items: ranked, evidenceCandidates: ranked, total: ranked.length },
+      useCache: false,
+      generateAnswer: async () => { throw new Error("A narrower source cannot authorize a broader model answer"); },
+      recordSearch: async () => {},
+    });
+    assert.equal(response.answer.eyebrow, "Osaline vastus", query);
+    assert.equal(response.answer.intro, witness, query);
+    assert.equal(response.sources.find(({ citation }) => response.answer.introCitations.includes(citation))?.url, positive.url, query);
+    assert.ok(response.clarification, query);
+  }
+});
+
+test("broader question cannot use a changed or unreviewed passage as a partial witness", () => {
+  const query = "Miks on surnud puud metsas kasulikud?";
+  assert.deepEqual(evidenceDocumentsFromListing({ items: [spuriousBody, unreviewed] }, { query, now }), []);
+});
+
+test("decomposing wood aliases do not erase living, negative, local or legal qualifiers", async () => {
+  for (const query of [
+    "Miks on elav puit metsaökosüsteemis kasulik?",
+    "Miks ei ole kõdunev puit metsaökosüsteemis kasulik?",
+    "Miks on kõdunev puit Saaremaal metsaökosüsteemis kasulik?",
+    "Miks oli kõdunev puit 2024 aastal metsaökosüsteemis kasulik?",
+    "Kas seadus nõuab kõduneva puidu säilitamist metsas?",
+    "Miks on kõik surnud puud metsas kasulikud?",
+    "Miks on kogu surnud puit metsas tähtis?",
+    "Miks on iga surnud puu metsas kasulik?",
+    "Miks ei ole surnud puud metsas kasulikud?",
+    "Miks on surnud puud Saaremaal metsas kasulikud?",
+    "Kas surnud puid tuleb seaduse järgi metsa jätta?",
+    "Kas surnud puid tohib metsas eemaldada?",
+  ]) {
+    const ranked = rankPublicSearchCandidates(query, officialServiceCatalogueDocuments(), { now }).slice(0, 36);
+    assert.ok(!evidenceDocumentsFromListing({ items: ranked }, { query, now })
+      .some((document) => document.id === positive.id), query);
+    const response = await searchEnvironmentLive(query, {
+      searchResults: { items: ranked, evidenceCandidates: ranked, total: ranked.length },
+      useCache: false,
+      generateAnswer: async () => ({
+        answer: null,
+        acceptedClaims: [],
+        attempt: { provider: "offline-disabled", status: "degraded", reason: "disabled" },
+      }),
+      recordSearch: async () => {},
+    });
+    assert.ok(!response.sources.some((source) => source.url === positive.url
+      && response.answer.introCitations?.includes(source.citation)), query);
+  }
 });
 
 test("the checked fallback does not suppress a supported model result", async () => {

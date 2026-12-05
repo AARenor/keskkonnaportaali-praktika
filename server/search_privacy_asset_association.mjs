@@ -221,7 +221,14 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
         && /^(?:mitmekesis|vaheldus|liigirikk)\p{L}*$/iu.test(nameParts[1])
         && /^(?:aitab|soodustab|toetab|suurendab)$/iu.test(nameParts[2])
         && /(?<!\p{L})metsas(?!\p{L})/iu.test(match[0]);
-      if (ecologicalSubjectClause) continue;
+      // The copula and a dead-tree subject are not a person's name. Keep the
+      // exception local and lowercase, so separate named assets still match.
+      const deadTreeSubjectClause = nameParts.length === 3
+        && /^(?:on|oli|olid|oleks|pole)$/u.test(nameParts[0])
+        && nameParts[1] === "surnud"
+        && nameParts[2] === "puud"
+        && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0]);
+      if (ecologicalSubjectClause || deadTreeSubjectClause) continue;
       if (namePartsContainPersonPair(nameParts, match[0])) {
         pattern.lastIndex = 0;
         return true;
