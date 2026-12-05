@@ -571,11 +571,11 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
         ...(partialAnswer ? { eyebrow: "Osaline vastus", title: "Vastus küsimuse osale", note: "" } : {}),
         intro: condenseRedundantSentences(answer.intro, { mergeDefinitions: true }),
         introCitations: compactCitations(answer.introCitations),
-        parts: retainedParts.map((part) => ({
-            ...part,
-            text: condenseRedundantSentences(part.text, { mergeDefinitions: true }),
-            citations: compactCitations(part.citations),
-          })),
+        parts: retainedParts.map(({ _presentationHeading, ...part }) => ({
+          ...part,
+          text: condenseRedundantSentences(part.text, { mergeDefinitions: true }),
+          citations: compactCitations(part.citations),
+        })),
       }) : answer,
     sources: publishedSources,
   }, visibleSources, remainingCitations, { published: publishedSources, now: copyClock });

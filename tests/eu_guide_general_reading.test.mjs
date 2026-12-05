@@ -5,6 +5,7 @@ import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { rebindAnswerCitationsToVisibleWitnesses } from "../server/search_answer_evidence.mjs";
 import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
@@ -118,4 +119,102 @@ test("advice, off-topic text and national generalizations cannot borrow the guid
     assert.equal(attempts[0].checked.answer, null, intro);
     assert.deepEqual(events.at(-1).payload.result.answer.introCitations, [], intro);
   }
+});
+
+const considerationsQuestion = "Mida arvestatakse looduslähedases metsamajandamises?";
+const considerationsGuide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-13");
+const considerationsIntro = "Looduslähedases metsamajandamises arvestatakse ökosüsteemi toimimise ja vastupanuvõime kaitsmisega.";
+const socialPart = "Looduslähedases metsamajandamises arvestatakse ka sotsiaalseid kaalutlusi.";
+const technicalPart = "Selle metsamajandamisviisi puhul kaalutakse ka tehnilisi ja majanduslikke küsimusi.";
+const unsupportedPart = "Selle metsamajandamisviisi puhul kaalutakse ka puidu turuhinda ja müügimahtu.";
+
+async function runConsiderationsJob(t, secondPart, { inheritedHeading = "" } = {}) {
+  t.mock.method(Date, "now", () => Date.parse(considerationsGuide._evidenceStatusAt) + 60_000);
+  const listing = {
+    status: "ready", mode: "local-index", items: [considerationsGuide],
+    evidenceCandidates: [considerationsGuide], total: 1, totalRelation: "eq",
+    page: 1, pageCount: 1, pageSize: 12, appliedFilters: filters,
+  };
+  const events = [];
+  const attempts = [];
+  const run = createSearchJobRun({
+    kind: "search",
+    scope: { question: considerationsQuestion, retrievalQuery: considerationsQuestion, page: 1, pageSize: 12, filters },
+    acquireSlot: async () => () => {},
+    listing: async () => listing,
+    publishListing: publicSearchListing,
+    flow: streamListingThenAnswer,
+    listingDeadline: (startedAt) => startedAt + 6_000,
+    listingWindow: ({ remainingMs }) => remainingMs,
+    answerDeadline: (startedAt) => startedAt + 6_000,
+    fallbackAnswer: () => assert.fail("Job failed before publishing the answer"),
+    answerSearch: (options) => searchEnvironmentLive(considerationsQuestion, {
+      ...options, filters, useCache: false,
+      recordSearch: async () => ({ status: "disabled" }),
+      generateAnswer: async (query, draft, { evidencePack }) => {
+        assert.ok((draft.answer.parts || []).every((part) => !Object.hasOwn(part, "_presentationHeading")));
+        const validationDraft = inheritedHeading ? {
+          ...draft, answer: { ...draft.answer, parts: [{ title: inheritedHeading, text: socialPart, citations: [1] }] },
+        } : draft;
+        const checked = validateGroundedAnswer({
+          intro: considerationsIntro, intro_citations: [1],
+          parts: [socialPart, secondPart].map((text) => ({
+            text, citations: [1], ...(inheritedHeading ? { _presentationHeading: true } : {}),
+          })),
+        }, validationDraft, query, evidencePack);
+        attempts.push(checked);
+        return { ...checked, attempt: { provider: "offline-fixture", status: "ready", reason: "none" } };
+      },
+    }),
+  });
+  await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, payload }) });
+  return { events, attempts };
+}
+
+test("generated section headings do not hide supported guide paraphrases in the final job", async (t) => {
+  const { events, attempts } = await runConsiderationsJob(t, technicalPart);
+  assert.equal(attempts.length, 1);
+  assert.deepEqual(attempts[0].answer.parts.map(({ text }) => text), [socialPart, technicalPart]);
+  const result = events.at(-1).payload.result;
+  assert.equal(events.at(-1).type, "answer");
+  assert.equal(result.answer.intro, considerationsIntro);
+  assert.deepEqual(result.answer.parts.map(({ text }) => text), [socialPart, technicalPart]);
+  assert.deepEqual(result.answer.parts.map(({ citations }) => citations), [[1], [1]]);
+  assert.equal(result.answer.parts[1].title, "Oluline täpsustus");
+  assert.equal(result.sources[0].id, considerationsGuide.id);
+  assert.ok(result.sources[0].evidenceExcerpt);
+  assert.ok(result.answer.parts.every((part) => !Object.hasOwn(part, "_presentationHeading")));
+});
+
+test("unsupported market and volume claims cannot borrow a guide citation in the final job", async (t) => {
+  const { events, attempts } = await runConsiderationsJob(t, unsupportedPart);
+  assert.equal(attempts.length, 1);
+  assert.deepEqual(attempts[0].answer.parts.map(({ text }) => text), [socialPart]);
+  const result = events.at(-1).payload.result;
+  assert.equal(result.answer.intro, considerationsIntro);
+  assert.deepEqual(result.answer.parts.map(({ text }) => text), [socialPart]);
+  assert.deepEqual(result.answer.parts[0].citations, [1]);
+  assert.equal(result.sources[0].id, considerationsGuide.id);
+});
+
+test("authored factual headings remain subject to visible evidence", async (t) => {
+  const { events } = await runConsiderationsJob(t, technicalPart);
+  const result = events.at(-1).payload.result;
+  const rebound = rebindAnswerCitationsToVisibleWitnesses({
+    ...result,
+    answer: {
+      ...result.answer,
+      parts: [{ title: "Puidu turuhind 900 eurot", text: technicalPart, citations: [1] }],
+    },
+  });
+  assert.deepEqual(rebound.answer.parts[0].citations, []);
+});
+
+test("provider metadata cannot turn an inherited factual heading into presentation", async (t) => {
+  const { events, attempts } = await runConsiderationsJob(t, technicalPart, { inheritedHeading: "Puidu turuhind 900 eurot" });
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].answer.parts[0].title, "Puidu turuhind 900 eurot");
+  assert.notEqual(attempts[0].answer.parts[0]._presentationHeading, true);
+  const answer = events.at(-1).payload.result.answer;
+  assert.ok(!answer.parts.some(({ text }) => text === socialPart || text === technicalPart));
 });

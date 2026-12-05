@@ -25,7 +25,7 @@ async function runReader(query, page, requestedPassages) {
   assert.equal(items[0]?.url, guide.url);
   const attempts = [];
   const result = await searchEnvironmentLive(query, {
-    filters, deadlineAt: Date.now() + 8_000, useCache: false, retainRequest: false,
+    filters, deadlineAt: Date.now() + 8_000, useCache: false,
     recordSearch: async () => ({ status: "disabled" }),
     searchResults: {
       status: "ready", total: items.length, totalRelation: "eq", truncated: false, hasMore: false,
@@ -85,7 +85,7 @@ async function runRejectedReader(query, page, { mode = "rejected", source, visib
     page: 1, pageSize: 12, pageCount: 1, items: visible ? ranked : [], evidenceCandidates: ranked, appliedFilters: filters,
   };
   const options = {
-    filters, deadlineAt: Date.now() + 8_000, useCache: false, retainRequest: false,
+    filters, deadlineAt: Date.now() + 8_000, useCache: false,
     recordSearch: async () => ({ status: "disabled" }),
     searchResults,
     generateAnswer: async (modelQuery, draft, { evidencePack }) => {

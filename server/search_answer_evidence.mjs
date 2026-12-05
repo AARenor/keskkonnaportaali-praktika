@@ -742,6 +742,15 @@ function answerCitationNumbers(answer = {}) {
   ].map(Number).filter(Number.isFinite));
 }
 
+function visiblePartClaim(part = {}) {
+  const partText = String(part.text || "").trim();
+  return {
+    text: [part._presentationHeading === true ? "" : part.title, partText].filter(Boolean).join(" ").trim(),
+    relationshipText: partText,
+    citations: (part.citations || []).map(Number).filter(Number.isFinite),
+  };
+}
+
 
 function answerClaims(answer = {}) {
   return [
@@ -750,16 +759,7 @@ function answerClaims(answer = {}) {
       relationshipText: String(answer.intro || "").trim(),
       citations: (answer.introCitations || []).map(Number).filter(Number.isFinite),
     },
-    ...(answer.parts || []).map((part) => {
-      const partText = String(part.text || "").trim();
-      return {
-        text: [part.title, partText].filter(Boolean).join(" ").trim(),
-        // A display heading helps lexical excerpt selection but is not part of
-        // the factual proposition whose entity relationship must be bound.
-        relationshipText: partText,
-        citations: (part.citations || []).map(Number).filter(Number.isFinite),
-      };
-    }),
+    ...(answer.parts || []).map(visiblePartClaim),
   ].filter((claim) => claim.text);
 }
 
@@ -861,12 +861,10 @@ export function rebindAnswerCitationsToVisibleWitnesses(draft = {}) {
     citations: (draft.answer?.introCitations || []).map(Number).filter(Number.isFinite),
   }, sourcesByCitation, draft.query);
   const parts = (draft.answer?.parts || []).map((part) => {
-    const partText = String(part.text || "").trim();
+    const claim = visiblePartClaim(part);
     const citations = visibleClaimCitations({
-      text: [part.title, partText].filter(Boolean).join(" ").trim(),
-      relationshipText: partText,
-      propositionText: partText,
-      citations: (part.citations || []).map(Number).filter(Number.isFinite),
+      ...claim,
+      propositionText: claim.relationshipText,
     }, sourcesByCitation, draft.query);
     return { ...part, citations };
   });
@@ -1048,11 +1046,9 @@ export function finalizeVisibleAnswerWitnesses(draft, query, evidencePack) {
     };
   }
 
-  const parts = (attached.answer?.parts || []).filter((part) => claimHasVisibleWitnessInDraft(attached, {
-    text: [part.title, part.text].filter(Boolean).join(" ").trim(),
-    relationshipText: String(part.text || "").trim(),
-    citations: (part.citations || []).map(Number).filter(Number.isFinite),
-  }));
+  const parts = (attached.answer?.parts || []).filter((part) => (
+    claimHasVisibleWitnessInDraft(attached, visiblePartClaim(part))
+  ));
   const reduced = {
     ...attached,
     answer: {

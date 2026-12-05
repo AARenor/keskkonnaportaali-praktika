@@ -622,7 +622,7 @@ function recoverIntroSentences(text, citations, draft, query, evidencePack) {
         return details.every((detail) => tokens.some((token) => tokensShareStem(token, detail)));
       });
     });
-    return witnesses.length ? [{ title: "Põhivastus", text: sentence, citations: witnesses }] : [];
+    return witnesses.length ? [{ title: "Põhivastus", _presentationHeading: true, text: sentence, citations: witnesses }] : [];
   });
 }
 
@@ -849,6 +849,9 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
       })?.title;
       return {
         title: cleanGeneratedText(reviewedTitle || (index === 0 ? "Põhivastus" : "Oluline täpsustus"), 120),
+        // Only this server-created fallback heading is presentation metadata.
+        // Provider fields and inherited draft headings do not confer this trust.
+        ...(!reviewedTitle ? { _presentationHeading: true } : {}),
         text: closedEvidenceLine(cleanGeneratedText(part?.text || "", MAX_ANSWER_PART_CHARS), evidencePack),
         citations,
         joinedFallback: Boolean(joinedFirstPart) && index === 0,
@@ -960,7 +963,9 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   const groundRetainedPart = (part) => {
     try {
       const citations = rebindGroundedCitations(part.text, part.citations, draft, "retained part", query, evidencePack, validationContext);
-      return citations.length ? [{ ...part, citations }] : [];
+      if (!citations.length) return [];
+      const { _presentationHeading: _untrustedHeading, ...retainedPart } = part;
+      return [{ ...retainedPart, citations }];
     } catch (error) {
       if (error?.code === "LLM_GROUNDING_WORK_LIMIT") throw error;
       return [];
