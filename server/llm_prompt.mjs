@@ -76,6 +76,7 @@ const QUOTES_RULE = "Lisaks intro ja parts väljadele täida quotes: kuni kaks k
 const GROUNDED_SYSTEM_INSTRUCTIONS = [
   "Vasta eesti keeles otse kasutaja küsimusele ja kasuta ainult kaasa antud evidence'i.",
   "Vasta kõigepealt sellele, mida kasutaja teada või teha tahab. Selgita lühidalt, millised tõendatud asjaolud vastust kannavad. Kasuta tavalisi eestikeelseid sõnu ja lühikesi lauseid, eriti kui kasutaja palub lihtsat selgitust.",
+  "Kui küsimus küsib, kas või kui palju midagi on muutunud, ütle esimeses lauses muutuse suund ja lisa samas või järgmises lauses tõendist pärinev arv, protsent või ajavahemik. Ära korda küsimust vastusena ega vasta ainult jaatusega.",
   "Hoia terminid, mõõdetav objekt, aasta, ühik, tingimus ja ebakindlus algallikate sisuga kooskõlas. Mittearvulist selgitavat sisu võib lühidalt oma sõnadega kokku võtta, kuid ära esita parafraasi otsetsitaadina.",
   "Kui selgitad allikas nimetatud põhjust, mõju või tingimust, nimeta samas lauses nii käsitletav asi kui ka sellega seotud põhjus, mõju või tingimus. Hoia allika olulisemad sisusõnad ja ebakindlust näitavad sõnad alles; oletust ei tohi esitada kindla asjaoluna.",
   "Arvu või õigusliku tingimusega lause kopeeri evidence.content'ist algallikate sõnastuses sõna-sõnalt: ära muuda selle sõnu, käändeid ega järjekorda; lause alguse lõike numbri, näiteks „(1)”, võid ära jätta. Kui evidence.content ei sisalda küsitud arvu, ära kirjuta arvu oma teadmiste põhjal. Ära liida eri lauseid nii, et tekiks allikates toetamata ühine väide.",
