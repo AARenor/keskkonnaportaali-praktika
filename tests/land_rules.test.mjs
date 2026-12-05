@@ -16,6 +16,7 @@ const sections = {
   metsaseadus: [24, "Metsa uuendamine", "(2) Metsa uuendamise võtted on: 1) maapinna ettevalmistamine puuseemnete külvamise ja puude istutamise võimaldamiseks või loodusliku uuenduse tekkele kaasaaitamiseks; 2) puuseemnete külvamine; 3) puude istutamine; 4) metsakultuuri hooldamine; 5) loodusliku uuenduse tekke ja arengu soodustamine muul viisil. (4) Käesoleva seaduse tähenduses loetakse mets uuenenuks, kui alal, kus mets hukkus või maha raiuti, kasvab ülepinnaliselt paiknevaid metsakasvukohatüübile sobiva liigi puid, mille mõõtmed ja kogus tagavad uue metsapõlve tekke."],
   "metsa-majandamise-eeskiri": [16, "Metsa uuenenuks lugemine", "(1) Mets loetakse uuenenuks kui hektaril kasvab vähemalt 1500 0,5 m kõrgust ja kõrgemat harilikku mändi või vähemalt 1000 0,5 m kõrgust ja kõrgemat harilikku kuuske või vähemalt 1500 0,5 m kõrgust ja kõrgemat harilikku tamme või vähemalt 1500 1,0 m kõrgust ja kõrgemat muud metsa uuenenuks lugemisel arvesse võetavat puuliiki. (2) Puud peavad olema elujõulised ja paiknema ühtlaselt kogu uuendataval alal. Puude olemasolu pole nõutav hukkunud metsaosas või raiesmikul paiknevates looduslikes sulglohkudes, oksavallidel ja raidmetega tugevdatud kokkuveoteedel."],
   looduskaitseseadus: [32, "Hoiuala", "(3) Hoiualal on metsaraie keelatud, kui see võib rikkuda kaitstava elupaiga struktuuri ja funktsioone ning ohustada elupaigale tüüpiliste liikide säilimist. (4) Metsaseaduse kohase metsateatise menetlemisel tuleb arvestada hoiuala kehtestamise eesmärki."],
+  "metsa-korraldamise-juhend": [4, "Metsaeraldis", "Metsa kaardistamise ja kirjeldamise üksus on eraldis."],
 };
 
 function fixtureFeed(url) {
@@ -170,6 +171,29 @@ test("protected restrictions and natural regeneration use independent permitted 
     const count = (result) => Number(Boolean(result.answer.introCitations?.length))
       + (result.answer.parts || []).filter((part) => part.citations?.length).length;
     console.log(`offline public claims: D02 ${count(answer)}, D01 ${count(protectedAnswer)}; D01 note: ${protectedAnswer.answer.note}; missing: ${protectedAnswer.clarification}`);
+  } finally {
+    FOREST_LAWS.forEach((law, index) => { law.minimumSections = minimums[index]; });
+    resetForestLawsForTests();
+  }
+});
+
+test("an unavailable inventory guide leaves the other laws usable", async () => {
+  const minimums = FOREST_LAWS.map((law) => law.minimumSections);
+  const now = Date.now();
+  resetForestLawsForTests();
+  FOREST_LAWS.forEach((law) => { law.minimumSections = 1; });
+  try {
+    const fetchImpl = (url) => new URL(url).pathname.endsWith("/fixture_131082018008/blob-xml")
+      ? new Response(null, { status: 503 })
+      : fixtureFeed(url);
+    assert.equal(await refreshForestLaws({ fetchImpl, now }), false);
+    const documents = officialServiceCatalogueDocuments();
+    const law = documents.find(({ id }) => id === "law-metsaseadus-para24");
+    const rule = documents.find(({ id }) => id === "law-metsa-majandamise-eeskiri-para16");
+    assert.ok(law && rule);
+    assert.ok(documents.some(({ id }) => id === "law-looduskaitseseadus-para21"));
+    assert.ok(!documents.some(({ id }) => id.startsWith("law-metsa-korraldamise-juhend-")));
+    assert.deepEqual(naturalRegenerationGuidance(questions.regeneration, [law, rule], { now }).missing, []);
   } finally {
     FOREST_LAWS.forEach((law, index) => { law.minimumSections = minimums[index]; });
     resetForestLawsForTests();
