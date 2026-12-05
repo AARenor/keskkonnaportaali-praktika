@@ -1,6 +1,9 @@
 import { atomicTokensShareInflection } from "./llm_claim_grounding.mjs";
-import { normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
+import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
+import { normalize } from "./search_query_terms.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
+
+const FOREST_FORMS = new Set(REVIEWED_QUERY_WORD_FORMS.mets);
 
 // This is an evidence witness for a bounded comparison frame, not an alias
 // for a measurement. It keeps result, minuend and removed quantity in their
@@ -77,7 +80,24 @@ function sameSubjectInflection(left, right) {
     && right.slice(0, -2) === `${left.slice(0, -2)}${left[1]}`;
 }
 
-function conditionsMatch(question, candidate, source, removedLength, evidenceText) {
+function conditionScopeMatches(context, source, sentence, previous) {
+  if (!context.length) return true;
+  const formula = normalize(sentence).split(" ");
+  const preceding = normalize(previous).split(" ");
+  const definesMinuend = preceding[1] === "on" && atomicTokensShareInflection(preceding[0], source.minuend);
+  const boundWords = definesMinuend ? [...formula, ...preceding] : formula;
+  return context.every((word) => {
+    if (!FOREST_FORMS.has(word)) return boundWords.some((token) => atomicTokensShareInflection(word, token));
+    // A forest stand can establish the ordinary forest scope when this
+    // adjacent definition binds it to the very quantity being subtracted from.
+    // Incidental compounds elsewhere in the entry cannot establish scope.
+    return formula.some((token) => FOREST_FORMS.has(token))
+      || preceding.some((token) => FOREST_FORMS.has(token))
+      || (definesMinuend && preceding.some((token) => atomicTokensShareInflection("puistu", token)));
+  });
+}
+
+function conditionsMatch(question, candidate, source, removedLength, sentence, previous) {
   const extra = source.removed.slice(0, source.removed.length - removedLength);
   const condition = [...candidate.condition];
   if (extra.length) {
@@ -92,10 +112,10 @@ function conditionsMatch(question, candidate, source, removedLength, evidenceTex
   const context = question.condition.slice(1, -2);
   return Boolean(askedEvent && candidate.removed.some((word) => eventStem(word) === askedEvent)
     && candidate.removed.slice(0, -1).some((word) => sameSubjectInflection(askedSubject, word))
-    && context.every((word) => queryTerms(word).some((root) => textHasQueryRoot(evidenceText, root))));
+    && conditionScopeMatches(context, source, sentence, previous));
 }
 
-function sameDifference(question, candidate, source, evidenceText) {
+function sameDifference(question, candidate, source, sentence, previous) {
   const [first, second] = question.subjects;
   const pairMatches = (atomicTokensShareInflection(first, source.result)
       && atomicTokensShareInflection(second, source.minuend))
@@ -106,7 +126,7 @@ function sameDifference(question, candidate, source, evidenceText) {
     || candidate.removed.length < 2 || candidate.removed.length > source.removed.length) return false;
   const removed = source.removed.slice(-candidate.removed.length);
   if (!removed.every((word, index) => sameQuantityWord(word, candidate.removed[index], index === removed.length - 1))) return false;
-  return conditionsMatch(question, candidate, source, removed.length, evidenceText);
+  return conditionsMatch(question, candidate, source, removed.length, sentence, previous);
 }
 
 /** Return true only for the witnessed relation, false for a parsed mismatch. */
@@ -123,9 +143,10 @@ export function conditionalDifferenceCoverage(query, fields, evidencePack) {
     const citations = new Set(field.citations || []);
     for (const entry of evidencePack?.entries || []) {
       if (!citations.has(entry.citation)) continue;
-      for (const sentence of splitTextPassages(entry.content)) {
+      const passages = splitTextPassages(entry.content);
+      for (const [index, sentence] of passages.entries()) {
         const source = sourceDifference(sentence);
-        if (source && sameDifference(question, candidate, source, entry.content)) return true;
+        if (source && sameDifference(question, candidate, source, sentence, passages[index - 1])) return true;
       }
     }
   }

@@ -211,7 +211,10 @@ test("a drying rate question keeps relevant listings without citing a different 
 
 test("a drying rate question keeps a cited qualitative rate with its condition", async () => {
   const support = "Metsamaa võib tuulise ilmaga kuivada kiiresti.";
-  const source = fetchedCopy(retainedArticle("forest-condition-review"), { content: support });
+  const report = retainedArticle("forest-condition-review");
+  // Use a full retained body so this offline reader fixture cannot refresh a
+  // very short synthetic extract from the publisher instead.
+  const source = fetchedCopy(report, { content: `${support}\n${report.summary}` });
   const result = await runAnswerJob(dryingRateQuestion, [source], unavailableModel);
   assert.equal(result.answer.intro, support);
   assert.deepEqual(result.answer.introCitations, [1]);

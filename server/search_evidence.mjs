@@ -194,7 +194,7 @@ function documentSearchText(document) {
 // a place, register, organisation or species the answer must actually mention.
 // This keeps broad qualitative answers from replying to "Emajões" with a
 // national water report or to "RMK" with generic forest statistics.
-function explicitSubjectTerms(query) {
+export function explicitSubjectTerms(query) {
   const tokens = String(query || "").split(/\s+/u).filter(Boolean);
   const firstWord = normalize(tokens[0] || "").replace(/[^\p{L}\p{N}]+/gu, "");
   const startsWithQuestionWord = /^(?:kuidas|missugune|milline|mis|mida|kes|kuhu|kus|kust|kui|kas|millal|miks|mitu|kuivord)$/u.test(firstWord);
@@ -205,7 +205,7 @@ function explicitSubjectTerms(query) {
     .filter((word) => word && !STOP_WORDS.has(word)))];
 }
 
-function textHasExplicitSubject(text, subject) {
+export function textHasExplicitSubject(text, subject) {
   if (textHasQueryRoot(text, subject)) return true;
   // Inflected proper names ("Emajões") lose their case ending before the
   // document word ("Emajõe"). Try one short stem for named subjects only.

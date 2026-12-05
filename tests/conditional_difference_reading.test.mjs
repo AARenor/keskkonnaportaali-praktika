@@ -90,3 +90,19 @@ test("a subtraction witness cannot borrow its subject, context, citation or a se
   assert.equal(conditionalDifferenceCoverage(question, [{ ...field, citations: [2] }], pack), false);
   assert.equal(conditionalDifferenceCoverage(question, [field, { text: "Puud surevad igal kuul.", citations: [1] }], pack), false);
 });
+
+test("only a bound stand definition supplies the ordinary forest scope", () => {
+  const formula = "Netojuurdekasv saadakse, kui kogujuurdekasvust arvatakse maha aasta jooksul surnud puude maht.";
+  const definition = "Kogujuurdekasv on puistu poolt aastas kasvatatav puidukogus.";
+  const field = { text: supported, citations: [1] };
+  const withContext = (context) => ({ entries: [{ citation: 1, content: `${context} ${formula}` }] });
+  assert.equal(conditionalDifferenceCoverage(question, [field], withContext(definition)), true);
+  for (const context of ["Hindamiseks kasutatakse juhumetsa meetodit.", "Puistu vanust hinnati eraldi."]) {
+    assert.equal(conditionalDifferenceCoverage(question, [field], withContext(context)), false);
+  }
+  for (const qualifier of ["Harjumaa", "kuuse", "oma"]) {
+    const scopedQuestion = question.replace("metsa", `${qualifier} metsa`);
+    const scopedField = { ...field, text: supported.replace("metsa", `${qualifier} metsa`) };
+    assert.equal(conditionalDifferenceCoverage(scopedQuestion, [scopedField], withContext(definition)), false);
+  }
+});

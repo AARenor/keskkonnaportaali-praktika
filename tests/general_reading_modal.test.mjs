@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { selectGeneralReadingSources } from "../server/evidence-pack.mjs";
+import { buildEvidencePack, selectGeneralReadingSources } from "../server/evidence-pack.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { allowsGeneralModelReading } from "../server/open_question_alignment.mjs";
@@ -9,6 +10,7 @@ import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
+import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 
 const filters = { source: "all", category: "", year: null, sort: "relevance" };
 const query = "Metsamullas on seened. Kas seened võivad mõjutada metsamulla seisundit ja mis ülesandeid nad täidavad?";
@@ -155,6 +157,69 @@ test("the public privacy gate runs before the model reader", async () => {
     generateAnswer: async () => { calls += 1; return { answer: null, acceptedClaims: [] }; },
   });
   assert.equal(calls, 0);
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("a general guide cannot supply an unwitnessed named site status", () => {
+  const restoration = catalogue.find(({ id }) => id === "mined-land-restoration");
+  assert.ok(restoration);
+  for (const question of ["Kas Rummu karjäär on korrastatud?", "Kas rummu karjäär on korrastatud?"]) {
+    assert.deepEqual(selectGeneralReadingSources(question, [restoration]), [], question);
+  }
+  const titleOnly = { ...restoration, title: "Rummu karjääri seisund" };
+  assert.deepEqual(selectGeneralReadingSources("Kas Rummu karjäär on korrastatud?", [titleOnly]), []);
+  assert.deepEqual(selectGeneralReadingSources("Miks kaevandatud maa korrastatakse?", [restoration]), [restoration]);
+});
+
+test("the model reader accepts a current, permitted passage naming the asked site", () => {
+  const original = catalogue.find(({ id }) => id === "mined-land-restoration");
+  const content = "Rummu karjäär on korrastatud. Ala korrastati projekti järgi.";
+  const hash = createHash("sha256").update(content).digest("hex");
+  const observedAt = new Date(Date.now() - 1_000).toISOString();
+  const url = "https://keskkonnaamet.ee/test/named_status";
+  const policy = observeSourcePolicy({
+    requestedUrl: url, finalUrl: url, observedAt,
+    contentKind: "fetched-html", bodyHash: hash, artifactHash: hash,
+    robotsObservation: { status: "allowed", origin: new URL(url).origin, checkedAt: observedAt },
+    rightsReview: { status: "reviewed", reference: "offline test fixture" },
+    html: '<meta name="robots" content="max-snippet:700">', headerInstances: [],
+  });
+  const source = {
+    ...original, id: "named_status_fixture", url, content, summary: "", answer: "", evidenceExcerpt: "",
+    sourceTier: "official", retrieval: "approved-page-hydration", evidencePolicy: "versioned",
+    _answerEvidenceEligible: true, _contentHash: hash, _evidenceVersion: hash, _evidenceStatusAt: observedAt,
+    freshness: { maxAgeMs: 86_400_000 }, _sourcePolicy: policy, _sourcePolicyBinding: sourcePolicyBinding(policy),
+  };
+  for (const question of ["Kas Rummu karjäär on korrastatud?", "Kas rummu karjäär on korrastatud?"]) {
+    assert.deepEqual(selectGeneralReadingSources(question, [source]), [source], question);
+    const pack = buildEvidencePack({
+      sources: [{ ...source, citation: 1 }], query: question, plan: { kind: "general-passage-reading" },
+    });
+    assert.equal(pack.complete, true, question);
+    assert.ok(pack.entries[0].content.includes("Rummu karjäär on korrastatud."), question);
+  }
+});
+
+test("the normal job cannot publish an invented lowercase site status", async () => {
+  const question = "Kas rummu karjäär on korrastatud?";
+  const restoration = catalogue.find(({ id }) => id === "mined-land-restoration");
+  let calls = 0;
+  let validation;
+  const result = await searchEnvironmentLive(question, {
+    deadlineAt: Date.now() + 10_000,
+    searchResults: { total: 1, items: [restoration], evidenceCandidates: [restoration], page: 1, pageSize: 12, appliedFilters: filters },
+    useCache: false, retainRequest: false, recordSearch: async () => ({ status: "disabled" }),
+    generateAnswer: async (modelQuery, draft, { evidencePack }) => {
+      calls += 1;
+      validation = validateGroundedAnswer({
+        intro: "Rummu karjäär on korrastatud.", intro_citations: [1], parts: [],
+      }, draft, modelQuery, evidencePack);
+      return { ...validation, attempt: { provider: "offline-fixture", status: "degraded", reason: "local-rejected" } };
+    },
+  });
+  assert.ok(calls <= 1);
+  if (calls) assert.equal(validation.answer, null);
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
   assert.deepEqual(result.answer.introCitations, []);
 });
 

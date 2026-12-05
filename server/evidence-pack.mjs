@@ -6,7 +6,7 @@ import { selectInventoryReadings } from "./inventory_reading.mjs";
 import { allowsGeneralModelReading, allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { claimTokens, tokensShareStem } from "./llm_claim_grounding.mjs";
-import { hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
+import { explicitSubjectTerms, hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages, textHasExplicitSubject } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 import { sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
 import { guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
@@ -277,6 +277,25 @@ export function selectReviewedDescriptionEvidence(query, candidates, { now = Dat
 
 const CONTINUED_SCOPED_PASSAGE = /^(?:see|selle\w*|seda|sellis\w*|need|neid|neis|nende\w*|neil|neile|ta|tema|nad|nemad|seetottu|seega|niisiis|samas|samal|samuti|lisaks|aga|kuid|ent|seevastu|siiski|nii|naiteks|eelkoige)\b/u;
 
+// A guide can explicitly say that its general rule does not establish an
+// individual site's status. Do not treat other words from that guide as proof
+// of the omitted subject, including when a name was typed in lowercase.
+function disclaimsUnknownSiteStatus(value, queryTokens) {
+  const status = queryTokens.filter((token) => /(?:tud|nud|tu|nu)$/u.test(token));
+  if (!status.length) return false;
+  const body = String(value || "").slice(0, SOURCE_EVIDENCE_BODY_CHARS);
+  const related = splitTextPassages(body).some((passage) => {
+    if (!passageDisclaimsEvidence(passage) || !/\b(?:konkreet\w*|specific|particular|individual)\b/u.test(normalize(passage))) return false;
+    const tokens = claimTokens(passage);
+    return status.some((word) => tokens.some((token) => tokensShareStem(word, token)))
+      && queryTokens.some((word) => !status.includes(word) && tokens.some((token) => tokensShareStem(word, token)));
+  });
+  if (!related) return false;
+  const bodyTokens = claimTokens(body);
+  return queryTokens.some((word) => word.length >= 4
+    && !bodyTokens.some((token) => tokensShareStem(word, token)));
+}
+
 // A reading window is context for one model attempt, not a claim or a required
 // witness. Keep neighbouring complete sentences together in the source order.
 function generalReadingWindow(value, query, limit, scope = null) {
@@ -284,6 +303,7 @@ function generalReadingWindow(value, query, limit, scope = null) {
   const passages = splitTextPassages(body);
   const continued = scope == null ? null : passages.map((passage) => CONTINUED_SCOPED_PASSAGE.test(normalize(passage)));
   const queryTokens = claimTokens(query);
+  const subjects = explicitSubjectTerms(query);
   const roots = queryTerms(query);
   let best = null;
   for (let start = 0; start < passages.length; start += 1) {
@@ -297,6 +317,7 @@ function generalReadingWindow(value, query, limit, scope = null) {
       if (text.length > limit) break;
       if (!body.includes(text) || instructionPassage(text)
         || sanitizeLlmEvidenceText(text).replace(/\s+/gu, " ").trim() !== text) continue;
+      if (!subjects.every((subject) => textHasExplicitSubject(normalize(text), subject))) continue;
       if (continued && (continued[index + 1] || !guidanceEvidenceAppliesToClaim(scope, text))) continue;
       const tokens = claimTokens(text);
       const lexicalMatches = queryTokens.filter((token) => tokens.some((candidate) => tokensShareStem(token, candidate))).length;
@@ -330,6 +351,7 @@ export function selectGeneralReadingSources(query, candidates, { now = Date.now(
   if (!allowsGeneralModelReading(query)) return [];
   const specificRoots = allowsGeneralReading(query) ? null : queryTerms(query)
     .filter((root) => !STOP_WORDS.has(root) && !["mets", "keskkond", "andmed", "lubatavus"].includes(root));
+  const queryTokens = claimTokens(query);
   const ranked = [];
   for (const [order, source] of candidates.entries()) {
     const witness = sourceWitnessKey(source);
@@ -340,6 +362,7 @@ export function selectGeneralReadingSources(query, candidates, { now = Date.now(
       || (source.evidenceScope != null && source.evidenceScope !== EU_FOREST_GUIDANCE_SCOPE)
       || source._lawSection || source._focusedLawTerm || source._focusedLawTopic
       || source.routeClasses?.includes("official_legal_context")) continue;
+    if (disclaimsUnknownSiteStatus(source.content, queryTokens)) continue;
     const projected = projectGeneralReading(source, query, now);
     if (!projected || (specificRoots && !specificRoots.some((root) => textHasQueryRoot(projected.window.text, root)))) continue;
     // The applicability gate verifies the exact reviewed page. Use its prose
