@@ -2,7 +2,7 @@ import { definesLawTerm } from "./law-texts.mjs";
 import { answersForestRegisterAccess } from "./forest_access.mjs";
 import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion, supportsIntentConcept } from "./query_intent.mjs";
 import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewedAnswerForm } from "./question_wording.mjs";
-import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants } from "./search_query_terms.mjs";
+import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants, queryTerms as expandedQueryTerms } from "./search_query_terms.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
 import { splitTextPassages } from "./search_evidence.mjs";
 import { leadingDefinitionAcronym, parentheticalAcronymDefinition } from "./source_term_alias.mjs";
@@ -314,6 +314,69 @@ export function answersPermissionQuestion(query, text) {
   return /\b(?:luba\w*|tohi\w*|keela\w*|nou[dt]\w*|piirang\w*|voib|voi[bm]\w*|peab|seadus\w*|maarus\w*|kuni)\b/u.test(normalize(text));
 }
 
+const PROTECTED_AREA_WORD = /\b(?:kaitseal\w*|hoiual\w*|pusielupai\w*|sihtkaitsevoond\w*|piiranguvoond\w*|rahvuspar\w*|loodusreservaa\w*|kaitstav\w*\s+(?:al|loodusobjekt)\w*)\b/u;
+const PERMISSION_FRAME = /\b(?:lubat\w*|lubama\w*|tohi\w*|voib|voivad|voin|voiks\w*|keelat\w*|piirat\w*)\b/u;
+const PERMISSION_WITNESS = /\b(?:luba\w*|tohi\w*|keela\w*|piira\w*|nou[dt]\w*|peab|seadus\w*|maarus\w*|eeskir\w*|kaitsekorr\w*|tingimus\w*|kooskolast\w*)\b/u;
+const POSSIBILITY_MODAL = /\b(?:voib|voivad|voiks\w*)\b/u;
+const PROTECTED_ACTIVITY_CONTEXT = /^(?:kaitseal|hoiual|pusielupai|sihtkaitsevoond|piiranguvoond|rahvuspar|loodusreservaa|kaitstav|loodusobjekt|piirang|tingimus|eeldus|seadus|eeskiri|lubat|keelat|oigus|tegevus|tegem|kehtiv|piirkond|territoorium)/u;
+const GENERIC_ACTIVITY_WORD = /^(?:mets|metsa|metsas|metsast|metsal|metsale|metsad|metsade|metsades|metsadele|metsi|metsis|metsist|ma|mina|minu|meie|oma|selle|selles|seal|alal|maa|teha|tegema|tee|ei|mitte|pole)$/u;
+const ACTIVITY_ENDING = /(?:miseks|misel|misest|misele|misega|mine|mise|mist|mised|use|ust|us|da|ta|ma|t|i|u)$/u;
+
+function activityTermCovered(term, answerWords) {
+  const raw = normalize(term);
+  const bases = new Set([raw, ...expandedQueryTerms(raw).map(normalize)]);
+  if (raw.startsWith("metsa") && raw.length > 9) bases.add(raw.slice(5));
+  for (const base of bases) {
+    if (!base || GENERIC_ACTIVITY_WORD.test(base)) continue;
+    if (hasReviewedAnswerForms(base)) {
+      for (const word of answerWords) {
+        if (matchesReviewedAnswerForm(word, base)) return true;
+        // A reviewed action can be the second half of a compound, such as a
+        // named type of cutting. It must match a whole reviewed suffix.
+        for (let at = 3; word.length <= 64 && at <= word.length - 3; at += 1) {
+          if (matchesReviewedAnswerForm(word.slice(at), base)) return true;
+        }
+      }
+    }
+    const root = base.replace(ACTIVITY_ENDING, "");
+    const roots = [base, root, root.length >= 5 ? root.replace(/[aeiu]$/u, "") : ""]
+      .filter((value) => value.length >= 4);
+    for (const value of roots) {
+      const compact = value.replace(/([bcdfghjklmnpqrstvwxyz])\1+/gu, "$1");
+      if (answerWords.some((word) => word.includes(value)
+        || word.replace(/([bcdfghjklmnpqrstvwxyz])\1+/gu, "$1").includes(compact))) return true;
+    }
+  }
+  return false;
+}
+
+function isAdministrativeActivityContext(term) {
+  for (const root of ADMIN_CONTEXT_ROOTS) {
+    if (term === root || (root.length >= 4 && term.startsWith(root))) return true;
+  }
+  return false;
+}
+
+function answersProtectedActivity(query, text, intent) {
+  const asked = normalize(query);
+  if (intent.topic === "forest_notice" || !PROTECTED_AREA_WORD.test(asked) || !PERMISSION_FRAME.test(asked)) return true;
+  const actions = intent.terms.map(normalize).filter((term) => term.length >= 4
+    && !PROTECTED_ACTIVITY_CONTEXT.test(term) && !GENERIC_ACTIVITY_WORD.test(term)
+    && !isAdministrativeActivityContext(term));
+  if (!actions.length) return true;
+  const clauses = splitTextPassages(text).flatMap((passage) => passage.split(/(?:,\s*)?\b(?:kuid|aga|ent)\b/u))
+    .map(normalize).filter(Boolean);
+  return actions.every((term) => clauses.some((clause) => {
+    const words = clause.split(/\s+/u).filter(Boolean);
+    if (!activityTermCovered(term, words)) return false;
+    if (PERMISSION_WITNESS.test(clause)) return true;
+    const modal = POSSIBILITY_MODAL.exec(clause);
+    if (!modal) return false;
+    const following = clause.slice(modal.index + modal[0].length).trim().split(/\s+/u).filter(Boolean);
+    return activityTermCovered(term, following) || following.some((word) => /^(?:teha|teostada|korraldada)$/u.test(word));
+  }));
+}
+
 const ASKED_CONCEPTS = [
   { asks: /toetus|taotlus|huvitis/u, answers: /toetus|toetami|taotl|rahasta|huvit|kompens|meetm/u },
   { asks: /puhapaev|laupaev|nadalavahetus|riigipuha/u, answers: /puhapaev|laupaev|nadalavahetus|riigipuha/u },
@@ -373,6 +436,7 @@ export function answersAskedConcept(query, text, citedDefinitionBodies) {
     || !namesAskedAreaKind(query, text)
     || !namesDefinitionTerm(query, text, citedDefinitionBodies)) return false;
   const intent = analyzeQueryIntent(query);
+  if (!answersProtectedActivity(query, text, intent)) return false;
   if (intent.intent === "definition" && intent.topic === "clearcut"
     && supportsIntentConcept(intent) && !definesLawTerm(query, text)) return false;
   if (!answersForestRegisterAccess(forestEvidenceIntent(query)?.kind, text)) return false;
