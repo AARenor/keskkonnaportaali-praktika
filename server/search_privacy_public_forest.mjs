@@ -328,6 +328,9 @@ function hasPersonPrefixedReviewedMunicipalityAssetAssociation(value) {
     REVIEWED_ESTONIAN_MUNICIPALITY_BASES.has(word)
       && isMunicipalityMarker(words[index + 1] || "", words[index + 2] || "")
       && index > 0
+      && !(/^(?:osa|osakaal)$/u.test(words[index - 1])
+        && /^(?:suur|suure)$/u.test(words[index - 2] || "")
+        && /^(?:kui|milline|millises)$/u.test(words[index - 3] || ""))
       && !isPublicPrefix(words[index - 1])
       && !isAssociationWord(words[index - 1])
       && !REVIEWED_ESTONIAN_MUNICIPALITY_BASES.has(words[index - 1])

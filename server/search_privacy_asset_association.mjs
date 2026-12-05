@@ -1,6 +1,6 @@
 import { isReviewedEstonianMunicipalityIdentity, reviewedEstonianForestryMunicipalityScope } from "./municipalities.mjs";
 import { PERSON_CONTEXT_STOPWORD_PATTERN, normalize } from "./search_query_terms.mjs";
-import { isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
+import { isLowercaseEcologicalSubject, isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
 import {
   ANY_CASE_CONNECTOR_NAMED_PERSON_PRIVATE_ASSET_PATTERN,
   ANY_CASE_ESTONIAN_FOREST_TRANSFER_TO_NAMED_PERSON_PATTERN,
@@ -249,7 +249,36 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
         && /^(?:kellelt|kust|kuidas)$/iu.test(nameParts[0])
         && /^(?:küsida|kusida|uurida)$/u.test(nameParts[1])
         && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0]);
-      if (ecologicalSubjectClause || genericForestSubject || genericRequestSubject) continue;
+      // A weak forest locative needs a name-shaped pair, not just three
+      // adjacent words. Function words and complete verb phrases are grammar;
+      // inspect the remaining pairs so a later name cannot hide behind them.
+      const weakLocative = pattern === ANY_CASE_ESTONIAN_NAMED_PERSON_PRIVATE_LAND_PATTERN
+        && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0]);
+      const ecologicalSubjectIndex = nameParts.length === 3
+        && nameParts[0] === "eri"
+        && /^[\p{Ll}]+ga$/u.test(nameParts[1])
+        && isLowercaseEcologicalSubject(nameParts[2]) ? 2
+        : nameParts.length === 3
+          && isLowercaseEcologicalSubject(nameParts[0])
+          && /^[\p{Ll}]+vad$/u.test(nameParts[1])
+          && /^(?:olla|olema)$/u.test(nameParts[2]) ? 0 : -1;
+      const finitePredicateIndex = nameParts.length === 3
+        && /^(?:pärast|parast|enne|ajal|järel|jarel)$/u.test(nameParts[0])
+        && /^[\p{Ll}]+(?:vad|sid|sime)$/u.test(nameParts[2]) ? 2 : -1;
+      const isLocativeGrammarToken = (word, index) => word === word.toLocaleLowerCase("et")
+        && (/^(?:eri|pärast|parast|enne|ajal|järel|jarel|jooksul|alates|kuni|tõttu|tottu|taga|ees|sees|all|peal|vahel|juures|kaudu|puhul)$/u.test(word)
+          || index === ecologicalSubjectIndex
+          || (ecologicalSubjectIndex === 0 && index > 0)
+          || index === finitePredicateIndex);
+      const locativePairs = nameParts.length === 3 ? [[0, 1], [1, 2]] : [[0, 1]];
+      const hasLocativePersonPair = locativePairs.some(([first, second]) => (
+        !isLocativeGrammarToken(nameParts[first], first)
+          && reviewedEstonianForestryMunicipalityScope(`${nameParts[first]} ${nameParts[second]}`)?.status !== "exact"
+          && !isLocativeGrammarToken(nameParts[second], second)
+          && pairIsPersonShaped(nameParts[first], nameParts[second])
+      ));
+      if (ecologicalSubjectClause || genericForestSubject || genericRequestSubject
+        || (weakLocative && !hasLocativePersonPair)) continue;
       if (namePartsContainPersonPair(nameParts, match[0])) {
         pattern.lastIndex = 0;
         return true;

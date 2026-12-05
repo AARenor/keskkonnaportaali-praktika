@@ -103,6 +103,45 @@ test("ordinary forest activity and ecology phrases are not personal names", () =
   }
 });
 
+test("ecological subjects are not person names or home addresses", () => {
+  for (const query of [
+    "Miks aitavad eri kõrgusega puud metsas elurikkust hoida?",
+    "Milliste tunnustega puud võivad olla metsas elupaigapuud?",
+    "Kuidas toetavad eri vanusega puud metsas putukaid?",
+    "Miks pärast tormi kasvavad metsas noored puud?",
+    "Kas võib Põlva vallas metsas liikuda?",
+    "Kas võib Tartu linnas metsas matkata?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), query, query);
+    for (const tail of [
+      " Kes hooldab liira tolveni metsa?",
+      " Kus on liira tolveni elupaiga aadress?",
+    ]) {
+      assert.equal(containsPrivatePersonLookup(query + tail), true, query + tail);
+      assert.equal(minimizePublicProviderQuery(query + tail), "", query + tail);
+    }
+  }
+  for (const query of [
+    "liira tolveni metsas",
+    "Miks pärast liira tolveni metsas on puid?",
+    "Kus on jaan kask metsas?",
+    "Kas liira tolven Põlva vallas metsas elab?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), true, query);
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+  }
+});
+
+test("municipal ownership quantity question is not a named owner", () => {
+  const query = "Kui suur osa Põlva valla metsast kuulub riigile?";
+  assert.equal(containsPrivatePersonLookup(query), false);
+  const privateQuery = "Kui suur osa liira tolveni Põlva valla metsast kuulub riigile?";
+  assert.equal(containsPrivatePersonLookup(privateQuery), true);
+  assert.equal(minimizePublicProviderQuery(privateQuery), "");
+});
+
 test("own property records navigation is not a named owner lookup", () => {
   for (const query of [
     "Kus näen oma kinnistu metsa inventeerimisandmeid ja kuidas toimida, kui varem nähtud andmed on nüüd kadunud?",

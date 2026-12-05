@@ -47,6 +47,14 @@ export function isSuspiciousIdentityFragment(word) {
     && !ECOLOGICAL_MODIFIER_PATTERN.test(word);
 }
 
+// Lowercase biological subjects can be distinguished from title-cased names
+// only in a grammatical context; callers must still inspect other clauses.
+export function isLowercaseEcologicalSubject(word) {
+  return word === word.toLocaleLowerCase("et")
+    && (ECOLOGICAL_SUBJECT_PATTERN.test(word)
+      || /^(?:puu|puid|puud|puude|puidu|kuusk|kuuse|kuused|kuuskede|kask|kase|kased|kaskede|mänd|männi|männid|mändide)$/u.test(word));
+}
+
 export function isEcologicalCommonNamePair(first, second) {
   return ECOLOGICAL_SUBJECT_PATTERN.test(second)
     && (ECOLOGICAL_MODIFIER_PATTERN.test(first)

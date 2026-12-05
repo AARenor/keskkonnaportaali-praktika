@@ -4,6 +4,7 @@ import {
   hasAdministrativeQueryRoot,
   hasPrivacyDomainQueryRoot,
   isEcologicalCommonNamePair,
+  isLowercaseEcologicalSubject,
   isSuspiciousIdentityFragment,
   isTitleCasedIdentityToken,
 } from "./search_privacy_identity.mjs";
@@ -71,7 +72,9 @@ export function classifyPrivacyContactRules(text, reviewedState) {
     const speciesHabitat = /^elupai[kg]\p{L}*$/iu.test(word)
       && /^liiki\p{L}*$/iu.test(words[index - 1] || "")
       && /^(?:pakk|loo|saa|tag)\p{L}*$/iu.test(words[index + 1] || "");
-    return (!speciesHabitat && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
+    const habitatCompound = word.startsWith("elupaiga")
+      && isLowercaseEcologicalSubject(word.slice("elupaiga".length));
+    return (!speciesHabitat && !habitatCompound && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
       || PRIVATE_PERSON_ATTRIBUTE_TOKEN_PATTERN.test(word);
   });
   const hasSensitivePersonalAttribute = PRIVATE_PERSON_ATTRIBUTE_PATTERN.test(text);

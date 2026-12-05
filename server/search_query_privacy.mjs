@@ -67,6 +67,7 @@ import { classifyPrivacyDomainRules } from "./search_privacy_domain_rules.mjs";
 import { assessReviewedQuestionRules } from "./search_privacy_reviewed_rules.mjs";
 import { classifyPrivacyContactRules } from "./search_privacy_contact_rules.mjs";
 import { classifyPrivacyPersonRules } from "./search_privacy_person_rules.mjs";
+import { classifyPrivacyPersonForestRules } from "./search_privacy_person_forest.mjs";
 import { queryTerms, rootIsDomain } from "./search_query_terms.mjs";
 
 function ownerSentenceSeparator(value) {
@@ -149,6 +150,10 @@ export function containsPrivatePersonLookup(value, {
 } = {}) {
   if (hasForeignPrivatePersonClause(decodeSecurityEscapes(value))) return true;
   const canonicalText = canonicalSecurityText(value);
+  // An independently named forest relationship cannot inherit a public
+  // municipality or ecology shortcut from another clause.
+  if (splitPublicQueryClauses(canonicalText).length > 1
+    && classifyPrivacyPersonForestRules(canonicalText, canonicalText, true).hasNamedForestManagementAssociation) return true;
   // An owner narrative must not carry a cadastral or postal identifier to
   // retrieval, even where an object key alone is otherwise public.
   if (ownerSentenceSeparator(canonicalText) >= 0
