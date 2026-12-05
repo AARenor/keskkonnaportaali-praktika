@@ -52,8 +52,16 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   const isGenericStandSuitability = /^(?:kumb|milline|millised)$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
     && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(precedingForestIdentityFirst)
     && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(precedingForestIdentitySecond);
+  // An interrogative concept noun followed by its finite predicate is not a
+  // two-word possessor. Limit this to the grammatical pair immediately before
+  // the forest; names elsewhere still pass through all association checks.
+  const isGenericConceptQuestion = /^(?:milline|millised|milliseid|mis)$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
+    && /^(?:tegur|tasand|põhimõt|pohimot)\p{L}*$/iu.test(precedingForestIdentityFirst)
+    && /^(?:mõjuta|mojuta|tuleks)\p{L}*$/iu.test(precedingForestIdentitySecond)
+    && !/\p{Lu}/u.test(precedingForestIdentityFirst + precedingForestIdentitySecond);
   const hasDirectNamedForestRelation = forestAssetIndex >= 2
     && !isGenericStandSuitability
+    && !isGenericConceptQuestion
     && isPotentialForestIdentityToken(precedingForestIdentityFirst)
     && isPotentialForestIdentityToken(precedingForestIdentitySecond)
     && !isEcologicalCommonNamePair(precedingForestIdentityFirst, precedingForestIdentitySecond);
@@ -138,10 +146,31 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   // sufficient regardless of the request verb. Generic forest references
   // still require an explicit lookup/ownership relation so environmental
   // questions such as "how much forest" cannot synthesize a person.
+  const hasNamedForestManagementAssociation = privateScopeWords.some((word, index) => {
+    if (index < 2 || !PRIVATE_FOREST_ASSET_PATTERN.test(word)) return false;
+    const before = privateScopeWords[index - 3] || "";
+    const first = privateScopeWords[index - 2];
+    const second = privateScopeWords[index - 1];
+    const genericStand = /^(?:kumb|milline|millised)$/iu.test(before)
+      && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(first)
+      && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(second);
+    const genericConcept = /^(?:milline|millised|milliseid|mis)$/iu.test(before)
+      && /^(?:tegur|tasand|põhimõt|pohimot)\p{L}*$/iu.test(first)
+      && /^(?:mõjuta|mojuta|tuleks)\p{L}*$/iu.test(second)
+      && !/\p{Lu}/u.test(first + second);
+    if (genericStand || genericConcept) return false;
+    if (!isPotentialForestIdentityToken(first) || !isPotentialForestIdentityToken(second)
+      || isEcologicalCommonNamePair(first, second)) return false;
+    const following = privateScopeWords[index + 1] || "";
+    const preceding = privateScopeWords[index - 3] || "";
+    return /^(?:majanda|halda|hoolda)\p{L}*$/iu.test(following)
+      || /^(?:mitte|not|except|excluding)$/iu.test(preceding);
+  });
   const hasNamedForestAssetLookup = hasDirectNamedForestRelation
     && (hasExplicitPrivateForestAsset
       || PRIVATE_ASSET_LOOKUP_ACTION_PATTERN.test(text)
       || ESTONIAN_PRIVATE_OWNERSHIP_PATTERN.test(text)
+      || hasNamedForestManagementAssociation
       || /(?:'s|’s)\s+(?:forest|woodland)\b/iu.test(text));
   const belongingParticipleIndex = privateScopeWords.findIndex((word) => (
     ESTONIAN_BELONGING_PARTICIPLE_PATTERN.test(word)
@@ -167,6 +196,7 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   return {
     earlyPrivateForestLookup: false,
     hasNamedForestAssetLookup,
+    hasNamedForestManagementAssociation,
     hasNamedForestOwnership,
     hasPersonOrOwnerPredicate,
     hasPrivateAssetReference,

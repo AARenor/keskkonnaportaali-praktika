@@ -1,5 +1,6 @@
 import { isHistoricalPeriodQuery } from "./query_historical_period.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { asksForImpact } from "./search_evidence.mjs";
 import { isStatisticsWaterAbstractionQuery } from "./statistics.mjs";
 import {
   ADMIN_CONTEXT_ROOTS,
@@ -139,7 +140,19 @@ export function analyzePublicSearchQuery(query, options = {}) {
     || (roots.includes("meri") && roots.some((root) => ["temperatuur", "mootmine", "seire"].includes(root)))) {
     routeClasses.add("official_historical_observation");
   }
-  if (roots.some((root) => ["seisund", "kliima", "kasvuhoonegaas", "ringlussevott", "jalajalg", "elektriauto", "pestitsiid", "osoon", "uluk", "suplusvesi", "stsenaarium", "kiirgus", "mereprugi", "eutrofeerumine"].includes(root))
+  const natureImpact = (domainFamilies.has("nature") || roots.includes("elupaik")) && asksForImpact(cleanQuery);
+  // Naming a wild animal establishes a topic. Even a count term can be the
+  // subject of an impact question rather than a request for a number.
+  const wildlifeReportIntent = roots.includes("uluk") && (
+    explicitDataIntent || statisticalDataIntent
+    || /\b(?:aruan|raport)\w*\b/u.test(normalized)
+    || (!natureImpact && (
+      roots.some((root) => ["seire", "seisund"].includes(root))
+      || /\b(?:arvuk\w*|asurk\w*|loend\w*|populatsioon\w*|kutt\w*|kuti\w*|\w{0,16}ja(?:ht|hi)\w*)\b/u.test(normalized)
+      || analyzeQueryIntent(cleanQuery).intent === "quantitative"
+    ))
+  );
+  if (wildlifeReportIntent || roots.some((root) => ["seisund", "kliima", "kasvuhoonegaas", "ringlussevott", "jalajalg", "elektriauto", "pestitsiid", "osoon", "suplusvesi", "stsenaarium", "kiirgus", "mereprugi", "eutrofeerumine"].includes(root))
     || (roots.includes("laanemeri") && /\b(?:oitse\w*|vetika\w*|eutrofeer\w*)\b/u.test(normalized))) {
     routeClasses.add("official_indicator_or_report");
   }
@@ -174,6 +187,12 @@ export function analyzePublicSearchQuery(query, options = {}) {
   if ((guidanceIntent || implicitGuidanceIntent) && (!legalIntent || roots.some((root) => ["jaat", "asbest", "biojaatmed", "reovesi", "kohtkaitlus", "pais", "voorliik", "metsateatis"].includes(root)))) {
     routeClasses.add("official_guidance");
   }
+  // The graph can recognize both sides of a plain relationship, even when
+  // the speaker's tree or animal wording does not occur in a guide heading.
+  const forestHabitatRelation = !forestryIntent && !legalIntent && !wildlifeReportIntent
+    && !explicitDataIntent && !statisticalDataIntent && !routeClasses.has("official_spatial_or_register")
+    && natureImpact && FOREST_VOCABULARY_PATTERN.test(normalized)
+    && analyzeQueryIntent(cleanQuery).intent === "general";
   if (forestryIntent || roots.some((root) => ["mets", "raie", "juurdekasv", "metsaandmed", "metsaregister"].includes(root))) {
     routeClasses.add("official_forestry_evidence");
   }
@@ -202,6 +221,8 @@ export function analyzePublicSearchQuery(query, options = {}) {
     domainRoots,
     domainFamilies,
     forestryIntent,
+    wildlifeReportIntent,
+    forestHabitatRelation,
     hasLocation,
     historical,
     current,

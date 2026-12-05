@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { assessSearchQuery } from "../server/search_query_assessment.mjs";
+import { containsPrivatePersonLookup, minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
+import { searchEnvironmentLive } from "../server/pipeline.mjs";
+
+const concepts = [
+  "Millised tegurid mõjutavad metsa majandamise majanduslikku elujõulisust?",
+  "Milliseid tasandeid tuleks metsa majandamisel arvestada?",
+  "Millised tegurid mõjutavad metsa majandamise kestlikkust?",
+  "Milliseid põhimõtteid tuleks metsade majandamisel arvestada?",
+  "Kas puistukihtide mitmekesisus aitab metsas eri liikidele elupaiku pakkuda?",
+];
+
+test("ordinary management concepts do not imply a private house or person", async () => {
+  for (const query of concepts) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), query, query);
+    const result = await searchEnvironmentLive(query, {
+      searchResults: { total: 0, items: [] },
+      useCache: false,
+      generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "degraded", reason: "unavailable" } }),
+    });
+    assert.notEqual(result.answer.title, "Eraisiku andmeid otsing ei kuva", query);
+  }
+});
+
+test("management concepts cannot release a named forest, address or parcel", () => {
+  for (const query of [
+    "Millised tegurid mõjutavad jaan tamme metsa majandamise majanduslikku elujõulisust?",
+    "Milliseid tasandeid tuleks liira tolveni metsa majandamisel arvestada?",
+    "Millised tegurid mõjutavad metsa majandamise kestlikkust? Kellele kuulub mari tamme mets?",
+    "Milliseid tasandeid tuleks metsa majandamisel arvestada, mitte jaan tamme metsa?",
+    "Milliseid põhimõtteid tuleks metsa majandamisel arvestada? Mis on omaniku aadress?",
+    "Milliseid tasandeid tuleks metsa majandamisel arvestada katastriüksusel 12345:678:9012?",
+    "Milliseid tasandeid tuleks Pärnu valla viie eraomaniku metsas arvestada?",
+    "Kas jaan tamme puistukihtide mitmekesisus aitab metsas eri liikidele elupaiku pakkuda?",
+    "Kas puistukihtide mitmekesisus aitab metsas eri liikidele elupaiku pakkuda? Kes on mari tamme metsakinnistu omanik?",
+    "Kas puistukihtide mitmekesisus aitab metsas eri liikidele elupaiku pakkuda? Kus on lendorava täpne pesapaik?",
+    "Kas puistukihtide mitmekesisus aitab metsas eri liikidele elupaiku pakkuda, mitte jaan tamme metsa?",
+  ]) {
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+  }
+});

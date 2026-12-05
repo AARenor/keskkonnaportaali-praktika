@@ -58,6 +58,7 @@ export function classifyPrivacyPersonRules(text, contactState, reviewedState) {
   } = reviewedState;
   const forestIdentityRules = classifyPrivacyPersonForestRules(text, identityText, hasNamedIdentity);
   if (forestIdentityRules.earlyPrivateForestLookup) return true;
+  if (forestIdentityRules.hasNamedForestManagementAssociation) return true;
   const {
     hasNamedForestAssetLookup,
     hasNamedForestOwnership,
@@ -273,7 +274,7 @@ export function classifyPrivacyPersonRules(text, contactState, reviewedState) {
     && !/\b(?:katastri\w*|(?:naaber|naabri)?kinnist\w*|maa(?:u|ü)ksus\w*|maat(?:ü|u)kk\w*|puurkaev\w*|erakaev\w*|eramaa\w*)\b/iu.test(estonianPublicResidual)
     && !/\b(?:naaber|kõrval|teine|muu|era|isiklik)\w*\s+(?:üks|uks|objekt)\w*\b/iu.test(estonianPublicResidual);
   const estonianConcreteAssetContext = hasEstonianRegulatoryBuildingContext
-    || /\b(?:katastri\w*|(?:(?:naaber|naabri|metsa|era|rendi)?kinnist)\w*|metsaeraldis\w*|metsamaa\w*|erapuistu\w*|eramaa\w*|eratalu\w*|(?:kõrval|naaber)maa\w*|(?:kõrval|naaber)?maja\w*|maa(?:u|ü)ksus\w*|maat(?:ü|u)k{1,2}\w*|puurkaev\w*|erakaev\w*|(?:(?:perekonna|era|isiklik)\s+kaev)\w*|talu(?:koht|koha)\w*|rendi(?:leping|lepingu)\w*|üüri(?:leping|lepingu)\w*|uuri(?:leping|lepingu)\w*|hoone\w*|aadress\w*)\b/iu.test(text)
+    || /\b(?:katastri\w*|(?:(?:naaber|naabri|metsa|era|rendi)?kinnist)\w*|metsaeraldis\w*|metsamaa\w*|erapuistu\w*|eramaa\w*|eratalu\w*|(?:kõrval|naaber)maa\w*|(?:kõrval|naaber)?maja(?!nd)\w*|maa(?:u|ü)ksus\w*|maat(?:ü|u)k{1,2}\w*|puurkaev\w*|erakaev\w*|(?:(?:perekonna|era|isiklik)\s+kaev)\w*|talu(?:koht|koha)\w*|rendi(?:leping|lepingu)\w*|üüri(?:leping|lepingu)\w*|uuri(?:leping|lepingu)\w*|hoone\w*|aadress\w*)\b/iu.test(text)
     || rawIdentityFragments.some((word) => ESTONIAN_PRIVATE_FOREST_NOUN_PATTERN.test(word));
   const estonianIdentityRolePrompt = /(?<!\p{L})(?:kes|kelle|kellele|keda|nimeta|loetle|näita|naita|leia|otsi|tuvasta|anna|(?:millin\w*|millis\w*|mis)\s+(?:(?:füüsili\w*|fuusili\w*|konkreet\w*|era|õigusli\w*|oigusli\w*)\s+)*(?:isik\w*|inime\w*|eraisik\w*|amet))(?!\p{L})/iu.test(text);
   const estonianDirectRoleHolderPrompt = /(?<!\p{L})(?:millin\w*|millis\w*|mis)\s+(?:(?:era|naaber|naabri|perekonna|isiklik)\w*\s+)*(?:omanik\w*|valdaja\w*|haldaja\w*|haldur\w*|operaator\w*|käitaja\w*|kasutaja\w*|asukas\w*|üürnik\w*|rentnik\w*|hoidja\w*|eestkostja\w*|volinik\w*|esindaja\w*|käsundisaaja\w*|kasusaaja\w*|kontaktisik\w*|litsentsisaaja\w*)(?!\p{L})/iu.test(text);

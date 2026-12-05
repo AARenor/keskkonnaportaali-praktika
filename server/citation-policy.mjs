@@ -54,16 +54,14 @@ export const OFFICIAL_CITATION_ORIGIN_VALUES = Object.freeze([
 
 export const OFFICIAL_CITATION_ORIGINS = new Set(OFFICIAL_CITATION_ORIGIN_VALUES);
 
-// Reviewed navigation routes for Estonian forest-owner support. The publisher
-// (SA Keskkonnainvesteeringute Keskus) serves grant navigation on the same
-// origin as forums, application records and uploaded recipient lists, so the
-// approval is the exact page and never the origin. The comparison runs on the
-// raw string, which keeps every look-alike ineligible: no query string, no
-// userinfo, no subpath, no trailing segment and no http variant of these two
-// pages passes, and no crawler, hydration or fetch allowlist learns this host.
+// Reviewed Estonian forest-owner support and advice links. The same publisher
+// also hosts forums, application records and contact data. The exact string
+// grants a public link only, not permission to fetch, crawl or copy its body.
+// Variants with query strings, userinfo, fragments or extra paths are denied.
 export const REVIEWED_NAVIGATION_CITATION_URL_VALUES = Object.freeze([
   "https://www.eramets.ee/toetused/",
   "https://www.eramets.ee/toetused/metsameede/",
+  "https://www.eramets.ee/konsulentide_nimekiri/",
 ]);
 const REVIEWED_NAVIGATION_CITATION_URLS = new Set(REVIEWED_NAVIGATION_CITATION_URL_VALUES);
 // The Publications Office download handler identifies the edition in its

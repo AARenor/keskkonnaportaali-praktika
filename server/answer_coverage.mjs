@@ -25,7 +25,7 @@ const NOTICE_ANSWER_FRAME_TERMS = new Set([
 ]);
 // These words describe who is asking for filing instructions, not a further
 // legal condition on the procedure.
-const NOTICE_PROCEDURE_ASKER_TERMS = new Set(["ma", "mina", "olen", "metsaomanik", "teen"]);
+const NOTICE_PROCEDURE_ASKER_TERMS = new Set(["ma", "mina", "olen", "metsaomanik", "teen", "saan", "saaksin"]);
 // A firewood subtype is covered by a cited rule about wood only when the answer names wood.
 const NOTICE_ANSWER_EQUIVALENTS = new Map([["kuttepuu", ["puit"]]]);
 const YEAR_COMPLEMENT_PATTERN = /^aasta(?:l|st|ks|ni|sse|le|ga|ta|te|tel)?$/u;

@@ -213,6 +213,15 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
       const nameParts = [match[1], match[2], match[3]].filter(Boolean);
+      // An ecological stand-layer subject, diversity noun and finite verb
+      // followed by the locative forest are not a three-part person name.
+      // Skip this candidate only; other person/asset matches remain in scope.
+      const ecologicalSubjectClause = nameParts.length === 3
+        && /^puistu(?:kiht|rinnet)\p{L}*$/iu.test(nameParts[0])
+        && /^(?:mitmekesis|vaheldus|liigirikk)\p{L}*$/iu.test(nameParts[1])
+        && /^(?:aitab|soodustab|toetab|suurendab)$/iu.test(nameParts[2])
+        && /(?<!\p{L})metsas(?!\p{L})/iu.test(match[0]);
+      if (ecologicalSubjectClause) continue;
       if (namePartsContainPersonPair(nameParts, match[0])) {
         pattern.lastIndex = 0;
         return true;

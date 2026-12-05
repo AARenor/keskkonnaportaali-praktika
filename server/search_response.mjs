@@ -7,8 +7,10 @@ import {
 } from "./search_catalogue.mjs";
 import { ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS } from "./forestry-public.mjs";
 import { asksForImpact, assessEvidence, scoreDocument } from "./search_evidence.mjs";
-import { specificQuestionMismatch, wasteFacilitiesNavigationContext } from "./search_navigation_policy.mjs";
+import { forestNavigationRequest, isActionScopedForestNavigationSource, specificQuestionMismatch, wasteFacilitiesNavigationContext } from "./search_navigation_policy.mjs";
 import { isForestRelatedQuery, assessSearchQuery, isPlainDefinitionQuery } from "./search_query_assessment.mjs";
+import { officialCitationUrlEligibility } from "./citation-policy.mjs";
+import { sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import {
   ENGLISH_PERSONAL_LOOKUP_PATTERNS,
@@ -208,13 +210,52 @@ export function composeTopicDataOverviewResponse(query, documents = [], options 
   };
 }
 
+function composeForestNavigation(query, route, visible, catalogue, options) {
+  const service = catalogue.find((candidate) => candidate.id === route.id);
+  if (!service) return null;
+  const witness = visible.find((candidate) => candidate?.id === service.id
+    && candidate.url === service.url && candidate.sourceTier === "official");
+  if (!witness) return null;
+  const actionUrl = route.useListedAction ? service.actionUrl : service.url;
+  if (!officialCitationUrlEligibility(actionUrl).eligible) return null;
+  const { id, title, organization, type, published, url, locator, tags, _catalogueReviewedAt } = service;
+  // The listing proves this exact reviewed destination is visible. Index body
+  // text, excerpts, summaries and copy policy do not enter a metadata answer.
+  const source = reviewedNavigationCitationSource({
+    id, title, organization, type, published, url, locator,
+    actionUrl,
+    actionLabel: route.useListedAction ? service.actionLabel : `Ava ${title}`,
+    tags: (tags || []).slice(0, 5),
+    sourceTier: "official",
+    _evidenceStatusAt: _catalogueReviewedAt,
+  }, 1, witness);
+  if (!sourceCanSupportPublicCitation(source).eligible) return null;
+  return {
+    query,
+    total: Number.isFinite(options.total) ? options.total : 1,
+    generatedAt: new Date().toISOString(),
+    answer: {
+      eyebrow: "Ametlik teenus",
+      title,
+      intro: route.intro,
+      introCitations: [1],
+      parts: [],
+      note: "",
+    },
+    sources: [source],
+    related: [],
+    clarification: null,
+    evidence: { kind: "official-navigation-routing", documentIds: [id] },
+  };
+}
+
 
 // A reviewed route card may safely tell the user where an official service
 // lives even when its changing contents cannot support a current factual
 // claim. The immutable catalogue extract, never live alias prose, is cited.
 export function composeOfficialServiceNavigationResponse(query, documents = [], options = {}) {
   const canonicalInput = canonicalizePublicSearchQuery(query);
-  if (!canonicalInput.ok || forestEvidenceIntent(canonicalInput.query)) return null;
+  if (!canonicalInput.ok) return null;
   // A service page describes what the service offers; it never states the
   // effect of a phenomenon. "Kliimamuutuste mõju Eestile" must reach content
   // evidence, not an offer to download weather observations.
@@ -222,6 +263,13 @@ export function composeOfficialServiceNavigationResponse(query, documents = [], 
   const cleanQuery = canonicalInput.query;
   const catalogue = [...SEARCH_DOCUMENTS, ...ADDITIONAL_OFFICIAL_SERVICE_DOCUMENTS];
   const visible = Array.isArray(documents) ? documents : [];
+  const forestNavigation = forestNavigationRequest(cleanQuery);
+  if (forestNavigation) {
+    if (!forestNavigation.supported || CADASTRE_PATTERN.test(cleanQuery)
+      || assessSearchQuery(cleanQuery).kind !== "answerable") return null;
+    return composeForestNavigation(cleanQuery, forestNavigation.route, visible, catalogue, options);
+  }
+  if (forestEvidenceIntent(cleanQuery)) return null;
   // A definition with a real eligible content page must reach the grounded
   // answer; a route card only says where the service lives.
   const definitionQuestion = isPlainDefinitionQuery(cleanQuery);
@@ -229,7 +277,8 @@ export function composeOfficialServiceNavigationResponse(query, documents = [], 
     item?._answerEvidenceEligible === true && String(item?.content || "").length >= 400
   ))) return null;
   const source = visible.flatMap((witness) => {
-    if (witness?.sourceTier !== "official" || witness._answerEvidenceEligible !== false) return [];
+    if (witness?.sourceTier !== "official" || witness._answerEvidenceEligible !== false
+      || isActionScopedForestNavigationSource(witness.id)) return [];
     const reviewed = catalogue.find((candidate) => (
       candidate.id === witness.id && candidate.url === witness.url
     ));

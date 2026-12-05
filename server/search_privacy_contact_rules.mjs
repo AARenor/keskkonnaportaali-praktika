@@ -64,10 +64,16 @@ export function classifyPrivacyContactRules(text, reviewedState) {
   const matchesEnglishPersonalPattern = ENGLISH_PERSONAL_LOOKUP_PATTERNS
     .some((pattern) => pattern.test(text));
   const words = text.match(/[\p{L}\p{N}]+/gu) || [];
-  const sensitiveIndex = words.findIndex((word) => (
-    PRIVATE_CONTACT_FIELD_PATTERN.test(word)
-    || PRIVATE_PERSON_ATTRIBUTE_TOKEN_PATTERN.test(word)
-  ));
+  const sensitiveIndex = words.findIndex((word, index) => {
+    // Providing habitat for species describes ecology, not a person's home.
+    // Disambiguate only this local grammatical use; any other contact or
+    // personal attribute elsewhere in the input is still scanned.
+    const speciesHabitat = /^elupai[kg]\p{L}*$/iu.test(word)
+      && /^liiki\p{L}*$/iu.test(words[index - 1] || "")
+      && /^(?:pakk|loo|saa|tag)\p{L}*$/iu.test(words[index + 1] || "");
+    return (!speciesHabitat && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
+      || PRIVATE_PERSON_ATTRIBUTE_TOKEN_PATTERN.test(word);
+  });
   const hasSensitivePersonalAttribute = PRIVATE_PERSON_ATTRIBUTE_PATTERN.test(text);
   const hasPrivatePostalField = PRIVATE_POSTAL_FIELD_PATTERN.test(text);
   const textWithoutKnownOrganizations = removeKnownPublicOrganizationName(text);

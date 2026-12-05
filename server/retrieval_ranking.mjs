@@ -4,7 +4,7 @@ import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
-import { publicSourceAllowed } from "./citation-policy.mjs";
+import { officialCitationUrlEligibility, publicSourceAllowed } from "./citation-policy.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceResourceKey, sourceWitnessKey } from "./source-identity.mjs";
 import { isClimateDailyMeanQuery } from "./climate.mjs";
 import { isEelisEmajogiPublicWatercourseQuery, isEelisNaturaSiteQuery } from "./eelis.mjs";
@@ -25,12 +25,13 @@ import {
   directDirectoryDocumentIds,
   forestryIntentServiceDocumentIds,
 } from "./search_selectors.mjs";
-import { FOREST_OVERVIEW_URL } from "./search_catalogue.mjs";
+import { ADDITIONAL_OFFICIAL_SERVICE_DOCUMENTS, FOREST_OVERVIEW_URL } from "./search_catalogue.mjs";
+import { forestNavigationRequest } from "./search_navigation_policy.mjs";
 import {
   isReviewedGenericProtectedAreaConsentQuery,
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
 } from "./search_privacy_public_exceptions.mjs";
-import { compileNormalizedRootMatcher, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
+import { compileNormalizedRootMatcher, FOREST_STAND_PATTERN, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, sourceCanSupportPublicCitation, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
@@ -887,7 +888,7 @@ function serviceIntentPriority(document, {
     && roots.includes("jaat")
     && document.id === "solar-panel-end-of-life") return 5;
   if (roots.includes("uleujutusrisk") && document.id === "flood-risk-management") return 5;
-  if (roots.includes("uluk") && document.id === "wildlife-status-2025") return 5;
+  if (analysis.wildlifeReportIntent && document.id === "wildlife-status-2025") return 5;
   if (requestsForestSpatialData && document.id === "forest-spatial-data") return 6;
   if (roots.includes("loodusvaatlus") && document.id === "nature-observations") return 6;
   if ((roots.includes("meri") || roots.includes("laanemeri"))
@@ -1109,6 +1110,9 @@ function prepareCandidateScoring(query, analysis, sort, documents) {
     hasSpecificTerms: terms.some((term) => term.specific),
     primarySubjectTopic, primaryMatcher: primaryTopic ? rootMatcher(primaryTopic) : null,
     comparisonMatchers: analysis.comparedSubjects?.map(rootMatcher) || [],
+    forestHabitatMatcher: analysis.forestHabitatRelation && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
+      ? rootMatcher("elupaik")
+      : null,
     // Keep the lexical scorer's raw query roots separate from the canonical
     // coverage roots, which can add a comparison subject or language bridge.
     lexicalScore: prepareDocumentScoring(query, { normalizedQuery, rootMatcher }),
@@ -1284,8 +1288,15 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
   const forestryRestrictionMatched = !restrictedForestryKinds.length
     || restrictedForestryKinds.includes(forestryIntent?.kind)
     || (document.id === "forest-spatial-data" && scoring.serviceContext.requestsForestSpatialData);
+  // Public topics can recover a habitat link, not establish a claim. This
+  // considers no extra copied source text or answer evidence.
+  const habitatTopicMatch = scoring.forestHabitatMatcher
+    && document.sourceTier === "official"
+    && (FOREST_STAND_PATTERN.test(titleText) || FOREST_STAND_PATTERN.test(fields.coverageTags))
+    && (scoring.forestHabitatMatcher(titleText) || scoring.forestHabitatMatcher(fields.coverageTags));
   const lexicalPrimaryIntentMatched = !primaryMatcher
     || primaryMatcher(searchableText)
+    || habitatTopicMatch
     || liveService > 0
     || servicePriority >= 3
     || (!primarySubjectTopic && routePriority > 0);
@@ -1389,6 +1400,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
       && (provenIntentMatch || passageAlignment > 0 || semantic > 0
         || coveredRoots > 0 || sqlSignal > 0 || liveService > 0 || cadastreService),
     servicePriority,
+    habitatListingPriority: habitatTopicMatch ? 1 : 0,
     directMatch,
     coreCoverage,
     coherentCoverage,
@@ -1473,6 +1485,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     return right._ranking.answerEvidencePriority - left._ranking.answerEvidencePriority
       || alignmentOrder
       || right._ranking.servicePriority - left._ranking.servicePriority
+      || right._ranking.habitatListingPriority - left._ranking.habitatListingPriority
       || right._ranking.score - left._ranking.score
       || Number(left._ranking.futureDated) - Number(right._ranking.futureDated)
       || right._ranking.publishedAt - left._ranking.publishedAt
@@ -1594,6 +1607,19 @@ function ensureDirectDirectoryCandidates(query, ranked = [], available = []) {
     return true;
   });
 }
+function promoteForestNavigationCandidate(query, ranked, filters) {
+  const request = forestNavigationRequest(query);
+  if (!request?.supported || CADASTRE_PATTERN.test(query) || assessSearchQuery(query).kind !== "answerable") return ranked;
+  const reviewed = ADDITIONAL_OFFICIAL_SERVICE_DOCUMENTS.find(({ id }) => id === request.route.id);
+  if (!reviewed || !officialCitationUrlEligibility(reviewed.url).eligible) return ranked;
+  const index = ranked.findIndex((source) => source.id === reviewed.id && source.url === reviewed.url
+    && source.sourceTier === "official" && resultMatchesFilters(source, filters));
+  // Move only the already ranked, exact destination. Never fill a missing
+  // result with a catalogue substitute or promote a similarly titled page.
+  if (index <= 0) return ranked;
+  return [ranked[index], ...ranked.slice(0, index), ...ranked.slice(index + 1)];
+}
+
 
 export function rankPublicSearchCandidates(query, documents = [], {
   intentDocuments = [],
@@ -1601,11 +1627,11 @@ export function rankPublicSearchCandidates(query, documents = [], {
 } = {}) {
   const available = [...intentDocuments, ...documents];
   const forestry = ensureForestryIntentCandidates(query, rankAndDeduplicate(query, documents, rankingOptions), intentDocuments, rankingOptions);
-  const result = ensureForestSeriesCandidates(
+  const result = promoteForestNavigationCandidate(query, ensureForestSeriesCandidates(
     query,
     ensureDirectDirectoryCandidates(query, forestry.ranked, available),
     Number.isFinite(Number(rankingOptions.now)) ? Number(rankingOptions.now) : Date.now(),
-  ).filter(publicSourceAllowed);
+  ).filter(publicSourceAllowed), rankingOptions.filters);
   retainOverviewPlan(result, query, forestry.plan, rankingOptions.sort || "relevance");
   const fellingTypes = plainFellingTypeComparisonSubjects(query);
   if (fellingTypes.length) return withCurrentLawComparisonCandidates(query, result, available, rankingOptions, fellingTypes);
