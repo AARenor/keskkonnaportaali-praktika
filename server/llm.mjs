@@ -25,6 +25,7 @@ import {
 } from "./provider-policy.mjs";
 import { requestApprovedPublicHttpsJsonPost } from "./public-https.mjs";
 import { buildLlmRequest } from "./llm_prompt.mjs";
+import { parseQuoteProposals } from "./quote_anchored_partial.mjs";
 import { createUsageAccumulator, createUsageTelemetry, extractLlmBudgetUsage, extractLlmText } from "./llm_usage.mjs";
 import { validCitations } from "./llm_claim_grounding.mjs";
 import { validateGroundedAnswer } from "./llm_answer_validation.mjs";
@@ -162,6 +163,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         : draft.evidence?.kind === "broad-grounded-answer" ? "broad-qualitative" : "",
       reasoningEffort: llmReasoningEffort,
       repairDirective: options.repairDirective || "",
+      quoteAnchored: singlePassageAttempt,
     });
     const orchestrated = !singlePassageAttempt && agentOrchestrationEnabled() && evidence.length > 1;
     const requestBody = JSON.stringify(request.body);
@@ -250,6 +252,11 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         parsed = parseLlmJson(extractLlmText(payload));
       }
       const validated = validateGroundedAnswer(parsed, providerDraft, query, evidencePack);
+      // Source sentences the model offers for the one ordinary reader attempt.
+      // A missing field is normal. Keep the first reply's offer through the
+      // one repair, which asks again but must not lose it.
+      const offered = singlePassageAttempt ? parseQuoteProposals(parsed) : [];
+      const quotes = offered.length ? offered : options.priorQuotes || [];
       // A recoverable rejection is a wording problem, not a provider failure.
       // Retry once with a fixed directive and the remaining answer budget;
       // otherwise the reader waits for a long attempt that is discarded whole.
@@ -269,6 +276,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
             evidencePack,
             repairDirective: directive,
             repairDepth: repairDepth + 1,
+            priorQuotes: quotes,
             timeoutMs: repairBudgetMs,
           });
           return includePreviousUsage(continuation, telemetryForAttempt());
@@ -278,6 +286,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       return {
         answer: validated.answer,
         acceptedClaims: validated.acceptedClaims,
+        ...(quotes.length ? { quotes } : {}),
         usage_telemetry: telemetryForAttempt(),
         attempt: {
           provider: `${orchestrated ? "openai-agents" : "codex-gateway"}/${selectedModel}`,

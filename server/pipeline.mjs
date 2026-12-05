@@ -25,6 +25,7 @@ import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpac
 import { buildEvidencePack, evidencePackMatchesSources, externalModelEvidencePack, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
 import { allowsGeneralModelReading, allowsGeneralReading, citedPropositionCoverage, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { retainedImpactMissingFacets, selectRetainedImpactReading } from "./retained_impact_reading.mjs";
+import { QUOTE_LEAD, QUOTE_PARTIAL_NOTE, quoteLaneAllowsQuery, quotePackIsCurrent, selectAnchoredQuotes } from "./quote_anchored_partial.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -1212,7 +1213,9 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
   if (!reading.exact) return attachEvidenceExcerpts(noAnswer, query, pack);
   // Checked directed operands establish relevance without repeating every
   // question word. Still require the exact permitted, visible passage below.
-  if (!reading.scopedPartial && !reading.impactReading) {
+  // A quote lane reading is relevant by the model's relation judgement, which
+  // replaces the question root test here and nowhere else.
+  if (!reading.scopedPartial && !reading.impactReading && !reading.quoteAnchored) {
     try {
       assertAnswerAddressesQuery(reading.text, reading.coverageQuery);
     } catch {
@@ -1231,20 +1234,22 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
     ...draft,
     answer: {
       ...draft.answer,
-      eyebrow: reading.scopedPartial || missingFacets.length ? "Osaline vastus" : "Allikapõhine vastus",
+      eyebrow: reading.scopedPartial || reading.quoteAnchored || missingFacets.length ? "Osaline vastus" : "Allikapõhine vastus",
       intro: reading.text,
       introCitations: [source.citation],
       note: reading.reviewedDescription ? (reading.contextLimited
         ? "Euroopa juhend kirjeldab üldist teemat ega kinnita eraldi küsitud olukorda."
         : "Väljavõte on Euroopa vabatahtlikust juhendist.")
+        : reading.quoteAnchored ? [QUOTE_PARTIAL_NOTE, missingNote].filter(Boolean).join(" ")
         : reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : missingNote,
     },
   }, query, pack);
-  if (witnessed.answer.intro !== reading.text || !answerCardAnswersQuery(witnessed, query)
+  if (witnessed.answer.intro !== reading.text || (!reading.quoteAnchored && !answerCardAnswersQuery(witnessed, query))
     || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
   witnessed.evidence.openReadingCoverageQuery = reading.coverageQuery;
   if (reading.impactReading) witnessed.evidence.openImpactRetained = true;
   if (missingFacets.length) witnessed.evidence.openImpactMissingFacets = missingFacets;
+  if (reading.quoteAnchored) witnessed.evidence.quoteAnchoredPartial = true;
   return witnessed;
 }
 
@@ -1414,6 +1419,26 @@ function recoverOrdinaryReading(query, modelDraft, baseline, pack, listing, filt
       && draftMatchesListingAndFilters(candidate, listing, filters) && !checkVisible(candidate)) return candidate;
   }
   return null;
+}
+
+// A labelled partial answer made only of source sentences that the model
+// offered as quotes. The model's own wording is never displayed. The offered
+// sentences must pass the deterministic quote checks against the very pack the
+// provider saw, and the shown card must pass the same single source proof as
+// any ordinary reading. The lexical question root test is replaced here by the
+// model's relation judgement; no other check is waived.
+function composeQuoteAnchoredPartial(query, proposals, menuSources, pack, listing, filters) {
+  if (!proposals?.length || !quoteLaneAllowsQuery(query) || !quotePackIsCurrent(pack, menuSources)) return null;
+  const selected = selectAnchoredQuotes(proposals, pack, menuSources);
+  if (!selected) return null;
+  const document = menuSources.find((source) => source.citation === selected.citation);
+  const text = `${QUOTE_LEAD} ${selected.text}`;
+  const candidate = composeOrdinaryOpenReading(query, {
+    document, exact: true, quoteAnchored: true, text, passages: selected.passages, coverageQuery: query,
+  }, Number(listing?.total || 1));
+  return candidate?.evidence?.quoteAnchoredPartial === true && candidate.answer.intro === text
+    && candidate.answer.introCitations?.length === 1 && !candidate.answer.parts.length
+    && draftMatchesListingAndFilters(candidate, listing, filters) ? candidate : null;
 }
 
 function composeNumericInclusionReading(query, retained, total) {
@@ -2820,6 +2845,30 @@ async function searchWithinBudget(cleanQuery, {
       deterministicDraft = candidate;
       evidencePack = candidate.evidence.sourceEvidencePack;
       recoveredReading = true;
+      llmResult = {
+        ...llmResult,
+        answer: null,
+        acceptedClaims: [],
+        attempt: { ...llmResult.attempt, status: "degraded", reason: "local-rejected" },
+      };
+    }
+  }
+  // The same single provider reply may carry source sentences it judged
+  // relevant. They are shown only when no grounded answer was accepted and
+  // every deterministic quote check holds, as a labelled partial answer.
+  if (modelStarted && dispatched && !recoveredReading && llmResult.quotes?.length
+    && (!llmResult.answer || visibleRejected)
+    && deterministicDraft.evidence?.generalPassageReading === true
+    && cleanQuery === retrievalQuery && draft.answer?.eyebrow === NO_ANSWER_EYEBROW
+    && deterministicDraft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
+    const candidate = composeQuoteAnchoredPartial(
+      retrievalQuery, llmResult.quotes, (providerMenu?.draft || deterministicDraft).sources,
+      providerEvidencePack, searchResults, filters,
+    );
+    if (candidate) {
+      draft = candidate;
+      deterministicDraft = candidate;
+      evidencePack = candidate.evidence.sourceEvidencePack;
       llmResult = {
         ...llmResult,
         answer: null,

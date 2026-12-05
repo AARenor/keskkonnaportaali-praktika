@@ -49,6 +49,30 @@ const GROUNDED_RESPONSE_SCHEMA = {
   required: ["intro", "intro_citations", "parts"],
 };
 
+// The ordinary reader may also offer source sentences it judges relevant. The
+// server shows them only after its own checks, never the model's wording.
+const QUOTES_SCHEMA = {
+  type: "array",
+  maxItems: 2,
+  items: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      citation: { type: "integer" },
+      quote: { type: "string" },
+      relation: { type: "string", enum: ["direct", "partial", "none"] },
+    },
+    required: ["citation", "quote", "relation"],
+  },
+};
+const QUOTE_ANCHORED_RESPONSE_SCHEMA = {
+  ...GROUNDED_RESPONSE_SCHEMA,
+  properties: { ...GROUNDED_RESPONSE_SCHEMA.properties, quotes: QUOTES_SCHEMA },
+  required: [...GROUNDED_RESPONSE_SCHEMA.required, "quotes"],
+};
+
+const QUOTES_RULE = "Lisaks intro ja parts väljadele täida quotes: kuni kaks kirjet, mis ei asenda vastust. Kirje citation on evidence-kirje citation-väli. Kirje quote on ühe kuni kolme järjestikuse terve lause täpne sõna-sõnaline kopeering selle kirje content-väljast: ära muuda sõnu, käändeid, kirjavahemärke ega järjekorda, ära lühenda ega tõlgi. Kõik quote'id kokku kuni 600 märki. Kirje relation on direct, kui see lause ise vastab küsimusele või selle selgele osale, partial, kui see vastab vaid ühele küsimuse aspektile, ja none, kui see küsimusele ei vasta. Vali lause tähenduse, mitte sõnade kokkulangevuse järgi: allikas võib kasutada küsimusest teisi sõnu. Kui sobivat lauset pole või lause sisaldab arvu, õiguslikku kohustust või luba, jäta quotes tühjaks.";
+
 const GROUNDED_SYSTEM_INSTRUCTIONS = [
   "Vasta eesti keeles otse kasutaja küsimusele ja kasuta ainult kaasa antud evidence'i.",
   "Vasta kõigepealt sellele, mida kasutaja teada või teha tahab. Selgita lühidalt, millised tõendatud asjaolud vastust kannavad. Kasuta tavalisi eestikeelseid sõnu ja lühikesi lauseid, eriti kui kasutaja palub lihtsat selgitust.",
@@ -154,6 +178,7 @@ export function buildLlmRequest({
   synthesisIntent = "",
   reasoningEffort = process.env.LLM_REASONING_EFFORT,
   repairDirective = "",
+  quoteAnchored = false,
 }) {
   const queryInput = canonicalizePublicSearchQuery(query);
   if (!queryInput.ok) {
@@ -231,6 +256,7 @@ export function buildLlmRequest({
     outputContract.procedure_format = "Hoia sammud parts-väljades eraldi ja järjestatuna. Server lisab igale grounded sammule astme numbri ning role väärtuse step.";
     outputContract.max_steps = MAX_ANSWER_PARTS;
   }
+  if (quoteAnchored) outputContract.quotes_rule = QUOTES_RULE;
   const repair = String(repairDirective || "").trim().slice(0, 400);
   const user = JSON.stringify({
     evidence,
@@ -258,7 +284,7 @@ export function buildLlmRequest({
           type: "json_schema",
           name: "grounded_environment_answer",
           strict: true,
-          schema: GROUNDED_RESPONSE_SCHEMA,
+          schema: quoteAnchored ? QUOTE_ANCHORED_RESPONSE_SCHEMA : GROUNDED_RESPONSE_SCHEMA,
         },
       },
       store: false,

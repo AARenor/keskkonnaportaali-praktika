@@ -325,7 +325,7 @@ export function selectReviewedDescriptionEvidence(query, candidates, { now = Dat
   return null;
 }
 
-const CONTINUED_SCOPED_PASSAGE = /^(?:see|selle\w*|seda|sellis\w*|need|neid|neis|nende\w*|neil|neile|ta|tema|nad|nemad|seetottu|seega|niisiis|samas|samal|samuti|lisaks|aga|kuid|ent|seevastu|siiski|nii|naiteks|eelkoige)\b/u;
+export const CONTINUED_SCOPED_PASSAGE = /^(?:see|selle\w*|seda|sellis\w*|need|neid|neis|nende\w*|neil|neile|ta|tema|nad|nemad|seetottu|seega|niisiis|samas|samal|samuti|lisaks|aga|kuid|ent|seevastu|siiski|nii|naiteks|eelkoige)\b/u;
 
 // A guide can explicitly say that its general rule does not establish an
 // individual site's status. Do not treat other words from that guide as proof

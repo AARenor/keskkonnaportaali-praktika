@@ -70,6 +70,17 @@ export function guidanceEvidenceAppliesToClaim(scope, claim) {
   });
 }
 
+// The quote lane copies a source sentence without a model proof, so it needs a
+// stricter test that does not depend on the source scope: no digit, no
+// percentage, no binding or permission wording and no decision about a site.
+export function claimIsNumericOrBinding(claim) {
+  return splitTextPassages(claim).some((sentence) => {
+    const text = normalize(sentence);
+    return /\p{N}/u.test(sentence) || sentence.includes("%")
+      || bindingWording(text) || EXACT_MEASUREMENT.test(text) || siteDecision(sentence);
+  });
+}
+
 // The ordinary claim gate above stays closed to inventory law. Only the exact
 // checked definition can serve as a visible deterministic claim.
 export function visibleSourceAppliesToClaim(source, claim) {
