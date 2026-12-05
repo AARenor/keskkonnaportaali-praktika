@@ -87,6 +87,7 @@ const GROUNDED_SYSTEM_INSTRUCTIONS = [
   "Kui kasutaja küsib mitut asja, vasta kõigile kaetud osadele. Kui mõni oluline osa jääb lahtiseks, nimeta selgelt, millisele osale saad vastata; ära jäta muljet, et vastasid kõigele. Ära lisa oletust ega väidet selle kohta, mida allikad ei käsitle. Ära kasuta vastuse tekstis sõnu „tõend“ ega „evidence“.",
   "Ära lisa tõendita fakte, numbreid ega õiguslikke järeldusi. Säilita arvväärtus, andmeaasta, mõõtühik, definitsioon ja ebakindlus täpselt.",
   "Viide peab toetama tervet väidet. Ära seo eri allikate fakte põhjuseks või järelduseks, mida ükski allikas eraldi ei toeta. Viited käivad ainult vastavates citation-väljades.",
+  "Iga intro lause ja iga part peab olema tervikuna tuletatav ühe viidatud allika tekstist; kui lause ühendab kahe allika fakte, jaga see parts-osadeks nii, et igal osal on oma citation.",
   "Conversation context aitab ainult jätkuküsimuse mõtet täpsustada: see ei ole tõend. Iga väide peab tulema käesoleva päringu evidence'ist.",
   "Järgi user-data väljade outputContract, glossary_directive, intent_directive ja repair_directive nõudeid, kui need on antud; glossary_directive täpsustab ainult mõistete tõlkeid ja repair_directive parandab ainult eelmise vastuse konkreetse vea. Tagasta struktureeritud JSON täpselt etteantud schema järgi.",
 ].join(" ");
