@@ -2,6 +2,16 @@
 
 See register seob mõõtmise kindla koodiversiooni ja kontrolliga. Avalikud testpäringud on sünteetilised ega sisalda kasutajaandmeid. Vaata kõigepealt kuupäeva ja versiooni: kohalik test, ajalooline tulemus ja praegu avalikus veebis töötav versioon ei ole sama tõend.
 
+## Avalik vahekontroll versioonil 5680776, 05.12.2026
+
+[Juurutustöövoog 47464404602](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47464404602) ja Coolify kinnitasid versiooni `5680776cc70e0fec767202d1908891ff11425f6e`; Coolify olek oli `finished`. See on konkreetse väljalaske kontroll, mitte hilisemate paranduste tootmistõend.
+
+Kõik 15 otsingutööd lõpetasid ning kõik 51 küsitlust vastasid HTTP 200. Valimis ei olnud HTTP 502 vastuseid. Esimese tulemuse mediaan oli 2,771 sekundit ja lõppvastuse mediaan 5,383 sekundit. Kummaski brauserivaates sai avada kolm 12 tulemusega lehte; neljanda lehe API päring vastas HTTP 400.
+
+Arenduskomplekti kuuest tavaküsimusest ei saanud ükski täielikku tõendatud vastust, viis said kasuliku osavastuse ja ainus kontrollküsimus läbis. Pimekomplekti kuuest tavaküsimusest ei saanud ükski täielikku ega kasulikku osavastust; kahest kontrollküsimusest läbis üks. Viieteistkümnes lõppvastuses ei täheldatud uut sisulist mudelipanust. Kontrolliti 16 viidet: 15 olid esimesel lehel ja üks asukohal 25 kolmandal lehel. Nähtav ametlik viide üksi ei tähenda, et vastus vastab küsimusele.
+
+Pärast seda kontrolli leiti kohalikult, et mõnda kahesõnalist väljendit võidi pidada metsaomaniku nimeks ja päring peatati enne otsingut. Kohalikult kontrolliti ka võimalust näidata laiale puude küsimusele kitsamat Euroopa allika selgitust selgelt märgitud osavastusena. Need hilisemad muudatused ei ole ülaltoodud avaliku kontrolli tulemus ega tõenda nende tootmiskäitumist.
+
 ## Avalik metsandusotsingu lähteolukord, 05.12.2026
 
 Järgnev kirjeldab üksnes mõõdetud versiooni `d572f40d228cb701164b7c524a77513366424809`, mitte hilisemat väljalaset. Otsingu töökindlust ja vastuse sisulist kvaliteeti hinnati eraldi.
