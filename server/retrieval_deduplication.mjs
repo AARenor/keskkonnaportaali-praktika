@@ -2,7 +2,7 @@ import { sameSourceResource, sourceComparisonWitnessKey, sourceResourceKey, sour
 import { isReviewedEuForestGuideCitation } from "./citation-policy.mjs";
 import { FOREST_BALANCE_EUROSTAT_API_URL, validatedForestBalanceProjection } from "./indicators.mjs";
 import { normalize } from "./search_query_terms.mjs";
-import { sourceEvidenceEligibility } from "./source-registry.mjs";
+import { sourceCopyDerivedFromPublisher, sourceCopyWitness, sourceEvidenceEligibility } from "./source-registry.mjs";
 
 // Symbols stay inside the ranked objects and are never projected to JSON.
 // Each entry refers to an actual private corpus row, not a public result ID.
@@ -167,11 +167,29 @@ function retainedForestBalanceFields(document) {
   };
 }
 
+function isReviewedCatalogueBesideUnreviewedCopy(reviewed, alias) {
+  return (reviewed.retrieval === "reviewed-catalogue-source" || reviewed.retrieval === "official-service-directory")
+    && reviewed.freshness?.basis === "reviewed-at"
+    && sourceWitnessKey(reviewed) !== null
+    && sourceCopyDerivedFromPublisher(alias, { strict: true })
+    && sourceCopyWitness(alias).policy?.rightsReview?.status !== "reviewed";
+}
+
 function mergeDuplicate(current, candidate) {
   const currentPriority = Number(current?._ranking?.servicePriority) || 0;
   const candidatePriority = Number(candidate?._ranking?.servicePriority) || 0;
   const currentAnswerEligible = hasIndependentEvidenceCapability(current);
   const candidateAnswerEligible = hasIndependentEvidenceCapability(candidate);
+  const sameWitness = sameDisplayWitness(current, candidate);
+  if (sameWitness) {
+    const reviewed = currentAnswerEligible && isReviewedCatalogueBesideUnreviewedCopy(current, candidate) ? current
+      : candidateAnswerEligible && isReviewedCatalogueBesideUnreviewedCopy(candidate, current) ? candidate
+      : null;
+    // Sharing a URL does not give a fetched body the catalogue review. Keep
+    // the reviewed copy, identity and policy intact, including any denial
+    // attached to that copy, for the ordinary publication checks.
+    if (reviewed) return { ...reviewed, ...mergedCorpusProvenance(current, candidate) };
+  }
   const structuredCandidates = [current, candidate].filter((document) => (
     hasValidatedForestBalanceProjection(document) || hasAdapterBoundStructuredProjection(document)
   ));
@@ -185,7 +203,6 @@ function mergeDuplicate(current, candidate) {
       ? candidatePriority > currentPriority ? candidate : current
       : identityQuality(candidate) > identityQuality(current) ? candidate : current);
   const fallback = preferred === candidate ? current : candidate;
-  const sameWitness = sameDisplayWitness(current, candidate);
   // A similar title is a display-level duplicate, not proof that both records
   // have the same provenance. Keep the winning URL, summary and evidence text
   // atomic so content from page B can never be cited as page A. Field-level

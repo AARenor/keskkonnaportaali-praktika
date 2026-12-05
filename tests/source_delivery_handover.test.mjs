@@ -7,13 +7,15 @@
 //   * the model evidence pack (copied text handed to the provider),
 //   * the deterministic answer cache (a retained copy replayed later).
 //
-// Every case is synthetic and clock-injected: no network, no database, no third
-// party text. A numeric publisher max-snippet is asserted as a bound on the
-// total copied characters of one publisher result, not per field.
+// The tests run offline with synthetic records and existing reviewed catalogue
+// extracts. A publisher max-snippet bounds the total copied characters, not
+// each field.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { observeSourcePolicy, sourcePolicyBinding, sourcePolicyWitness } from "../server/source_policy.mjs";
+import { reviewedCatalogueCorpusRecords } from "../server/corpus_ingestion.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { composeCurrentWeatherObservationResponse, currentWeatherObservationFromXml } from "../server/indicators.mjs";
 import { searchEnvironmentLive, searchTimeoutFallback } from "../server/pipeline.mjs";
@@ -30,6 +32,9 @@ import {
   evidenceDocumentsFromListing,
   publicSearchListing,
 } from "../server/retrieval_listing.mjs";
+import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
+import { sourceEvidenceBinding } from "../server/source-identity.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, isEvidencePack } from "../server/evidence-pack.mjs";
 import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
 import {
@@ -415,6 +420,85 @@ test("an approved body stays deliverable when a restricted alias shares its URL"
     const packed = packedText(merged[0]).content;
     assert.match(packed, /Kinnitatud keha/u);
     assert.doesNotMatch(packed, /Piiratud keha/u);
+  }
+});
+
+test("reviewed catalogue evidence keeps its own witness beside unreviewed fetched aliases", (context) => {
+  const seed = reviewedCatalogueCorpusRecords().find((row) => row.metadata.catalogue_id === "kese-monitoring");
+  assert.ok(seed);
+  const day = 86_400_000;
+  const now = Date.parse(seed.metadata.reviewed_at) + 10 * day;
+  context.mock.method(Date, "now", () => now);
+  const stored = publicSearchItem({ ...seed, id: "501", fetched_at: new Date(now), relevance: 1 }, true);
+  const directory = officialServiceCatalogueDocuments().find(({ id }) => id === seed.metadata.catalogue_id);
+  assert.ok(directory);
+  const alias = new URL(stored.url);
+  alias.hostname = `www.${alias.hostname}`;
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  const fabricated = "Siin on kontrolliks loodud tekst, mis ei kirjelda andmestikke. ".repeat(20);
+  const policyAt = (url, text, age, directive, contentKind = "fetched-html") => {
+    const observedAt = new Date(now - age).toISOString();
+    const html = `<meta name="robots" content="${directive}"><p>${text}</p>`;
+    return observeSourcePolicy({
+      requestedUrl: url.href,
+      finalUrl: url.href,
+      observedAt,
+      contentKind,
+      bodyHash: digest(html),
+      artifactHash: digest(text),
+      robotsObservation: { status: "allowed", origin: url.origin, checkedAt: observedAt },
+      html,
+    });
+  };
+  const fetched = (age, directive = "") => {
+    const witness = policyAt(alias, fabricated, age, directive);
+    assert.equal(witness.rightsReview.status, "unreviewed");
+    const {
+      metadata: _reviewMetadata, ...shape
+    } = seed;
+    return publicSearchItem({
+      ...shape,
+      id: "502",
+      canonical_url: alias.href,
+      source_key: "official-page-hydration",
+      fetched_at: new Date(witness.observedAt),
+      relevance: 9,
+      content: fabricated,
+      summary: fabricated,
+      content_hash: digest(fabricated),
+      metadata: { source_kind: "official-page-hydration", hydrated: true, source_policy: witness },
+    }, true);
+  };
+  const stale = fetched(8 * day);
+  const fresh = fetched(1_000);
+  const copyDenied = fetched(1_000, "nosnippet");
+  assert.equal(sourceCanSupportPublicCitation(stale, { now }).eligible, false);
+  assert.equal(copyDenied.content, "");
+
+  const project = (items) => evidenceDocumentsFromListing({ items }, { now, query: seed.title });
+  for (const reviewed of [stored, directory]) {
+    const witness = sourceEvidenceBinding(reviewed);
+    for (const other of [copyDenied, stale, fresh]) {
+      for (const input of [[other, reviewed], [reviewed, other]]) {
+        const merged = deduplicateResults(input);
+        assert.deepEqual(merged.map(({ id, url }) => ({ id, url })), [{ id: reviewed.id, url: reviewed.url }]);
+        assert.deepEqual(project(merged).map(sourceEvidenceBinding), [witness]);
+      }
+      const ranked = rankPublicSearchCandidates(seed.title, [other, reviewed], { now }).slice(0, 36);
+      assert.deepEqual(project(ranked).map(sourceEvidenceBinding), [witness]);
+      assert.equal(digest(publicSearchListing({ items: ranked }).items[0].summary), digest(reviewed.summary));
+    }
+
+    // A real denial on the reviewed origin still applies to its own bytes.
+    const policy = policyAt(new URL(reviewed.url), reviewed.content || reviewed.summary, 0, "noindex", "reviewed-extract");
+    assert.equal(policy.directives.noindex, true);
+    const withdrawn = { ...reviewed, _sourcePolicy: policy, _sourcePolicyBinding: sourcePolicyBinding(policy) };
+    for (const input of [[withdrawn, fresh], [fresh, withdrawn]]) {
+      const merged = deduplicateResults(input);
+      assert.equal(merged.length, 1);
+      assert.equal(listedSummary(merged[0]), "");
+      assert.deepEqual(project(merged), []);
+    }
   }
 });
 
