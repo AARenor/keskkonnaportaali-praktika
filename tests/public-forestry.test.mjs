@@ -1383,6 +1383,7 @@ test("municipal and regional scopes fail closed without borrowing national fores
     ["Forest area in Estonia today", "forest-area"],
     ["Latest available Estonia forest area estimate", "forest-area"],
     ["How much forest is there in Estonia today?", "forest-area"],
+    ["Metsamaa pindala omandivormi järgi Eestis", "forest-ownership-share"],
   ];
   for (const [query, expectedIntent] of nationalCases) {
     assert.equal(assessSearchQuery(query).kind, "answerable", query);
@@ -1406,7 +1407,6 @@ test("municipal and regional scopes fail closed without borrowing national fores
     ["Forest area for each conservation status", "requested-breakdown-required", "query-bound-category-year-unit-value"],
     ["Forest area of privately owned forests in Estonia", "requested-breakdown-required", "query-bound-category-year-unit-value"],
     ["Forest area excluding protected forests in Estonia", "requested-breakdown-required", "query-bound-category-year-unit-value"],
-    ["Metsamaa pindala omandivormi järgi Eestis", "requested-breakdown-required", "query-bound-category-year-unit-value"],
     ["Forest area in Estonia by ownership category", "requested-breakdown-required", "query-bound-category-year-unit-value"],
     ["Forest cover in Estonia by protection class", "requested-breakdown-required", "query-bound-category-year-unit-value", "forest-covered-area"],
     ["Forest area in Estonia excluding protected forests", "requested-breakdown-required", "query-bound-category-year-unit-value"],
@@ -1456,18 +1456,24 @@ test("municipal and regional scopes fail closed without borrowing national fores
     ["Forest cover in acres", "requested-unit-conversion-required", "validated-unit-conversion", "forest-covered-area"],
     ["Forest area in square miles", "requested-unit-conversion-required", "validated-unit-conversion"],
   ]) {
-    assert.equal(forestEvidenceIntent(query)?.kind, expectedIntent, query);
+    const suppressUnsupportedOwnership = expectedReason === "requested-breakdown-required"
+      && /\b(?:omandivorm|omanikuliig)\w*/iu.test(query);
+    assert.equal(forestEvidenceIntent(query)?.kind ?? null, suppressUnsupportedOwnership ? null : expectedIntent, query);
     assert.equal(assessSearchQuery(query).reason, expectedReason, query);
     const visible = rankPublicSearchCandidates(query, directory, {
       intentDocuments: directory,
       now: NOW,
     }).slice(0, 12);
     const plan = selectAnswerEvidence(query, visible);
-    assert.equal(plan?.strong, false, query);
-    assert.equal(plan?.directDocumentId, null, query);
-    assert.deepEqual(plan?.supportingDocumentIds, [], query);
-    assert.deepEqual(plan?.navigationDocumentIds, [], query);
-    assert.deepEqual(plan?.missingEvidenceRequirements, [expectedRequirement], query);
+    if (suppressUnsupportedOwnership) {
+      assert.equal(plan, null, query);
+    } else {
+      assert.equal(plan?.strong, false, query);
+      assert.equal(plan?.directDocumentId, null, query);
+      assert.deepEqual(plan?.supportingDocumentIds, [], query);
+      assert.deepEqual(plan?.navigationDocumentIds, [], query);
+      assert.deepEqual(plan?.missingEvidenceRequirements, [expectedRequirement], query);
+    }
     const publicDraft = await searchEnvironmentLive(query, {
       deadlineAt: Date.now() + 5_000,
       searchResults: { total: visible.length, items: visible },
@@ -1731,6 +1737,26 @@ test("clearcut value judgement starts with the conditional impact evidence and a
   assert.match(draft.answer.intro, /mõju/iu);
   assert.match(draft.answer.note, /ei tõenda üldist väärtushinnangut/iu);
   assert.doesNotMatch(answerText(draft), /28,4%|16,8%|20,2%|10,4%|kaitse-eeskiri/iu);
+});
+
+test("national ownership breakdown requires its categories and cites their public source", async () => {
+  const query = "Metsamaa pindala omandivormi järgi Eestis";
+  const directory = officialServiceCatalogueDocuments();
+  const visible = rankPublicSearchCandidates(query, directory, { intentDocuments: directory, now: NOW }).slice(0, 12);
+  const plan = selectAnswerEvidence(query, visible);
+  assert.equal(plan?.kind, "forest-ownership-share");
+  assert.equal(plan?.strong, true);
+  assert.notEqual(selectAnswerEvidence(query, visible.filter((source) => source.id !== "forest-smi-2025-tables"))?.strong, true);
+  const draft = await createPortalDraft(query, {
+    deadlineAt: Date.now(),
+    searchResults: { total: visible.length, items: visible },
+  });
+  const response = publicResponse(draft);
+  const text = answerText(response);
+  assert.match(text, /2025[\s\S]*618,223[\s\S]*559,618/iu);
+  assert.match(text, /munitsipaalmaad[\s\S]*täpset osakaalu ei saa/iu);
+  assert.ok(response.sources.some((source) => source.url === "https://keskkonnaportaal.ee/sites/default/files/Teemad/Mets/SMI%20tulemused%202025/SMI%202025%20tulemused.xlsx"));
+  assert.ok(usedCitations(draft).size > 0);
 });
 
 test("public answer payload emits only cited sources and prefers claim-bound witnesses to generic summaries", async () => {

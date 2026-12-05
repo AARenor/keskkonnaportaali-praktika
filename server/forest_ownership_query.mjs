@@ -11,7 +11,7 @@ const METRIC = String.raw`(?:${SHARE} (?:eesti ${SHARE_NOUN}|${SHARE_NOUN} eesti
 const RELATION = String.raw`(?:(?:kuulub|kuulus|kuulusid) ${OWNER_DATIVE}|(?:on|oli) ${OWNER_GENITIVE} (?:omandis|valduses|kaes))`;
 const COMPARISON = String.raw`(?: (?:ja|ning) (?:(?:kui suur osa|kui palju|mitu protsenti|mis osakaal) )?(?:(?:(?:kuulub|kuulus) )?${OWNER_DATIVE}|(?:(?:on|oli) )?${OWNER_GENITIVE} (?:omandis|valduses|kaes)))?`;
 const DISTRIBUTION = String.raw`(?:milline|mis) on eesti (?:metsamaa|metsade|metsa) jaotus ${OWNER_GENITIVE} ja ${OWNER_GENITIVE} vahel`;
-const CATEGORY = String.raw`kuidas (?:jaotub|jaguneb|jaotus|jagunes) eesti (?:metsamaa|mets|metsad) (?:omandivormide|omanikuliikide) (?:jargi|kaupa|loikes)`;
+const CATEGORY = String.raw`(?:kuidas (?:jaotub|jaguneb|jaotus|jagunes) eesti (?:metsamaa|mets|metsad) (?:omandivormide|omanikuliikide) (?:jargi|kaupa|loikes)|metsamaa pindala (?:omandivormi|omandivormide|omanikuliigi|omanikuliikide) (?:jargi|kaupa|loikes) eestis)`;
 const IMPLICIT_NATIONAL_COMPARISON = String.raw`kui suur osa (?:metsamaast|metsadest) kuulub riigile ja kui suur osa (?:kuulub )?eraomanikele`;
 const NAMED_FOREST_CATEGORY = String.raw`kui palju (?:on )?(?:eestis )?(?:riigimetsa|erametsa)(?: eestis)?`;
 const FOREST_CATEGORY_SHARE = String.raw`(?:kui palju|kui suur osa|mitu protsenti) (?:eesti metsast|metsast eestis) on (?:riigimets|eramets)`;
@@ -47,7 +47,8 @@ export function hasForestOwnershipSubject(value) {
   const text = String(value || "").normalize("NFD")
     .replace(/\p{Mark}/gu, "")
     .toLocaleLowerCase("et")
-    .replace(/[^a-z0-9]+/gu, " ");
-  return /\b(?:eraomanik\w*|eraisik\w*|riigimets\w*|eramets\w*|omandivorm\w*|omanikuliik\w*|riik|riigi|riigile|riigilt)\b/u.test(text)
+    .replace(/[^a-z0-9]+/gu, " ")
+    .replace(/\briigi\s+pindala\w*\b/gu, " ");
+  return /\b(?:eraomanik\w*|eraisik\w*|riigimets\w*|eramets\w*|omandivorm\w*|omanikuli(?:ik|ig)\w*|riik|riigi|riigile|riigilt)\b/u.test(text)
     || /\b(?:fuusilis\w*|juriidilis\w*)(?: ja (?:fuusilis\w*|juriidilis\w*))? isik\w*\b/u.test(text);
 }

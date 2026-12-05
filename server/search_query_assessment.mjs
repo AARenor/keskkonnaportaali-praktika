@@ -1,5 +1,6 @@
 import { isHistoricalPeriodQuery } from "./query_historical_period.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { hasForestOwnershipSubject } from "./forest_ownership_query.mjs";
 import { asksForImpact } from "./search_evidence.mjs";
 import { isStatisticsWaterAbstractionQuery } from "./statistics.mjs";
 import {
@@ -438,15 +439,18 @@ export function assessSearchQuery(query, options = {}) {
     };
   }
   const namedMunicipalityExample = /\bnaiteks\b[\s\S]{0,35}\b(?:omavalitsus|vald|linn)\w*\b/u.test(normalized);
-  const forestAreaGeographyScope = forestryIntent
+  const ownershipBreakdown = hasForestOwnershipSubject(cleanQuery)
+    && requestsUnsupportedForestAreaBreakdown(cleanQuery);
+  const forestAreaGeographyScope = forestryIntent || ownershipBreakdown
     ? classifyForestryGeographyScope(cleanQuery)
     : null;
   const reviewedNationalBreakdown = isReviewedNationalUnsupportedForestAreaBreakdownQuestion(cleanQuery);
   const nationalForestAreaScope = ["national-default", "national-estonia"]
     .includes(forestAreaGeographyScope?.kind) || reviewedNationalBreakdown;
   if (nationalForestAreaScope
+    && forestryIntent?.kind !== "forest-ownership-share"
     && (["forest-area", "forest-covered-area", "forest-area-method"].includes(forestryIntent?.kind)
-      || reviewedNationalBreakdown)
+      || reviewedNationalBreakdown || ownershipBreakdown)
     && requestsUnsupportedForestAreaBreakdown(cleanQuery)) {
     return {
       kind: "needs-clarification",

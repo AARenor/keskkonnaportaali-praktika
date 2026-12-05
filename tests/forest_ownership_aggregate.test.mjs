@@ -5,8 +5,16 @@ import { searchEnvironmentLive } from "../server/pipeline.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { resolvePublicForestryIntent } from "../server/forestry-public.mjs";
+import { hasForestOwnershipSubject } from "../server/forest_ownership_query.mjs";
 
 const QUERY = "Kuidas jaotub Eesti metsamaa omandivormide järgi?";
+
+test("the country's total land area is not an ownership qualifier", () => {
+  const query = "Metsamaa hektarid ja osakaal riigi pindalast";
+  assert.equal(hasForestOwnershipSubject(query), false);
+  assert.equal(resolvePublicForestryIntent(query)?.kind, "forest-area");
+  assert.equal(hasForestOwnershipSubject("Metsamaa osakaal riigi omandis"), true);
+});
 
 test("national ownership categories retain the workbook scope and cited values", async () => {
   const directory = officialServiceCatalogueDocuments();
