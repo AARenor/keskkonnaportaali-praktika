@@ -400,10 +400,84 @@ function projectGeneralReading(source, query, now) {
   return window ? { copy, window } : null;
 }
 
+// A scoped applicability check above has verified each of these extracts
+// against its reviewed artifact. A URL fragment or an unscoped catalogue
+// locator alone does not establish a second page of the publication.
+function sameReviewedReadingWork(left, right) {
+  const verified = ({ source, copy }) => source.evidenceScope != null
+    && copy.binding
+    && copy.policy?.contentKind === "reviewed-extract"
+    && copy.policy.rightsReview?.status === "reviewed"
+    && copy.policy.bodyHash
+    && copy.policy.artifactHash
+    && copy.policy.artifactHash === source._contentHash;
+  return Boolean(verified(left) && verified(right)
+    && left.resource === right.resource
+    && left.source.evidenceScope === right.source.evidenceScope
+    && left.copy.policy.bodyHash === right.copy.policy.bodyHash);
+}
+
+function readingTopicContinuity(text, queryTokens) {
+  const sentences = splitTextSentences(text).map(claimTokens);
+  const matches = [...new Set(queryTokens)].filter((token) => sentences.some((sentence) => (
+    sentence.some((word) => tokensShareStem(token, word))
+  )));
+  if (matches.length < 2) return { topic: "", count: 0, total: 1 };
+  return {
+    topic: matches.join("\0"),
+    count: sentences.filter((sentence) => matches.every((token) => (
+      sentence.some((word) => tokensShareStem(token, word))
+    ))).length,
+    total: sentences.length,
+  };
+}
+
+// The list is already ranked by score and discovery order. Break an equal score
+// only inside the same verified work, and only for the same matched query terms.
+// Count full-topic sentences before their proportion so a one-sentence aside
+// cannot outrank a longer passage that stays on the topic.
+function preferredReading(candidates, queryTokens) {
+  let best = candidates[0];
+  for (let index = 1; index < candidates.length; index += 1) {
+    const candidate = candidates[index];
+    if (candidate.score !== best.score) break;
+    if (!sameReviewedReadingWork(candidate, best)) continue;
+    const left = candidate.continuity ??= readingTopicContinuity(candidate.window.text, queryTokens);
+    const right = best.continuity ??= readingTopicContinuity(best.window.text, queryTokens);
+    if (!left.topic || left.topic !== right.topic) continue;
+    if (left.count > right.count
+      || (left.count === right.count && left.count * right.total > right.count * left.total)) best = candidate;
+  }
+  return best;
+}
+
+function readingWindowsOverlap(left, right) {
+  const leftText = ` ${normalize(left.window.text)} `;
+  const rightText = ` ${normalize(right.window.text)} `;
+  const containsSentence = (text, sentence) => {
+    const normalized = normalize(sentence);
+    return normalized !== "" && text.includes(` ${normalized} `);
+  };
+  return splitTextSentences(left.window.text).some((sentence) => containsSentence(rightText, sentence))
+    || splitTextSentences(right.window.text).some((sentence) => containsSentence(leftText, sentence));
+}
+
+function readingWithinPublisherCap(candidate, selected) {
+  const sameResource = selected.filter((item) => item.resource === candidate.resource);
+  const records = [...sameResource, candidate];
+  const cap = records.reduce((limit, { copy }) => {
+    const value = copy.policy?.directives?.maxSnippetChars;
+    return Number.isInteger(value) && value >= 0 ? Math.min(limit, value) : limit;
+  }, Infinity);
+  return records.reduce((total, item) => total + item.window.text.length, 0) <= cap;
+}
+
+
 export function selectGeneralReadingSources(query, candidates, { now = Date.now() } = {}) {
   if (!allowsGeneralModelReading(query)) return [];
-  const specificRoots = allowsGeneralReading(query) ? null : queryTerms(query)
+  const additionalRoots = queryTerms(query)
     .filter((root) => !STOP_WORDS.has(root) && !["mets", "keskkond", "andmed", "lubatavus"].includes(root));
+  const specificRoots = allowsGeneralReading(query) ? null : additionalRoots;
   const queryTokens = claimTokens(query);
   const ranked = [];
   for (const [order, source] of candidates.entries()) {
@@ -422,17 +496,51 @@ export function selectGeneralReadingSources(query, candidates, { now = Date.now(
     // only for a relevant, nonbinding and nonnumerical guidance passage.
     if (source.evidenceScope === EU_FOREST_GUIDANCE_SCOPE
       && (!projected.window.rootMatches || !guidanceEvidenceAppliesToClaim(source.evidenceScope, projected.window.text))) continue;
-    ranked.push({ source, order, score: projected.window.score, witness, resource });
+    ranked.push({
+      source, order, score: projected.window.score, witness, resource,
+      copy: projected.copy, window: projected.window,
+    });
   }
-  const seen = new Set();
-  return ranked.sort((left, right) => right.score - left.score || left.order - right.order)
-    .filter(({ witness, resource }) => {
-      if (seen.has(witness) || seen.has(resource)) return false;
-      seen.add(witness);
-      seen.add(resource);
-      return true;
-    })
-    .slice(0, 3).map(({ source }) => source);
+  const groups = new Map();
+  for (const candidate of ranked.sort((left, right) => right.score - left.score || left.order - right.order)) {
+    if (!groups.has(candidate.resource)) groups.set(candidate.resource, []);
+    groups.get(candidate.resource).push(candidate);
+  }
+
+  // Every eligible publication gets its best passage before a second passage
+  // from any publication can spend a spare slot.
+  const selected = [];
+  for (const group of groups.values()) {
+    selected.push(preferredReading(group, queryTokens));
+    if (selected.length === 3) break;
+  }
+  const primaryCount = selected.length;
+  while (selected.length < 3) {
+    let best = null;
+    for (let index = 0; index < primaryCount; index += 1) {
+      const primary = selected[index];
+      const group = groups.get(primary.resource);
+      const candidates = group.filter((candidate) => (
+        sameReviewedReadingWork(primary, candidate)
+        && additionalRoots.some((root) => textHasQueryRoot(primary.window.text, root)
+          && textHasQueryRoot(candidate.window.text, root))
+        && selected.every((item) => item.resource !== candidate.resource || (
+          item.witness !== candidate.witness
+          && item.source.url !== candidate.source.url
+          && item.copy.policy.artifactHash !== candidate.copy.policy.artifactHash
+          && !readingWindowsOverlap(item, candidate)
+        ))
+        && readingWithinPublisherCap(candidate, selected)
+      ));
+      if (!candidates.length) continue;
+      const candidate = preferredReading(candidates, queryTokens);
+      if (!best || candidate.score > best.score
+        || (candidate.score === best.score && candidate.order < best.order)) best = candidate;
+    }
+    if (!best) break;
+    selected.push(best);
+  }
+  return selected.map(({ source }) => source);
 }
 
 function projectReadingEvidence(source, passages, now, { disjoint = false } = {}) {
