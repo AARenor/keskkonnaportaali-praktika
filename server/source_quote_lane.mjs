@@ -1,3 +1,4 @@
+import { extractAnswersQuery } from "./answer_coverage.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { queryNeedsFreshness } from "./corpus_query.mjs";
@@ -18,6 +19,7 @@ const DENIED_QUERY_WORDS = new Set([
   "ei", "mitte", "pole", "ainult", "uksnes", "kui", "enne", "parast", "ajal",
   "minu", "meie", "sinu", "teie", "oma", "see", "selle", "need", "nende",
 ]);
+const NEGATION_WORDS = new Set(["ei", "mitte", "pole"]);
 const CASE_ENDINGS = ["desse", "tesse", "dest", "test", "dega", "tega", "tele", "dele", "ide", "id", "ks", "lt", "st", "le", "ga", "te", "de", "d", "l", "t", "s", "e"];
 const CAUSAL_STARTS = new Set(["seetottu", "selleparast", "seeparast", "therefore", "thus"]);
 const CLAUSE_JOINS = new Set(["ja", "ning", "aga", "kuid", "voi"]);
@@ -45,6 +47,35 @@ function forms(word) {
 function sameWord(left, right) {
   const rightForms = forms(right);
   return [...forms(left)].some((form) => rightForms.has(form));
+}
+
+function negativePredicates(tokens) {
+  const predicates = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (!NEGATION_WORDS.has(tokens[index])) continue;
+    if (tokens[index] === "mitte" && tokens[index + 1] === "ei") continue;
+    let predicate = index + 1;
+    if (tokens[predicate] === "ole") predicate += 1;
+    if (!tokens[predicate]) return null;
+    predicates.push(tokens[predicate]);
+  }
+  return predicates;
+}
+
+// A query's negative action cannot be answered by an affirmative extract.
+// The requested subject and the same negative predicate must occur in one
+// clause: another sentence or a different subject cannot lend it negation.
+export function sourceCoversQuestionNegation(query, answer) {
+  const asked = words(query);
+  if (!asked.some((word) => NEGATION_WORDS.has(word))) return true;
+  const predicates = negativePredicates(asked);
+  if (!predicates?.length) return false;
+  const clauses = splitTextPassages(answer)
+    .flatMap((sentence) => sentence.split(/[,;:]|\b(?:aga|kuid|ent|ja|ning|v[õo]i)\b/iu));
+  return predicates.every((predicate) => clauses.some((clause) => {
+    if (!(negativePredicates(words(clause)) || []).some((candidate) => sameWord(predicate, candidate))) return false;
+    return extractAnswersQuery(query, clause);
+  }));
 }
 
 function appearsAsWord(word, tokens) {

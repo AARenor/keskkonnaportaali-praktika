@@ -18,7 +18,7 @@ import {
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectOpenExplanationEvidence } from "./evidence-pack.mjs";
-import { hasUnresolvedCausalLead, selectSourceQuote } from "./source_quote_lane.mjs";
+import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
 import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
@@ -1729,7 +1729,8 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
   // passage answers one only when it names the clear-cut.
   const sourceExtract = deterministicEvidence && SOURCE_EXTRACT_EYEBROWS.has(draft.answer.eyebrow);
   const fromNoticeGuide = (draft.answer.introCitations || []).some((citation) => draft.sources?.[citation - 1]?.id === "forest-notice-guidance");
-  if (sourceExtract && (!givesAskedAmount(query, text) || !namesAskedAgeClass(query, text)
+  if (sourceExtract && (!sourceCoversQuestionNegation(query, text)
+    || !givesAskedAmount(query, text) || !namesAskedAgeClass(query, text)
     || (fromNoticeGuide && !namesAskedClearcut(query, text)))) return false;
   const broadDataNavigation = draft.answer.eyebrow === "Ametlik andmeteenus";
   const metsainfoHarvestMismatch = (draft.sources || []).some((source) => source?.id === "metsainfo-hetkeseis")

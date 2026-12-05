@@ -6,7 +6,7 @@ import { searchEnvironmentLive } from "../server/pipeline.mjs";
 import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
-import { selectSourceQuote } from "../server/source_quote_lane.mjs";
+import { selectSourceQuote, sourceCoversQuestionNegation } from "../server/source_quote_lane.mjs";
 
 const documents = reviewedEuForestGuideDocuments();
 const filters = { source: "official", category: "", year: null, sort: "relevance" };
@@ -144,6 +144,22 @@ test("separate topics and unrequested conditions cannot be joined into one quote
     assert.ok(["Vastust ei leitud", "Vajan täpsustust"].includes(result.answer.eyebrow), question);
     assert.deepEqual(result.answer.introCitations, [], question);
   }
+});
+
+test("a negative source answer needs the same subject and negative action in one clause", () => {
+  const query = "Mida ei säilita metsa muld?";
+  assert.equal(sourceCoversQuestionNegation(query, "Metsa muld ei säilita plastikut."), true);
+  assert.equal(sourceCoversQuestionNegation(query, "Metsa muld säilitab süsinikku."), false);
+  assert.equal(sourceCoversQuestionNegation(query, "Metsa muld säilitab süsinikku, aga turvas ei säilita plastikut."), false);
+  assert.equal(sourceCoversQuestionNegation(query, "Metsa muld säilitab süsinikku või turvas ei säilita plastikut."), false);
+  assert.equal(sourceCoversQuestionNegation(query, "Metsa muld ei ole kuiv ja säilitab süsinikku."), false);
+  assert.equal(sourceCoversQuestionNegation("Mida säilitab metsa muld?", "Metsa muld säilitab süsinikku."), true);
+});
+
+test("a reordered negative question cannot publish an affirmative source sentence", async () => {
+  const { result } = await runJob("Mida ei säilita metsa muld?");
+  assert.ok(["Vastust ei leitud", "Vajan täpsustust"].includes(result.answer.eyebrow));
+  assert.deepEqual(result.answer.introCitations, []);
 });
 
 test("the invented fungi condition does not enter the ordinary model or quote path", async () => {
