@@ -367,6 +367,9 @@ export async function crawlPortalSearch(query, onDocuments, {
     total: first.total,
     pages,
     repeatedPages,
+    // The reported search count is not a documented count of distinct URLs or
+    // a stable, exhaustive snapshot. Successful paging cannot prove absence.
+    complete: false,
     orderedUrls: summary.occurrences,
     distinctUrls: summary.distinctUrls,
   };
@@ -460,7 +463,9 @@ export async function crawlPortalSitemap({ delayMs = 120 } = {}) {
     }
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  return { documents, pages };
+  // A short ?page= response is not a documented end-of-sitemap witness. Even
+  // well-formed XML proves only the entries present in that response.
+  return { documents, pages, complete: false };
 }
 
 export async function wikipediaDocuments() {

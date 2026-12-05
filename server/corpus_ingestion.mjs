@@ -523,12 +523,3 @@ export function isRobotsDisallowedCorpusError(error) {
   return error?.code === "CORPUS_ROBOTS_DISALLOWED"
     || error?.message === "Corpus source is disallowed by robots.txt";
 }
-export function shouldRetirePortalCatalog({
-  includeCatalog = false,
-  catalogSkipped = false,
-  authoritativeCapacityDropped = 0,
-} = {}) {
-  return Boolean(includeCatalog)
-    && !catalogSkipped
-    && Math.max(0, Math.trunc(Number(authoritativeCapacityDropped) || 0)) === 0;
-}

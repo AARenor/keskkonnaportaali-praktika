@@ -32,7 +32,6 @@ import {
 import {
   isRobotsDisallowedCorpusError,
   saveQuerySnapshot,
-  shouldRetirePortalCatalog,
   seedReviewedCatalogueDocuments,
 } from "./corpus_ingestion.mjs";
 import { normalizeCorpusQuery } from "./corpus_query.mjs";
@@ -87,16 +86,25 @@ export async function syncPortalCorpus({
       );
       runId = run.rows[0].id;
 
+      // Neither paginated feed provides a documented full-enumeration receipt.
+      // Keep old portal and hydration rows, including on apparently successful runs.
+      details.portalRetirement = {
+        sitemap: { reason: "unproven-pagination", discovered: 0, indexed: 0, capacityDropped: 0 },
+        catalog: { reason: "unproven-search-coverage", discovered: 0, indexed: 0, capacityDropped: 0 },
+      };
       let sitemapDocuments = [];
       try {
         const sitemap = await crawlPortalSitemap();
         sitemapDocuments = sitemap.documents;
         details.sitemapPages = sitemap.pages;
         totals.discovered += sitemapDocuments.length;
+        details.portalRetirement.sitemap.discovered = sitemapDocuments.length;
         const sitemapUpsert = await upsertDocuments(client, sitemapDocuments, runId);
         totals.indexed += sitemapUpsert.indexed;
         totals.capacityDropped += sitemapUpsert.capacityDropped;
         details.authoritativeCapacityDropped += sitemapUpsert.capacityDropped;
+        details.portalRetirement.sitemap.indexed = sitemapUpsert.indexed;
+        details.portalRetirement.sitemap.capacityDropped = sitemapUpsert.capacityDropped;
       } catch (error) {
         // The portal is the primary mirror, not the only scrapeable source.
         // A temporary portal outage must not abort official sitemap refreshes.
@@ -142,15 +150,17 @@ export async function syncPortalCorpus({
       onProgress?.({ stage: "sitemap", discovered: totals.discovered, indexed: totals.indexed });
 
       let catalogUrls = [];
-      let catalogSkipped = false;
       if (includeCatalog) {
         try {
           const catalog = await crawlPortalSearch("", async (documents, page) => {
             totals.discovered += documents.length;
+            details.portalRetirement.catalog.discovered += documents.length;
             const catalogUpsert = await upsertDocuments(client, documents, runId);
             totals.indexed += catalogUpsert.indexed;
             totals.capacityDropped += catalogUpsert.capacityDropped;
             details.authoritativeCapacityDropped += catalogUpsert.capacityDropped;
+            details.portalRetirement.catalog.indexed += catalogUpsert.indexed;
+            details.portalRetirement.catalog.capacityDropped += catalogUpsert.capacityDropped;
             onProgress?.({ stage: "catalog", page: page + 1, discovered: totals.discovered, indexed: totals.indexed });
           });
           details.catalogTotal = catalog.total;
@@ -161,7 +171,6 @@ export async function syncPortalCorpus({
           // keeping the sitemap public. Respect that policy, keep the sitemap
           // and seed-query data, and do not fail the whole synchronization.
           if (!isRecoverablePortalSearchError(error)) throw error;
-          catalogSkipped = true;
           details.catalogSkipped = isRobotsDisallowedCorpusError(error) ? "robots-disallowed" : "source-unavailable";
         }
       }
@@ -247,28 +256,6 @@ export async function syncPortalCorpus({
         details.pdfErrorCategories[category] = Number(details.pdfErrorCategories[category] || 0) + count;
       }
       details.hydrationSkipped = totals.skipped;
-
-      // Only a fully completed catalogue run is authoritative enough to retire
-      // disappeared portal records. Failed/partial runs never hide old data.
-      if (shouldRetirePortalCatalog({
-        includeCatalog,
-        catalogSkipped,
-        authoritativeCapacityDropped: details.authoritativeCapacityDropped,
-      })) {
-        const retired = await withCorpusCapacityTransaction(client, () => client.query(`
-          UPDATE practice_corpus_documents
-          SET is_available = FALSE
-          WHERE source_key IN ('portal-sitemap', 'portal-catalog', 'official-page-hydration')
-            AND (
-              canonical_url LIKE 'https://keskkonnaportaal.ee/%'
-              OR canonical_url LIKE 'https://www.keskkonnaportaal.ee/%'
-            )
-            AND last_seen_run IS DISTINCT FROM $1
-            AND is_available = TRUE
-        `, [runId]));
-        details.unavailableMarked = retired.rowCount;
-        if (retired.rowCount) corpusListingWindows.clear({ sourcePolicyChanged: true });
-      }
 
       // Only a complete, fully persisted sitemap can prove a page disappeared.
       // Failed or partial discovery can still leave useful rows from other hosts.

@@ -30,7 +30,6 @@ import {
   limitOfficialDiscoveryDocuments,
   normalizeOfficialDiscoveryDocuments,
   reviewedCatalogueCorpusRecords,
-  shouldRetirePortalCatalog,
 } from "../server/corpus_ingestion.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import {
@@ -333,23 +332,6 @@ test("capacity rejection preserves only existing document liveness", () => {
   assert.deepEqual(plan.admittedDocuments, []);
   assert.deepEqual(plan.livenessOnlyUrls, [existingUrl]);
   assert.equal(plan.capacityDropped, 2);
-});
-
-test("authoritative portal retirement is suppressed only by truncated portal discovery", () => {
-  assert.equal(shouldRetirePortalCatalog({ includeCatalog: true }), true);
-  assert.equal(shouldRetirePortalCatalog({
-    includeCatalog: true,
-    authoritativeCapacityDropped: 1,
-  }), false);
-  assert.equal(shouldRetirePortalCatalog({
-    includeCatalog: false,
-    authoritativeCapacityDropped: 0,
-  }), false);
-  assert.equal(shouldRetirePortalCatalog({
-    includeCatalog: true,
-    catalogSkipped: true,
-    authoritativeCapacityDropped: 0,
-  }), false);
 });
 
 test("hydration commits only when the locked post-update capacity counter stays below the byte ceiling", async () => {
