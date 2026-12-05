@@ -3,7 +3,7 @@ import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjectCoverage } from "./comparison_query.mjs";
 import { evidencePackMatchesSources } from "./evidence-pack.mjs";
 import { sourceEvidenceBinding } from "./source-identity.mjs";
-import { guidanceEvidenceAppliesToClaim } from "./source_applicability.mjs";
+import { visibleSourceAppliesToClaim } from "./source_applicability.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS } from "./source-registry.mjs";
 import { answersAskedHectares, extractAnswersQuery } from "./answer_coverage.mjs";
 import { claimTokens, safeSemanticInference, sameAuthorizationScope, tokensShareStem } from "./llm_claim_grounding.mjs";
@@ -824,7 +824,7 @@ function rebindSupportedCitations(citations, supports, propositionUnits = []) {
 function applicableWitnesses(citations, sourcesByCitation, claim) {
   return citations
     .map((citation) => sourcesByCitation.get(citation))
-    .filter((source) => source?.evidenceExcerpt && guidanceEvidenceAppliesToClaim(source.evidenceScope, claim))
+    .filter((source) => source?.evidenceExcerpt && visibleSourceAppliesToClaim(source, claim))
     .map((source) => source.evidenceExcerpt);
 }
 
@@ -846,7 +846,7 @@ function visibleClaimCitations(claim, sourcesByCitation, query) {
     .filter((text) => text.trim() && !/^(?:jah|ei|yes|no)[.!?]$/iu.test(text.trim()))
     .map((text) => ({ text, relationshipText: text }));
   const applicable = claim.citations.filter((citation) => (
-    guidanceEvidenceAppliesToClaim(sourcesByCitation.get(citation)?.evidenceScope, claim.text)
+    visibleSourceAppliesToClaim(sourcesByCitation.get(citation), claim.text)
   ));
   return rebindSupportedCitations(applicable, supports, propositionUnits);
 }
@@ -895,7 +895,7 @@ function claimHasVisibleWitnessInDraft(draft, claim) {
   const wanted = new Set(claim.citations.map(Number));
   const witnesses = (draft.sources || [])
     .filter((source) => wanted.has(Number(source.citation))
-      && guidanceEvidenceAppliesToClaim(source.evidenceScope, claim.text))
+      && visibleSourceAppliesToClaim(source, claim.text))
     .map((source) => source.evidenceExcerpt || "")
     .filter(Boolean);
   return witnesses.length > 0

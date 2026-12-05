@@ -15,9 +15,10 @@ import { composeClimateDailyMeanResponse } from "./climate.mjs";
 import {
   hydrateOfficialDocuments,
 } from "./integrations.mjs";
+import { selectInventoryReadings } from "./inventory_reading.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, isCausalModalQuestion } from "./llm_answer_validation.mjs";
-import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence } from "./evidence-pack.mjs";
+import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
 import { openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
@@ -631,12 +632,17 @@ function composePracticalGuidance(query, retrievalQuery, documents, guidance, to
     ...(claims.length < guidance.claims.length ? ["osa allika teabest ei ole kontrollitava väljavõttega kaetud"] : []),
   ])];
   // Advice is not a source quotation. Keep it separate from factual claims and
-  // only show it while its own independently witnessed fact remains present.
+  // show it only while every named, independently witnessed fact remains present.
   const suggestions = (Array.isArray(guidance.suggestions) ? guidance.suggestions : [])
     .flatMap((suggestion) => {
-      const claim = claims.find((item) => item.kind === suggestion?.claimKind);
+      const kinds = Array.isArray(suggestion?.claimKinds) ? suggestion.claimKinds : [suggestion?.claimKind];
+      if (!kinds.length || kinds.some((kind) => typeof kind !== "string" || !kind)
+        || new Set(kinds).size !== kinds.length) return [];
+      const matched = kinds.map((kind) => claims.find((item) => item.kind === kind));
+      if (matched.some((claim) => !claim)) return [];
+      const claimWitnesses = matched.map((claim) => ({ claimText: claim.text, citation: claim.citations[0] }));
       const text = String(suggestion?.text || "").trim();
-      return claim && text ? [{ text, claimText: claim.text, citation: claim.citations[0] }] : [];
+      return text ? [{ text, ...claimWitnesses[0], ...(claimWitnesses.length > 1 ? { claimWitnesses } : {}) }] : [];
     })
     .slice(0, 3);
   const note = suggestions.map((suggestion) => suggestion.text).join(" ");
@@ -745,14 +751,23 @@ export function retainWitnessedSuggestions(draft, query) {
     { text: answer.intro, citations: answer.introCitations || [] },
     ...(answer.parts || []),
   ];
+  const now = Date.now();
   const kept = suggestions.filter((suggestion) => {
-    const source = (draft.sources || []).find((item) => item.citation === suggestion.citation);
-    return fields.some((field) => field.text === suggestion.claimText && field.citations?.includes(suggestion.citation))
-      && source && sourceCanSupportPublicCitation(source, { now: Date.now() }).eligible
-      && claimHasVisibleWitness(suggestion.claimText, [source.evidenceExcerpt || ""], suggestion.claimText, query);
+    const witnesses = suggestion.claimWitnesses === undefined ? [suggestion] : suggestion.claimWitnesses;
+    return Array.isArray(witnesses) && witnesses.length > 0 && witnesses.every((witness) => {
+      const sources = (draft.sources || []).filter((item) => item.citation === witness.citation);
+      const source = sources.length === 1 ? sources[0] : null;
+      return fields.some((field) => field.text === witness.claimText && field.citations?.includes(witness.citation))
+        && source && sourceCanSupportPublicCitation(source, { now }).eligible
+        && (suggestion.claimWitnesses === undefined || !source._lawSection || currentForestLawSectionMatches(source, { now }))
+        && claimHasVisibleWitness(witness.claimText, [source.evidenceExcerpt || ""], witness.claimText, query);
+    });
   }).map((suggestion) => suggestion.text).join(" ");
   if (kept === original) return draft;
-  return { ...draft, answer: { ...answer, note: String(answer.note || "").replace(original, kept).trim() } };
+  const note = String(answer.note || "");
+  // A later projection can truncate the note. If the original advice is no
+  // longer intact, do not leave a fragment after one of its witnesses fails.
+  return { ...draft, answer: { ...answer, note: note.includes(original) ? note.replace(original, kept).trim() : "" } };
 }
 
 function fellingComparisonGap(subjects, supportedKinds, asksPurpose) {
@@ -1138,17 +1153,18 @@ function descriptiveModelCandidate(query, documents) {
 function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
   if (!reading) return null;
   const draft = composeSearchResponse(query, [...preceding, reading.document], {
-    answerable: true, evidenceKind: "broad-grounded-answer", total,
+    answerable: true, evidenceKind: reading.reviewedDescription ? "reviewed-open-description" : "broad-grounded-answer", total,
   });
   const source = draft.sources.at(-1);
   const pack = buildEvidencePack({
     query,
     sources: draft.sources,
     plan: {
-      kind: "ordinary-open-reading",
-      requiredRoles: ["open-passage"],
+      kind: reading.reviewedDescription ? "reviewed-open-description" : "ordinary-open-reading",
+      requiredRoles: reading.reviewedDescription ? ["subject", "open-passage"] : ["open-passage"],
       requiredOnly: true,
       roleWitnesses: {
+        ...(reading.reviewedDescription ? { subject: { documentId: source.id, ...sourceEvidenceBinding(source), passages: [reading.subject] } } : {}),
         "open-passage": {
           documentId: source.id,
           ...sourceEvidenceBinding(source),
@@ -1178,13 +1194,71 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
       eyebrow: reading.scopedPartial ? "Osaline vastus" : "Allikapõhine vastus",
       intro: reading.text,
       introCitations: [source.citation],
-      note: reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : "",
+      note: reading.reviewedDescription ? (reading.contextLimited
+        ? "Euroopa juhend kirjeldab üldist teemat ega kinnita eraldi küsitud olukorda."
+        : "Väljavõte on Euroopa vabatahtlikust juhendist.")
+        : reading.scopedPartial ? "Üldine lähenemine vabatahtlikust juhendist. Väljavõte ei määra konkreetse ala kaitsevõtteid." : "",
     },
   }, query, pack);
   if (witnessed.answer.intro !== reading.text || !answerCardAnswersQuery(witnessed, query)
     || !answerClaimsHaveVisibleWitnesses(witnessed)) return attachEvidenceExcerpts(noAnswer, query, pack);
   witnessed.evidence.openReadingCoverageQuery = reading.coverageQuery;
   return witnessed;
+}
+
+function composeInventoryReading(query, retained, total) {
+  const readings = selectInventoryReadings(query, retained);
+  if (!readings.length) return null;
+  const kind = "scoped-inventory-reading";
+  const draft = composeSearchResponse(query, readings.map(({ document }) => document), { answerable: true, evidenceKind: kind, total });
+  const pack = buildEvidencePack({
+    sources: draft.sources,
+    query,
+    plan: {
+      kind,
+      requiredOnly: true,
+      requiredRoles: readings.map(({ role }) => role),
+      roleWitnesses: Object.fromEntries(readings.map(({ role, text }, index) => {
+        const source = draft.sources[index];
+        return [role, { documentId: source.id, ...sourceEvidenceBinding(source), passages: [text] }];
+      })),
+    },
+  });
+  if (!evidencePackMatchesSources(pack, draft.sources) || pack.entries.length !== readings.length) return null;
+  // Two general witnesses do not establish an effect for a particular species
+  // or site. Keep the scope of the ecological reading even with both roles.
+  const partial = readings.some((reading) => reading.partial);
+  draft.answer = {
+    ...draft.answer,
+    eyebrow: partial ? "Osaline vastus" : "Allikapõhine vastus",
+    intro: readings[0].text,
+    introCitations: [1],
+    parts: readings.slice(1).map(({ text }, index) => ({ title: "", text, citations: [index + 2] })),
+    note: !partial ? "" : readings[0].role === "inventory-definition"
+      ? "See määratlus ei selgita ökoloogilist mõju."
+      : "Juhend kirjeldab metsakihtide üldist rolli. Allikad ei näita, kuidas muutub kindla liigi elupaik või mis juhtub konkreetsel metsaalal.",
+  };
+  draft.evidence = { ...draft.evidence, intentTemplate: true, sourceEvidencePack: pack };
+  const checked = finalizeVisibleAnswerWitnesses(draft, query, pack);
+  return checkedInventoryReading(checked, query) ? checked : null;
+}
+
+function checkedInventoryReading(draft, query) {
+  if (draft.evidence?.kind !== "scoped-inventory-reading") return false;
+  const pack = draft.evidence.sourceEvidencePack;
+  if (!evidencePackMatchesSources(pack, draft.sources)) return false;
+  const readings = selectInventoryReadings(query, draft.sources);
+  const claims = [
+    { text: draft.answer?.intro, citations: draft.answer?.introCitations },
+    ...(draft.answer?.parts || []),
+  ];
+  return readings.length > 0 && readings.length === claims.length
+    && readings.every(({ role, document, text }, index) => {
+      const witness = pack.roleWitnesses[role];
+      return witness?.witnessKey === sourceWitnessKey(document) && witness.passages.length === 1
+        && witness.passages[0] === text && claims[index].text === text
+        && claims[index].citations?.length === 1 && claims[index].citations[0] === document.citation;
+    }) && answerClaimsHaveVisibleWitnesses(draft);
 }
 
 function composeGeneralPassageReading(query, listing, total) {
@@ -1849,6 +1923,15 @@ export async function createPortalDraft(query, {
     && !String(finalized.evidence?.kind || "").startsWith("structured-")
     && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
     && statesAskedTime(query, "")) {
+    const pageSize = Number.isInteger(listing?.pageSize) && listing.pageSize > 0 ? listing.pageSize : 12;
+    const retained = (listing?.evidenceCandidates || listing?.items || []).slice(0, pageSize * 3)
+      .filter((source) => !QUERY_BOUND_ADAPTER_RETRIEVALS.has(source.retrieval)
+        && resultMatchesFilters(source, listing?.appliedFilters || {}));
+    const description = selectReviewedDescriptionEvidence(query, retained);
+    const described = description && composeOrdinaryOpenReading(query, description, Number(listing.total || 0));
+    if (described && described.answer.eyebrow !== NO_ANSWER_EYEBROW) return described;
+    const inventory = composeInventoryReading(query, retained, Number(listing.total || 0));
+    if (inventory) return inventory;
     const reading = composeGeneralPassageReading(query, listing, Number(listing.total || 0));
     if (reading) return reading;
   }
@@ -1887,6 +1970,22 @@ function checkedNarrowExplanation(draft, query) {
   return selected?.passage === draft.answer.intro ? alignment : null;
 }
 
+function checkedReviewedDescription(draft, query) {
+  if (draft.evidence?.kind !== "reviewed-open-description" || draft.answer?.parts?.length) return false;
+  const pack = draft.evidence.sourceEvidencePack;
+  if (!evidencePackMatchesSources(pack, draft.sources)) return false;
+  const subject = pack.roleWitnesses.subject;
+  const passage = pack.roleWitnesses["open-passage"];
+  if (!subject || !passage || subject.documentId !== passage.documentId) return false;
+  const source = draft.sources.find((item) => item.id === subject.documentId);
+  const reading = source && selectReviewedDescriptionEvidence(query, [source]);
+  return Boolean(reading && draft.answer.intro === reading.text
+    && draft.answer.introCitations?.length === 1 && draft.answer.introCitations[0] === source.citation
+    && JSON.stringify(subject.passages) === JSON.stringify([reading.subject])
+    && JSON.stringify(passage.passages) === JSON.stringify(reading.passages)
+    && answerClaimsHaveVisibleWitnesses(draft));
+}
+
 function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } = {}) {
   if (!draft.answer?.intro || draft.answer.eyebrow === NO_ANSWER_EYEBROW) return true;
   const compoundValidation = draft.evidence?.compoundValidation;
@@ -1894,6 +1993,8 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
     && compoundValidation.answer === JSON.stringify(draft.answer)
     && compoundValidation.clarification === draft.clarification
     && answerClaimsHaveVisibleWitnesses(draft)) return true;
+  if (deterministicEvidence && checkedReviewedDescription(draft, query)) return true;
+  if (deterministicEvidence && checkedInventoryReading(draft, query)) return true;
   const intro = String(draft.answer.intro);
   const text = answerCardText(draft);
   if (!openAnswerRelationMatches(query, text)) return false;

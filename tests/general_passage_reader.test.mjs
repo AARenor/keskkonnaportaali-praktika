@@ -7,7 +7,7 @@ import test from "node:test";
 import { reviewedCatalogueCorpusRecords } from "../server/corpus_ingestion.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { acceptedClaim, deliveredOutcome } from "../server/delivered-outcome.mjs";
-import { buildEvidencePack, selectOrdinaryOpenEvidence } from "../server/evidence-pack.mjs";
+import { buildEvidencePack, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "../server/evidence-pack.mjs";
 import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
@@ -312,6 +312,182 @@ test("a practical protection question keeps its checked, scoped advice", async (
   assert.match(result.answer.intro, /metsamajandamisalaste kaitsemeetmetega/u);
   assert.match(result.answer.note, /vabatahtlik/u);
   assert.equal(result.sources.find(({ citation }) => result.answer.introCitations.includes(citation))?.url, guide.url);
+});
+
+test("a retained guide identifies and cites its own nonbinding trait examples", async () => {
+  const query = "Milliste tunnustega puud võivad olla metsas elupaigapuud?";
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  const { result, calls, listing } = await run(query, [guide]);
+  assert.equal(calls, 0);
+  assert.equal(listing.evidenceCandidates[0]?.id, guide.id);
+  assert.equal(result.answer.eyebrow, "Osaline vastus");
+  assert.match(result.answer.intro, /elupaigapuud/iu);
+  assert.match(result.answer.intro, /suur ümbermõõt/u);
+  assert.match(result.answer.intro, /tühimike ja õõnsuste olemasolu/u);
+  const source = result.sources.find(({ citation }) => result.answer.introCitations.includes(citation));
+  assert.equal(source?.url, guide.url);
+  assert.match(source.evidenceExcerpt, /elupaigapuud/u);
+  assert.match(source.evidenceExcerpt, /tühimike ja õõnsuste olemasolu/u);
+  const draft = await createPortalDraft(query, { searchResults: listing, deadlineAt: Date.now() + 8_000 });
+  const subject = draft.evidence.sourceEvidencePack.roleWitnesses.subject;
+  const description = draft.evidence.sourceEvidencePack.roleWitnesses["open-passage"];
+  assert.equal(subject.documentId, guide.id);
+  assert.equal(description.documentId, guide.id);
+  assert.deepEqual(subject.passages, ["elupaigapuud"]);
+  for (const paraphrase of [query, "Kuidas elupaigapuud ära tunda?", "Elupaigapuu tunnused"]) {
+    const jobAnswer = await runAnswerJob(paraphrase, [guide], async () => assert.fail("a reviewed description needs no model"));
+    assert.equal(jobAnswer.answer.intro, result.answer.intro, paraphrase);
+    assert.equal(jobAnswer.sources.find(({ citation }) => jobAnswer.answer.introCitations.includes(citation))?.url, guide.url);
+  }
+  assert.doesNotMatch(source.evidenceExcerpt, /tuleb struktuurilise mitmekesisuse tagamiseks säilitada/u);
+});
+
+test("trait evidence is not transferred across an intervening referent", async () => {
+  const query = "Milliste tunnustega puud võivad olla metsas elupaigapuud?";
+  for (const content of [
+    "Üks struktuur on elupaigapuud. Metsas elavad linnud. Neil lindudel on füüsilised omadused. Näiteks on neile omane: suured tiivad ja pikk saba.",
+    "Üks struktuur on elupaigapuud. Neil puudel on erilised omadused, kuid linnud neid söövad. Näiteks on neile omane: suured tiivad ja pikk saba.",
+  ]) {
+    const unrelated = fetchedCopy(article, { content });
+    assert.equal(selectReviewedDescriptionEvidence(query, [unrelated]), null);
+    const result = await runAnswerJob(query, [unrelated], async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }));
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+    assert.deepEqual(result.answer.introCitations, []);
+  }
+});
+
+test("a different subject and source description can be answered", async () => {
+  const query = "Mis ülesandeid täidavad seened metsamullas?";
+  const source = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-24");
+  const distractor = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  assert.equal(selectReviewedDescriptionEvidence(query, [distractor]), null);
+  const result = await runAnswerJob(query, [distractor, source], async () => assert.fail("a reviewed description needs no model"));
+  assert.equal(result.answer.eyebrow, "Osaline vastus");
+  assert.match(result.answer.intro, /seened/iu);
+  assert.match(result.answer.intro, /sümbiontide, lagundajate ja patogeenidena/u);
+  assert.match(result.answer.note, /ega kinnita eraldi küsitud olukorda/u);
+  assert.equal(result.sources.find(({ citation }) => result.answer.introCitations.includes(citation))?.url, source.url);
+});
+
+test("reviewed descriptions do not transfer a subgroup modifier to the broader subject", async () => {
+  const source = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-24");
+  for (const query of [
+    "Mis ülesandeid täidavad patogeenidena toimivad seened metsaökosüsteemides?",
+    "Mis ülesandeid täidavad seened patogeenidena metsaökosüsteemides?",
+    "Mis ülesandeid täidavad seened metsatulekahjus?",
+    "Mis ülesandeid täidavad seened metsatööstuses?",
+  ]) {
+    assert.equal(selectReviewedDescriptionEvidence(query, [source]), null, query);
+    const result = await runAnswerJob(query, [source], async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }));
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud", query);
+    assert.deepEqual(result.answer.introCitations, []);
+  }
+});
+
+test("the public job rejects a model claim that transfers broad roles to a subgroup", async () => {
+  const query = "Mis ülesandeid täidavad patogeenidena toimivad seened metsaökosüsteemides?";
+  const source = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-24");
+  let calls = 0;
+  let validation;
+  const result = await runAnswerJob(query, [source], async (modelQuery, draft, { evidencePack }) => {
+    calls += 1;
+    validation = validateGroundedAnswer({
+      intro: "Patogeenidena toimivad seened täidavad metsaökosüsteemides ülesandeid sümbiontide ja lagundajatena.",
+      intro_citations: [1], parts: [],
+    }, draft, modelQuery, evidencePack);
+    return { ...validation, attempt: { status: validation.answer ? "ready" : "degraded", reason: validation.rejectionReason || "none" } };
+  });
+  assert.equal(calls, 1);
+  assert.equal(validation?.answer, null);
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("reviewed description metadata cannot relabel a nearby different subject", async () => {
+  const query = "Kuidas elupaigapuud ära tunda?";
+  const source = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-24");
+  const forged = { ...source, descriptiveFacts: [{ subject: "elupaigapuud", spans: source.descriptiveFacts[0].spans }] };
+  assert.equal(selectReviewedDescriptionEvidence(query, [source]), null);
+  assert.equal(selectReviewedDescriptionEvidence(query, [forged]), null);
+  const result = await runAnswerJob(query, [forged], async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }));
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("trait reading withholds denied copy, duties and exact numeric claims", async () => {
+  const query = "Milliste tunnustega puud võivad olla metsas elupaigapuud?";
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  for (const source of [
+    fetchedCopy(guide, { directive: "nosnippet" }),
+    fetchedCopy(guide, { directive: "max-snippet:150" }),
+    fetchedCopy(article, { scope: "not-applicable", content: "Üks struktuur on elupaigapuud. Neil puudel on erilised omadused. Näiteks on neile omane: suur ümbermõõt ja tühimikud." }),
+    { ...fetchedCopy(guide), freshness: { maxAgeMs: 1 } },
+    fetchedCopy(article, { content: "Üks struktuur on elupaigapuud. Neil puudel on erilised omadused. Näiteks on neile omane: tuleb säilitada kõik puud." }),
+    fetchedCopy(article, { content: "Üks struktuur on elupaigapuud. Neil puudel on erilised omadused. Näiteks on neile omane: läbimõõt on 50 sentimeetrit." }),
+  ]) {
+    assert.equal(selectReviewedDescriptionEvidence(query, [source]), null);
+    const result = await runAnswerJob(query, [source], async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }));
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+    assert.deepEqual(result.answer.introCitations, []);
+  }
+});
+
+test("trait evidence keeps the asked context and precision boundaries", () => {
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  for (const query of [
+    "Milliste tunnustega puud võivad olla Harjumaal elupaigapuud?",
+    "Milliste tunnustega puud võivad olla öösel elupaigapuud?",
+    "Milliste tunnustega puud võivad olla minu metsas elupaigapuud?",
+    "Milliste tunnustega puud võivad olla seaduse järgi elupaigapuud?",
+    "Milliste tunnustega puud võivad olla metsas 5 elupaigapuud?",
+    "Milliste tunnustega puud võivad olla elupaigapuud ja okaspuud?",
+    "Milline on elupaigapuude roll metsas?",
+    "Kuidas tundlikud elupaigapuud ära tunda?",
+    "Kuidas tunnuslikud elupaigapuud ära tunda?",
+    "Kuidas kirjeldatud elupaigapuud ära tunda?",
+    "Kuidas iseloomulikud elupaigapuud ära tunda?",
+  ]) assert.equal(selectReviewedDescriptionEvidence(query, [guide]), null, query);
+});
+
+test("trait subject and description must be from the same source", () => {
+  const query = "Milliste tunnustega puud võivad olla metsas elupaigapuud?";
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  const other = fetchedCopy(article, { content: "Üks struktuur on elupaigapuud. Neil puudel on erilised omadused. Näiteks on neile omane: suur ümbermõõt ja tühimikud." });
+  const sources = [{ ...guide, citation: 1 }, { ...other, citation: 2 }];
+  const reading = selectReviewedDescriptionEvidence(query, [guide]);
+  const pack = buildEvidencePack({ sources, query, plan: {
+    kind: "reviewed-open-description", requiredRoles: ["subject", "open-passage"], requiredOnly: true,
+    roleWitnesses: {
+      subject: { documentId: other.id, passages: [reading.subject] },
+      "open-passage": { documentId: guide.id, passages: reading.passages },
+    },
+  } });
+  assert.equal(pack.complete, false);
+});
+
+test("trait reading cannot reach beyond the retained three-page window", async () => {
+  const query = "Milliste tunnustega puud võivad olla metsas elupaigapuud?";
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  const denied = fetchedCopy(guide, { directive: "nosnippet" });
+  const retained = Array.from({ length: 36 }, () => denied);
+  const listing = { total: 37, page: 1, pageSize: 12, items: retained.slice(0, 12),
+    evidenceCandidates: [...retained, guide], appliedFilters: filters };
+  const result = await searchEnvironmentLive(query, {
+    deadlineAt: Date.now() + 8_000, searchResults: listing, useCache: false, retainRequest: false,
+    recordSearch: async () => ({ status: "disabled" }),
+    generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }),
+  });
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("a related passage cannot answer an unsupported question qualifier", async () => {
+  const query = "Miks aitavad eri kõrgusega puud metsas elurikkust hoida?";
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-23");
+  const { result, validation } = await run(query, [guide], "Eri kõrgusega puud aitavad metsas elurikkust hoida, sest pakuvad ainulaadseid mikroelupaiku.", undefined, undefined, guide.url);
+  assert.equal(validation?.answer, null);
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
 });
 
 test("invented details and citations outside the retained evidence never become answers", async () => {

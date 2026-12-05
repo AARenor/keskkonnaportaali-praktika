@@ -9,7 +9,14 @@ import {
   resetForestLawsForTests,
   topicalLawSection,
 } from "../server/law-texts.mjs";
+import { streamListingThenAnswer } from "../server/http-stream.mjs";
+import { prepareInventoryTerminology } from "../server/inventory_terminology.mjs";
+import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
+import { publicSearchListing } from "../server/retrieval_listing.mjs";
+import { analyzePublicSearchQuery } from "../server/search_query_assessment.mjs";
 import { sourceResourceKey, sourceWitnessKey } from "../server/source-identity.mjs";
 import { sourceCanSupportPublicCitation } from "../server/source-registry.mjs";
 
@@ -115,6 +122,152 @@ test("inventory definitions do not flow through ordinary legal shortcuts and go 
     const replacement = inventory(currentForestLawDocuments({ now: now + 120_000 })).find(({ id }) => id.endsWith("-para11"));
     assert.match(replacement.url, /201012027005#para11$/u);
     assert.match(replacement.content, /suurima mõõdetud tagavaraga/u);
+  } finally {
+    resetForestLawsForTests();
+  }
+});
+
+test("checked inventory terminology finds both ecological and descriptive links", async (t) => {
+  resetForestLawsForTests();
+  try {
+    const now = Date.now();
+    await refreshForestLaws({ ...feed(), now });
+    const documents = officialServiceCatalogueDocuments();
+    for (const [query, expected] of [
+      ["Miks aitavad eri kõrgusega puud metsas elurikkust hoida?", "eu-forest-guide-page-15"],
+      ["Miks on elurikkusele hea, kui metsas on korraga madalamaid ja kõrgemaid puid?", "eu-forest-guide-page-15"],
+      ["Kuidas nimetatakse puistus sama liigi, ühise tekkeviisi ja sama vanusega puude rühma?", `${INVENTORY_PREFIX}para7lg6`],
+      ["Kuidas nimetatakse puistus kasvukohale majanduslikult kõige sobivamat esimese rinde liiki?", `${INVENTORY_PREFIX}para11`],
+    ]) {
+      await t.test(query, () => {
+        const ranked = rankPublicSearchCandidates(query, documents, { now });
+        assert.equal(ranked[0]?.id, expected);
+      });
+    }
+  } finally {
+    resetForestLawsForTests();
+  }
+});
+
+test("inventory terminology leaves maps, measurements and exact criteria alone", async () => {
+  resetForestLawsForTests();
+  try {
+    const now = Date.now();
+    await refreshForestLaws({ ...feed(), now });
+    const documents = officialServiceCatalogueDocuments();
+    const requests = [
+      "Kuidas näen eri kõrgusega puid metsas kaardil, kui uurin elurikkust?",
+      "Kui suur on eri kõrgusega puudega puistu puidumaht?",
+      "Mis kõrguse juures loetakse eri kõrgusega puud metsa teise rindesse?",
+      "Kas eri kõrgusega puudest võib kaitsealal madalamad maha võtta?",
+    ];
+    const ids = (query) => rankPublicSearchCandidates(query, documents, { now }).slice(0, 36).map(({ id }) => id);
+    const withDefinitions = requests.map(ids);
+    resetForestLawsForTests();
+    assert.deepEqual(requests.map(ids), withDefinitions);
+  } finally {
+    resetForestLawsForTests();
+  }
+});
+
+test("the terminology signal requires the checked edition and an applicable use", async () => {
+  resetForestLawsForTests();
+  try {
+    const now = Date.now();
+    const analysis = analyzePublicSearchQuery("Miks aitavad eri kõrgusega puud metsas elurikkust hoida?");
+    assert.equal(prepareInventoryTerminology(analysis, now), null);
+    await refreshForestLaws({ ...feed(), now });
+    assert.equal(prepareInventoryTerminology(analysis, now)?.version, INVENTORY_ID);
+    assert.equal(prepareInventoryTerminology(analysis, now + DAY_MS + 1), null);
+    const equivalence = analyzePublicSearchQuery("Kas eri kõrgusega puud metsas kuuluvad alati eri rinnetesse?");
+    assert.equal(prepareInventoryTerminology(equivalence, now), null);
+    await refreshForestLaws({ ...feed({ id: "201012027005" }), now: now + 60_000 });
+    assert.equal(prepareInventoryTerminology(analysis, now + 60_000), null);
+  } finally {
+    resetForestLawsForTests();
+  }
+});
+
+test("the public answer binds inventory and ecological quotations separately", async (t) => {
+  resetForestLawsForTests();
+  try {
+    await refreshForestLaws({ ...feed(), now: Date.now() });
+    const catalogue = officialServiceCatalogueDocuments();
+    const law = catalogue.find(({ id }) => id === `${INVENTORY_PREFIX}para9`);
+    const habitat = catalogue.find(({ id }) => id === "eu-forest-guide-page-15");
+    const element = catalogue.find(({ id }) => id === `${INVENTORY_PREFIX}para7lg6`);
+    const why = "Miks aitavad eri kõrgusega puud metsas elurikkust hoida?";
+    const species = "Kuidas mõjutavad eri kõrgusega puud metsas ilvese elupaiku?";
+    const naming = "Kuidas nimetatakse puistus sama liigi, ühise tekkeviisi ja sama vanusega puude rühma?";
+    const ranked = rankPublicSearchCandidates(why, catalogue).slice(0, 36);
+    assert.ok(ranked.some(({ url }) => url === law.url));
+    assert.ok(ranked.some(({ url }) => url === habitat.url));
+    const cases = [
+      [why, [law, habitat], ["elupaiku", "puistu põhirinne"]],
+      [why, [law], ["puistu põhirinne"]],
+      [why, [habitat], ["elupaiku"]],
+      [naming, [element], ["Puistuelement on"]],
+      [why, ranked, ["elupaiku", "puistu põhirinne"]],
+      [species, [law, habitat], ["elupaiku", "puistu põhirinne"]],
+      [why, [law, habitat], ["elupaiku"], true],
+    ];
+    for (const [query, visible, wanted, expired] of cases) {
+      await t.test(wanted.join(", ") + (expired ? " (expired definition)" : query === species ? " (named species)" : ""), async () => {
+        if (expired) {
+          resetForestLawsForTests();
+          await refreshForestLaws({ ...feed(), now: Date.now() - DAY_MS - 1 });
+        }
+        let modelCalls = 0;
+        const events = [];
+        const listing = {
+          items: visible.slice(0, 12), evidenceCandidates: visible, total: visible.length,
+          page: 1, pageSize: 12, pageCount: Math.ceil(visible.length / 12), hasMore: visible.length > 12,
+        };
+        const run = createSearchJobRun({
+          kind: "search",
+          scope: { question: query, retrievalQuery: query, page: 1, pageSize: 12, filters: {} },
+          clientKey: "inventory-fixture",
+          acquireSlot: async () => () => {},
+          listing: async () => listing,
+          publishListing: publicSearchListing,
+          emptyListing: () => ({ ...listing, total: 0, items: [] }),
+          answerSearch: (options) => searchEnvironmentLive(query, {
+            ...options, useCache: false,
+            generateAnswer: async () => { modelCalls += 1; throw new Error("offline fixture"); },
+            recordSearch: async () => ({ status: "disabled" }),
+          }),
+          fallbackAnswer: () => ({ answer: null, sources: [] }),
+          blockedPayload: () => ({ searchResults: { total: 0, items: [] }, answer: null }),
+          flow: streamListingThenAnswer,
+          listingDeadline: (startedAt) => startedAt + 20_000,
+          listingWindow: () => 1_000,
+          answerDeadline: (now) => now + 20_000,
+          transportReserveMs: 250,
+        });
+        await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, payload }) });
+        assert.equal(modelCalls, 0);
+        const reply = events.find(({ type }) => type === "answer")?.payload?.result;
+        assert.ok(reply?.answer, "expected a terminal public answer event");
+        const claims = [
+          [reply.answer?.intro, reply.answer?.introCitations],
+          ...(reply.answer?.parts || []).map((part) => [part.text, part.citations]),
+        ];
+        assert.equal(claims.length, wanted.length);
+        for (const fragment of wanted) {
+          const [text, citations] = claims.find(([claim]) => claim?.includes(fragment)) || [];
+          assert.ok(text, JSON.stringify(reply.answer));
+          assert.equal(citations?.length, 1);
+          const source = reply.sources.find(({ citation }) => citation === citations[0]);
+          assert.equal(source?.url, (fragment === "elupaiku" ? habitat : fragment === "Puistuelement on" ? element : law).url);
+          assert.ok(source.evidenceExcerpt.includes(text));
+        }
+        assert.equal(reply.answer.eyebrow, query === naming ? "Allikapõhine vastus" : "Osaline vastus");
+        if (query === species) {
+          assert.doesNotMatch(claims.map(([text]) => text).join(" "), /\bilves\w*\b/iu);
+          assert.match(reply.answer.note, /ei näita, kuidas muutub kindla liigi elupaik või mis juhtub konkreetsel metsaalal/u);
+        }
+      });
+    }
   } finally {
     resetForestLawsForTests();
   }

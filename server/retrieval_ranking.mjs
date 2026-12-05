@@ -14,6 +14,7 @@ import { EU_FOREST_GUIDANCE_SCOPE } from "./eu_forest_guide.mjs";
 import { forestrySourcePreference } from "./forestry-source-policy.mjs";
 import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
+import { inventoryTerminologyMatches, prepareInventoryTerminology } from "./inventory_terminology.mjs";
 import { landUseShareIntent, validatedLandUseShareProjection, validatedSmiLandCategoryDocument } from "./land-use-share.mjs";
 import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
 import {
@@ -1068,7 +1069,7 @@ function rankingQueryAnalysis(query) {
   return { ...analysis, roots: [...roots], domainRoots };
 }
 
-function prepareCandidateScoring(query, analysis, sort, documents) {
+function prepareCandidateScoring(query, analysis, sort, documents, now) {
   const normalizedQuery = normalize(query);
   const forestryIntent = forestEvidenceIntent(query);
   const balanceIntent = isForestHarvestBalanceQuery(query);
@@ -1101,6 +1102,9 @@ function prepareCandidateScoring(query, analysis, sort, documents) {
     && (!numericIntent || (!requestsUnsupportedForestAreaBreakdown(query)
       && !requestsUnsupportedForestAreaTimeSeries(requestedPeriodQuery(query))
       && !requestsUnsupportedForestAreaUnit(query)));
+  const inventoryTerm = sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
+    ? prepareInventoryTerminology(analysis, now)
+    : null;
   return {
     normalizedQuery, roots, terms, analysis, forestryIntent, balanceIntent, numericIntent, scopeAllowsClaims,
     forestryFact: Boolean(forestryIntent || balanceIntent),
@@ -1110,7 +1114,9 @@ function prepareCandidateScoring(query, analysis, sort, documents) {
     hasSpecificTerms: terms.some((term) => term.specific),
     primarySubjectTopic, primaryMatcher: primaryTopic ? rootMatcher(primaryTopic) : null,
     comparisonMatchers: analysis.comparedSubjects?.map(rootMatcher) || [],
-    forestHabitatMatcher: analysis.forestHabitatRelation && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
+    inventoryTerm,
+    forestHabitatMatcher: (analysis.forestHabitatRelation || inventoryTerm?.rule.ecologyLabel)
+      && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
       ? rootMatcher("elupaik")
       : null,
     // Keep the lexical scorer's raw query roots separate from the canonical
@@ -1150,7 +1156,7 @@ function matchesRequestedRankingPeriod(document, scoring, edition, intentEvidenc
 
 export function scoreSearchCandidate(query, document, sourceRank = 0, now = Date.now(), analysis = rankingQueryAnalysis(query), context = {}) {
   if (!publicSourceAllowed(document)) return { score: -Infinity, eligible: false };
-  const scoring = prepareCandidateScoring(query, analysis, context.sort);
+  const scoring = prepareCandidateScoring(query, analysis, context.sort, undefined, now);
   return scorePermittedCandidate(query, document, sourceRank, now, scoring, context.edition || null);
 }
 
@@ -1294,9 +1300,14 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     && document.sourceTier === "official"
     && (FOREST_STAND_PATTERN.test(titleText) || FOREST_STAND_PATTERN.test(fields.coverageTags))
     && (scoring.forestHabitatMatcher(titleText) || scoring.forestHabitatMatcher(fields.coverageTags));
+  const inventoryTermMatch = inventoryTerminologyMatches(scoring.inventoryTerm, document, fields, habitatTopicMatch, now);
+  // Keep the ecological explanation ahead of its supporting definition.
+  const topicListingPriority = inventoryTermMatch
+    ? scoring.inventoryTerm.rule.ecologyLabel && !document._lawSection ? 3 : 2
+    : analysis.forestHabitatRelation && habitatTopicMatch ? 1 : 0;
   const lexicalPrimaryIntentMatched = !primaryMatcher
     || primaryMatcher(searchableText)
-    || habitatTopicMatch
+    || topicListingPriority > 0
     || liveService > 0
     || servicePriority >= 3
     || (!primarySubjectTopic && routePriority > 0);
@@ -1399,10 +1410,10 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
       && primaryIntentMatched
       && semanticIntentMatched
       && specializedDirectoryIntentMatched
-      && (provenIntentMatch || passageAlignment > 0 || semantic > 0
+      && (inventoryTermMatch || provenIntentMatch || passageAlignment > 0 || semantic > 0
         || coveredRoots > 0 || sqlSignal > 0 || liveService > 0 || cadastreService),
     servicePriority,
-    habitatListingPriority: habitatTopicMatch ? 1 : 0,
+    topicListingPriority,
     directMatch,
     coreCoverage,
     coherentCoverage,
@@ -1436,7 +1447,7 @@ function rankingCacheKey(document, index, positionSensitive, queryDigest, editio
 }
 
 export function rankSearchCandidates(query, documents = [], { sort = "relevance", now = Date.now(), reuseRankings, scoreCache } = {}) {
-  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), sort, documents);
+  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), sort, documents, now);
   return rankPreparedCandidates(query, documents, { sort, now, reuseRankings, scoreCache }, scoring);
 }
 
@@ -1447,7 +1458,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
   // The cache belongs to one request, and none of its keys retain search text.
   const queryDigest = cache ? createHash("sha256").update(String(query), "utf16le").digest("hex") : null;
   const editionAndTime = cache
-    ? `${measurementEditionKey(edition)}\u0000${Math.floor(now / 60_000)}\u0000${scoring.openQuestionAlignment ? "aligned" : ""}`
+    ? `${measurementEditionKey(edition)}\u0000${Math.floor(now / 60_000)}\u0000${scoring.openQuestionAlignment ? "aligned" : ""}\u0000${scoring.inventoryTerm?.witnessKey || ""}`
     : null;
   const ranked = [];
   for (let index = 0; index < documents.length; index += 1) {
@@ -1461,8 +1472,10 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     else if (publicSourceAllowed(document)) ranking = scorePermittedCandidate(query, document, index, now, scoring, edition);
     else ranking = { score: -Infinity, eligible: false };
     if (cache && cached === undefined && ranking) cache.set(cacheKey, ranking);
-    // A proven passage or a reviewed route does not need a large lexical score.
-    if (ranking.matched && (ranking.score > 0 || ranking.servicePriority > 0 || ranking.passageAlignment > 0)) {
+    // A checked terminology link, proven passage or reviewed route does not
+    // need a large literal score to enter the ordinary list.
+    if (ranking.matched && (ranking.score > 0 || ranking.servicePriority > 0 || ranking.passageAlignment > 0
+      || ranking.topicListingPriority >= 2)) {
       retainRankedExplanationPlan(ranking, scoring.openQuestionAlignment);
       ranked.push({ ...document, _ranking: ranking });
     }
@@ -1480,14 +1493,21 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     }
     // Direct eligible evidence precedes ordinary lexical scores. Decisive
     // reviewed routes and typed evidence keep their established precedence.
-    const alignmentOrder = scoring.openQuestionAlignment
-      && !hasDecisiveServiceRanking(left) && !hasDecisiveServiceRanking(right)
+    const ordinaryPair = (scoring.openQuestionAlignment || scoring.inventoryTerm)
+      && !hasDecisiveServiceRanking(left) && !hasDecisiveServiceRanking(right);
+    const alignmentOrder = scoring.openQuestionAlignment && ordinaryPair
       ? (right._ranking.passageAlignment || 0) - (left._ranking.passageAlignment || 0)
+      : 0;
+    // A verified naming or ecology description can outrank inferred service
+    // hints within the ordinary list, never a decisive route or passage.
+    const terminologyOrder = scoring.inventoryTerm && ordinaryPair
+      ? Math.max(0, right._ranking.topicListingPriority - 1) - Math.max(0, left._ranking.topicListingPriority - 1)
       : 0;
     return right._ranking.answerEvidencePriority - left._ranking.answerEvidencePriority
       || alignmentOrder
+      || terminologyOrder
       || right._ranking.servicePriority - left._ranking.servicePriority
-      || right._ranking.habitatListingPriority - left._ranking.habitatListingPriority
+      || right._ranking.topicListingPriority - left._ranking.topicListingPriority
       || right._ranking.score - left._ranking.score
       || Number(left._ranking.futureDated) - Number(right._ranking.futureDated)
       || right._ranking.publishedAt - left._ranking.publishedAt
@@ -1497,7 +1517,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
 
 export function rankAndDeduplicate(query, documents, options = {}) {
   const now = options.now ?? Date.now();
-  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), options.sort, documents);
+  const scoring = prepareCandidateScoring(query, rankingQueryAnalysis(query), options.sort, documents, now);
   const rankingOptions = { ...options, now };
   const ranked = rankPreparedCandidates(query, documents, rankingOptions, scoring);
   const deduplicated = deduplicateResults(ranked);

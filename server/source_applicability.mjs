@@ -1,5 +1,6 @@
 import { isReviewedEuForestGuideCitation } from "./citation-policy.mjs";
 import { EU_FOREST_GUIDANCE_SCOPE, isReviewedEuForestGuidePassage } from "./eu_forest_guide.mjs";
+import { inventoryDefinitionExcerpt } from "./inventory_terminology.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { asksForPreciseQuantity, splitTextPassages } from "./search_evidence.mjs";
 import { normalize } from "./search_query_terms.mjs";
@@ -61,4 +62,11 @@ export function guidanceEvidenceAppliesToClaim(scope, claim) {
     if (bindingWording(text) || EXACT_MEASUREMENT.test(text) || sentence.includes("%")) return false;
     return !siteDecision(sentence);
   });
+}
+
+// The ordinary claim gate above stays closed to inventory law. Only the exact
+// checked definition can serve as a visible deterministic claim.
+export function visibleSourceAppliesToClaim(source, claim) {
+  if (guidanceEvidenceAppliesToClaim(source?.evidenceScope, claim)) return true;
+  return Boolean(claim) && claim === inventoryDefinitionExcerpt(source, Date.now());
 }

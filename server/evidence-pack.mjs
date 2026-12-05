@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
-import { allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence } from "./open_question_alignment.mjs";
+import { selectInventoryReadings } from "./inventory_reading.mjs";
+import { allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription } from "./open_question_alignment.mjs";
 import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { claimTokens, tokensShareStem } from "./llm_claim_grounding.mjs";
 import { hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
@@ -264,6 +265,16 @@ export function selectOrdinaryOpenEvidence(query, candidates, { now = Date.now()
   return best || null;
 }
 
+export function selectReviewedDescriptionEvidence(query, candidates, { now = Date.now() } = {}) {
+  const reader = prepareReviewedDescription(query);
+  if (!reader) return null;
+  for (const document of candidates) {
+    const witness = reader.select(document, now);
+    if (witness && !witness.passages.some(instructionPassage)) return { document, ...witness };
+  }
+  return null;
+}
+
 // A reading window is context for one model attempt, not a claim or a required
 // witness. Keep neighbouring complete sentences together in the source order.
 function generalReadingWindow(value, query, limit) {
@@ -312,13 +323,12 @@ function projectGeneralReading(source, query, now) {
 
 export function selectGeneralReadingSources(query, candidates, { now = Date.now() } = {}) {
   if (!allowsGeneralReading(query)) return [];
-  const seen = new Set();
   const ranked = [];
   for (const [order, source] of candidates.entries()) {
     const witness = sourceWitnessKey(source);
     const resource = sourceResourceKey(source?.url);
     if (!["official", "reviewed"].includes(source?.sourceTier) || !witness || !resource
-      || seen.has(witness) || seen.has(resource) || !sourceCanSupportPublicCitation(source, { now }).eligible
+      || !sourceCanSupportPublicCitation(source, { now }).eligible
       || !guidanceEvidenceAppliesToQuery(source, query, { now })
       || (source.evidenceScope != null && source.evidenceScope !== EU_FOREST_GUIDANCE_SCOPE)
       || source._lawSection || source._focusedLawTerm || source._focusedLawTopic
@@ -329,24 +339,30 @@ export function selectGeneralReadingSources(query, candidates, { now = Date.now(
     // only for a relevant, nonbinding and nonnumerical guidance passage.
     if (source.evidenceScope === EU_FOREST_GUIDANCE_SCOPE
       && (!projected.window.rootMatches || !guidanceEvidenceAppliesToClaim(source.evidenceScope, projected.window.text))) continue;
-    seen.add(witness);
-    seen.add(resource);
-    ranked.push({ source, order, score: projected.window.score });
+    ranked.push({ source, order, score: projected.window.score, witness, resource });
   }
+  const seen = new Set();
   return ranked.sort((left, right) => right.score - left.score || left.order - right.order)
+    .filter(({ witness, resource }) => {
+      if (seen.has(witness) || seen.has(resource)) return false;
+      seen.add(witness);
+      seen.add(resource);
+      return true;
+    })
     .slice(0, 3).map(({ source }) => source);
 }
 
-function projectReadingEvidence(source, passages, now) {
+function projectReadingEvidence(source, passages, now, { disjoint = false } = {}) {
   return projectSourceCopy({ ...source, summary: "", excerpt: "", answer: "", evidenceExcerpt: "" }, {
     purpose: "evidence",
     now,
     strict: true,
-    limit: SOURCE_EVIDENCE_BODY_CHARS,
+    limit: disjoint ? SOURCE_EVIDENCE_COPY_CHARS : SOURCE_EVIDENCE_BODY_CHARS,
     selector: (text, limit) => {
-      const selected = passages.join(" ");
+      const selected = passages.join(disjoint ? "\n" : " ");
       const body = text.normalize("NFKC").replace(/\s+/gu, " ").trim();
-      return selected.length <= limit && body.includes(selected) ? selected : "";
+      const contained = disjoint ? passages.every((passage) => body.includes(passage)) : body.includes(selected);
+      return selected.length <= limit && contained ? selected : "";
     },
   });
 }
@@ -359,6 +375,8 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
     citationCounts.set(source.citation, (citationCounts.get(source.citation) || 0) + 1);
   }
   const generalReading = plan?.kind === "general-passage-reading";
+  const descriptionReading = plan?.kind === "reviewed-open-description";
+  const inventoryReadings = plan?.kind === "scoped-inventory-reading" ? selectInventoryReadings(query, sources, now) : null;
   const alignment = generalReading || requiredRoles.length || plan?.requiredOnly === true || forestEvidenceIntent(query)
     ? null
     : openQuestionAlignmentForSources(query, sources);
@@ -367,17 +385,30 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
   // character budget for everything copied out of it.
   const copies = new Map();
   const eligible = sources.filter((source) => {
+    const inventory = inventoryReadings?.find(({ document }) => document === source);
+    if (inventoryReadings && (!inventory || plan.requiredOnly !== true || requiredRoles.length !== inventoryReadings.length
+      || !requiredRoles.includes(inventory.role) || plan.roleWitnesses?.[inventory.role]?.documentId !== source.id
+      || JSON.stringify(plan.roleWitnesses[inventory.role].passages) !== JSON.stringify([inventory.text]))) return false;
     if (!sourceCanSupportPublicCitation(source, { now }).eligible || !sourceWitnessKey(source)
       || !Number.isInteger(source.citation) || source.citation < 1
       || citationCounts.get(source.citation) !== 1
-      || !guidanceEvidenceAppliesToQuery(source, query, { now })) return false;
+      || (!inventory && !guidanceEvidenceAppliesToQuery(source, query, { now }))) return false;
     // The gate decides whether this body may be copied and how many characters
     // the publisher allows. Inside that budget this selection names the passages
     // that answer the question, so a capped page hands over its measurement and
     // not the first sentences of its introduction.
     const reading = generalReading ? projectGeneralReading(source, query, now) : null;
-    const copy = generalReading ? reading?.copy : plan?.kind === "ordinary-open-reading"
-      ? projectReadingEvidence(source, plan.roleWitnesses?.["open-passage"]?.passages || [], now)
+    const description = descriptionReading ? selectReviewedDescriptionEvidence(query, [source], { now }) : null;
+    if (descriptionReading && (!description || plan?.requiredOnly !== true || requiredRoles.length !== 2
+      || !requiredRoles.includes("subject") || !requiredRoles.includes("open-passage")
+      || plan.roleWitnesses?.subject?.documentId !== source.id
+      || plan.roleWitnesses?.["open-passage"]?.documentId !== source.id
+      || JSON.stringify(plan.roleWitnesses.subject.passages) !== JSON.stringify([description.subject])
+      || JSON.stringify(plan.roleWitnesses["open-passage"].passages) !== JSON.stringify(description.passages))) return false;
+    const copy = inventory ? projectReadingEvidence(source, [inventory.text], now, { disjoint: true })
+      : generalReading ? reading?.copy : descriptionReading
+      ? projectReadingEvidence(source, [description.subject, ...description.passages], now, { disjoint: true })
+      : plan?.kind === "ordinary-open-reading" ? projectReadingEvidence(source, plan.roleWitnesses?.["open-passage"]?.passages || [], now)
       : alignment
         ? projectOpenQuestionEvidenceCopy(source, { alignment, now })
         : projectSourceCopy(source, {
@@ -387,10 +418,16 @@ export function buildEvidencePack({ sources = [], query = "", plan = null, now =
           selector: (text, limit) => selectEvidenceCopy(text, { query, limit }),
         });
     if (!copy?.permitted) return false;
-    const windows = generalReading
+    if (inventory && (instructionPassage(inventory.text)
+      || !String(copy.fields.content || "").normalize("NFKC").replace(/\s+/gu, " ").includes(inventory.text))) return false;
+    const descriptionPassages = descriptionReading ? [description.subject, ...description.passages] : [];
+    if (descriptionReading && descriptionPassages.some((passage) => !String(copy.fields.content || "")
+      .normalize("NFKC").replace(/\s+/gu, " ").includes(passage))) return false;
+    const windows = inventory ? [{ text: inventory.text, order: 0, score: 0 }] : generalReading
       ? [{ ...reading.window, order: 0 }]
-      : alignment ? rawWindows(copy.fields, query, alignment) : null;
-    if ((generalReading || alignment) && !windows?.length) return false;
+      : descriptionReading ? descriptionPassages.map((text, order) => ({ text, order, score: 0 }))
+        : alignment ? rawWindows(copy.fields, query, alignment) : null;
+    if ((generalReading || descriptionReading || alignment) && !windows?.length) return false;
     copies.set(source, { copy, windows });
     return true;
   });

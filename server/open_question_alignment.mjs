@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { EU_FOREST_GUIDANCE_SCOPE } from "./eu_forest_guide.mjs";
+import { EU_FOREST_GUIDANCE_SCOPE, reviewedEuForestDescriptions } from "./eu_forest_guide.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { classifyForestryGeographyScope } from "./municipalities.mjs";
 import { hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages } from "./search_evidence.mjs";
 import { FOREST_VOCABULARY_PATTERN, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
+import { tokensShareStem } from "./llm_claim_grounding.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
 import { guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
@@ -279,6 +280,57 @@ export function allowsGeneralReading(query) {
   const raw = String(query || "");
   const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
   return generalReadingEligible(raw, asked);
+}
+
+// Operation words are not the subject. Specific modifiers must belong to the
+// reviewed subject, not merely appear somewhere in its broader description.
+const DESCRIPTION_REQUEST = /\b(?:tunnus\w*|omadus\w*|iseloomulik\w*|tunda|tundma|tundmine|tundmis\w*|kirjeld\w*)\b/u;
+const ROLE_REQUEST = /\b(?:roll\w*|funktsioon\w*|ulesan\w*)\b/u;
+const DESCRIPTION_FRAME = /^(?:kuidas|mis|mida|millis\w*|ara|olla|lubatavus|tunnus(?:e|ed|te|tega|t|i|eid|tel|tele|test|tena|ega)?|omadus(?:e|ed|te|tega|t|i|eid|tel|tele|test|tena|ega)?|iseloomulik(?:u|ule|us|ult)?|tunda|tundma|tundmine|tundmis\w*|kirjeld(?:a|age|ada|amine|amise|us|use|ust|used|uste)|roll\w*|funktsioon\w*|ulesan\w*|taida\w*)$/u;
+
+export function prepareReviewedDescription(query) {
+  const raw = String(query || "");
+  const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
+  if (!asked || raw.length > 240 || /\d/u.test(raw) || EXPLANATION_LIMIT.test(asked) || OPEN_SCOPE_LIMIT.test(asked)
+    || /\b(?:minu|meie|sinu|teie|oma)\b/u.test(asked) || comparisonSubjects(raw).length
+    || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)) return null;
+  const intent = analyzeQueryIntent(raw);
+  const traits = DESCRIPTION_REQUEST.test(asked);
+  const role = ROLE_REQUEST.test(asked);
+  if ((!traits && !role) || !["general", "criteria", "conditions"].includes(intent.intent)
+    || intent.topic === "forest_notice") return null;
+  const words = asked.split(" ");
+  const roots = queryTerms(raw).filter((term) => !BROAD_WORDS.has(term) && !DESCRIPTION_FRAME.test(term));
+  // Query normalization may collapse a compound to a broad root. Keep its
+  // original word so a narrow context cannot disappear during that reduction.
+  const compoundContext = words.filter((word) => word.length >= 5 && !BROAD_WORDS.has(word)
+    && !DESCRIPTION_FRAME.test(word) && queryTerms(word).some((root) => BROAD_WORDS.has(root)));
+  return {
+    select(document, now) {
+      const permission = openSourcePermission(document, now);
+      if (!permission || !guidanceEvidenceAppliesToQuery(document, raw, { now })) return null;
+      for (const fact of reviewedEuForestDescriptions(document, { now })) {
+        const subjectText = normalize(fact.subject);
+        const subjectWords = subjectText.split(" ");
+        if (!subjectWords.every((subject) => words.some((word) => tokensShareStem(word, subject)))) continue;
+        const subjectSentences = splitTextPassages(document.content)
+          .filter((sentence) => normalize(sentence).includes(subjectText));
+        const context = normalize([...subjectSentences, ...fact.spans].join(" "));
+        if (!compoundContext.every((word) => textHasQueryRoot(context, word))) continue;
+        const text = normalize([fact.subject, ...fact.spans].join(" "));
+        if (!roots.every((root) => textHasQueryRoot(subjectText, root))
+          || (traits && !/\b(?:omadus\w*|tunnus\w*|iseloomulik\w*|omane)\b/u.test(text))
+          || (role && !/\b(?:roll\w*|funktsioon\w*|toimi\w*|ulesan\w*)\b/u.test(text))
+          || !guidanceEvidenceAppliesToClaim(document.evidenceScope, fact.spans.join(" "))
+          || [fact.subject, ...fact.spans].join("\n").length > Math.min(permission.limit ?? SOURCE_EVIDENCE_COPY_CHARS, SOURCE_EVIDENCE_COPY_CHARS)) continue;
+        const label = `${fact.subject.charAt(0).toLocaleUpperCase("et")}${fact.subject.slice(1)}`;
+        return { subject: fact.subject, passages: fact.spans, text: `${label}: ${fact.spans.join(" ")}`,
+          exact: true, scopedPartial: true, reviewedDescription: true,
+          contextLimited: compoundContext.some((word) => !textHasQueryRoot(text, word)) };
+      }
+      return null;
+    },
+  };
 }
 
 /**
