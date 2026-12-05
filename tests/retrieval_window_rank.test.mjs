@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { streamListingThenAnswer } from "../server/http-stream.mjs";
+import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { pageListingWindow } from "../server/listing_window.mjs";
-import { evidenceDocumentsFromListing } from "../server/retrieval_listing.mjs";
+import { evidenceDocumentsFromListing, publicSearchListing, resultMatchesFilters } from "../server/retrieval_listing.mjs";
 import { rankAndDeduplicate, rankPublicSearchCandidates, scoreSearchCandidate } from "../server/retrieval_ranking.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "../server/source-registry.mjs";
 import { sourceResourceKey } from "../server/source-identity.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
+import { forestEvidenceIntent } from "../server/search_query_terms.mjs";
 
 const now = Date.now();
 const day = 24 * 60 * 60 * 1000;
@@ -127,6 +132,142 @@ for (const topic of topics) {
     assert.deepEqual(pageListingWindow(prefix, { page: 4, pageSize: 12, total: ranked.length }).items, []);
   });
 }
+
+function descriptionCrowd() {
+  return Array.from({ length: 60 }, (_, index) => {
+    const content = `Metsas puud võivad olla elupaigapuud. Siin kirjeldatakse metsa tunnuseid ja puude olukorda piirkonnas ${index}.`;
+    return observedArticle({
+      id: `description_crowd_${index}`, title: `Elupaigapuud tunnused metsas paik${index}`,
+      summary: content, content, relevance: 7, age: 23, reviewed: false,
+    });
+  });
+}
+
+function originalCatalogue() {
+  return officialServiceCatalogueDocuments().filter(({ id }) => !id.startsWith("eu-afforestation-guide-page-"));
+}
+
+test("ordinary multipart questions retain independently usable tagged sources", () => {
+  const catalogue = originalCatalogue();
+  for (const [query, id] of [
+    ["Kuidas liigub puit importimisest tööstuse ja lõpptarbimiseni?", "wood-balance-overview"],
+    ["Mida sisaldab metsa aastaraamat jahinduse ja puidutööstuse kohta?", "forest-yearbook-overview"],
+    ["Milliseid maakasutusi ja heitmeid kajastatakse kasvuhoonegaaside inventuuris?", "lulucf-definition"],
+  ]) {
+    const target = catalogue.find((document) => document.id === id);
+    assert.equal(forestEvidenceIntent(query), null);
+    assert.equal(sourceCanSupportPublicCitation(target, { now }).eligible, true);
+    assert.equal(sourceCopyPermission(target, { purpose: "evidence", now, strict: true }).permitted, true);
+    const ranked = rankPublicSearchCandidates(query, [...descriptionCrowd(), ...catalogue], { now });
+    const index = ranked.findIndex((document) => document.id === id);
+    assert.ok(index >= 0 && index < 36, `${id} must be in the retained three-page window`);
+    const evidence = evidenceDocumentsFromListing({ items: ranked.slice(0, 36) }, { query, now });
+    assert.ok(evidence.some((document) => document.id === id && document.content), `${id} must remain copy-permitted`);
+  }
+});
+
+test("ordinary admission does not override tagged typed, copy or source filters", () => {
+  const catalogue = originalCatalogue();
+  const target = catalogue.find(({ id }) => id === "wood-balance-overview");
+  const beetle = catalogue.find(({ id }) => id === "bark-beetle-guidance");
+  const query = "Kuidas liigub puit importimisest tööstuse ja lõpptarbimiseni?";
+  assert.equal(scoreSearchCandidate("mets", beetle, 0, now).matched, false);
+  assert.equal(scoreSearchCandidate(query, { ...target, evidencePolicy: "route-only", _answerEvidenceEligible: false }, 0, now).matched, false);
+  assert.equal(scoreSearchCandidate(query, { ...target, _lawSection: true }, 0, now).matched, false);
+  const prose = "Puit liigub tööstuses ja lõpptarbimises pärast importi.";
+  const fetched = (id, reviewed, directive = "max-snippet:700", content = prose, summary = prose) => ({
+    ...observedArticle({ id, title: "Puidu import ja lõpptarbimine", summary, content, relevance: 7, reviewed, directive }),
+    _forestryIntentKinds: ["unrelated-typed-kind"],
+  });
+  const permitted = fetched("tagged_permitted", true);
+  assert.equal(scoreSearchCandidate(query, permitted, 0, now).matched, true);
+  assert.equal(scoreSearchCandidate(query, permitted, 0, now + 8 * day).matched, false);
+  assert.equal(scoreSearchCandidate(query, permitted, 0, now - 8 * day).matched, false);
+  const old = {
+    ...observedArticle({ id: "tagged_old", title: "Puidu import ja lõpptarbimine",
+      summary: prose, content: prose, relevance: 7, age: 23, reviewed: true }),
+    _forestryIntentKinds: ["unrelated-typed-kind"],
+  };
+  assert.equal(scoreSearchCandidate(query, old, 0, now - 21 * day).matched, false);
+  assert.equal(scoreSearchCandidate(query, fetched("tagged_unreviewed", false), 0, now).matched, false);
+  assert.equal(scoreSearchCandidate(query, fetched("tagged_denied", true, "nosnippet"), 0, now).matched, false);
+  const capped = fetched("tagged_capped", true, "max-snippet:60",
+    `${"Lühike üldine teave metsa kohta. ".repeat(5)}${prose}`, "Üldine teave.");
+  assert.equal(scoreSearchCandidate(query, capped, 0, now).matched, false);
+  const typed = "Kui palju hektareid metsa Eestis on?";
+  assert.ok(forestEvidenceIntent(typed));
+  assert.equal(scoreSearchCandidate(typed, beetle, 0, now).matched, false);
+  const filters = { source: "official", category: "Uudis", year: null, sort: "relevance" };
+  const filtered = catalogue.filter((document) => resultMatchesFilters(document, filters));
+  assert.ok(!filtered.some(({ id }) => id === target.id));
+  assert.ok(!rankPublicSearchCandidates(query, filtered, { now, filters }).some(({ id }) => id === target.id));
+});
+
+test("a checked description reaches the retained listing and final job despite competing matches", async () => {
+  const query = "Milliste tunnustega puud võivad olla metsas elupaigapuud?";
+  const filters = { source: "all", category: "", year: null, sort: "relevance" };
+  const ranked = rankPublicSearchCandidates(query, [...descriptionCrowd(), ...originalCatalogue()], { now, filters });
+  assert.ok(ranked.length > 36);
+  const rank = ranked.findIndex(({ id }) => id === "eu-forest-guide-page-23");
+  assert.ok(rank >= 0 && rank < 36, `checked source was outside the retained listing at rank ${rank + 1}`);
+  const adjacentTopic = ranked.findIndex(({ id }) => id === "eu-forest-guide-page-26");
+  assert.ok(adjacentTopic >= 0 && rank < adjacentTopic, "an unrelated passage must not outrank the checked description");
+  const listing = {
+    status: "ready", total: ranked.length, totalRelation: "eq", truncated: true,
+    page: 1, pageSize: 12, pageCount: 3, hasMore: true, windowId: "description-fixture",
+    appliedFilters: filters, items: ranked.slice(0, 12), evidenceCandidates: ranked.slice(0, 36),
+  };
+  assert.equal(listing.evidenceCandidates.length, 36);
+  const events = [];
+  const run = createSearchJobRun({
+    kind: "search", scope: { question: query, retrievalQuery: query, page: 1, pageSize: 12, filters },
+    clientKey: "description-rank-fixture", acquireSlot: async () => () => undefined,
+    listing: async () => listing, listingRetentionProbe: () => () => true,
+    answerSearch: (options) => searchEnvironmentLive(query, {
+      ...options, useCache: false, retainRequest: false, recordSearch: async () => ({ status: "disabled" }),
+      generateAnswer: async () => ({ answer: null, acceptedClaims: [], attempt: { status: "disabled", reason: "disabled" } }),
+    }),
+    fallbackAnswer: ({ reason }) => assert.fail(`unexpected job fallback: ${reason}`),
+    publishListing: publicSearchListing, emptyListing: () => assert.fail("unexpected empty listing"),
+    flow: streamListingThenAnswer, listingDeadline: (start) => start + 5_000,
+    listingWindow: ({ remainingMs }) => remainingMs, answerDeadline: (start) => start + 8_000,
+  });
+  await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, ...payload }) });
+  assert.equal(events.at(-1)?.type, "answer");
+  const result = events.at(-1).result;
+  assert.equal(result.answer.eyebrow, "Osaline vastus");
+  assert.match(result.answer.intro, /tühimike ja õõnsuste olemasolu/u);
+  const cited = result.sources.find(({ citation }) => result.answer.introCitations.includes(citation));
+  assert.equal(cited?.id, "eu-forest-guide-page-23");
+  assert.ok(cited.url.endsWith("#page=23"));
+});
+
+test("checked description ordering preserves different subjects, ordinary passage ranking and expiry", () => {
+  const catalogue = originalCatalogue();
+  const crowd = descriptionCrowd();
+  const traitQuery = "Kuidas elupaigapuud ära tunda?";
+  const traitRanked = rankPublicSearchCandidates(traitQuery, [...crowd, ...catalogue], { now });
+  const traitIndex = traitRanked.findIndex(({ id }) => id === "eu-forest-guide-page-23");
+  assert.ok(traitIndex >= 0 && traitIndex < 36);
+  const roleRanked = rankPublicSearchCandidates("Mis ülesandeid täidavad seened metsamullas?", [...crowd, ...catalogue], { now });
+  const roleIndex = roleRanked.findIndex(({ id }) => id === "eu-forest-guide-page-24");
+  assert.ok(roleIndex >= 0 && roleIndex < 36);
+  const deadwood = rankPublicSearchCandidates("Miks on lagupuit metsa elurikkusele kasulik?", [...crowd, ...catalogue], { now });
+  assert.equal(deadwood[0]?.id, "eu-forest-guide-page-26");
+  const understory = rankPublicSearchCandidates("Miks on alustaimestik metsas oluline?", [...crowd, ...catalogue], { now });
+  const understoryIndex = understory.findIndex(({ id }) => id === "eu-forest-guide-page-69");
+  assert.ok(understoryIndex >= 0 && understoryIndex < 36);
+  const stale = catalogue.map((source) => source.id === "eu-forest-guide-page-23"
+    ? { ...source, _evidenceStatusAt: "2000-01-01T00:00:00.000Z" } : source);
+  const staleRanked = rankPublicSearchCandidates("Milliste tunnustega puud võivad olla metsas elupaigapuud?", [...crowd, ...stale], { now });
+  const staleIndex = staleRanked.findIndex(({ id }) => id === "eu-forest-guide-page-23");
+  assert.ok(staleIndex < 0 || staleIndex >= 36);
+  const guide = catalogue.find(({ id }) => id === "eu-forest-guide-page-23");
+  assert.equal(scoreSearchCandidate(traitQuery, guide, 0, now).reviewedDescription, true);
+  assert.equal(scoreSearchCandidate("Kuidas tundlikud elupaigapuud ära tunda?", guide, 0, now).reviewedDescription, false);
+  assert.equal(scoreSearchCandidate("Milliste tunnustega puud peavad seaduse järgi olema elupaigapuud?", guide, 0, now).reviewedDescription, false);
+  assert.equal(scoreSearchCandidate(traitQuery, { ...guide, descriptiveFacts: [{ subject: "väljamõeldis", spans: [] }] }, 0, now).reviewedDescription, false);
+});
 
 test("a promoted canonical alias is one visible source across retained pages", () => {
   const topic = topics[0];

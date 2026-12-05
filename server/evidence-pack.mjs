@@ -275,15 +275,19 @@ export function selectReviewedDescriptionEvidence(query, candidates, { now = Dat
   return null;
 }
 
+const CONTINUED_SCOPED_PASSAGE = /^(?:see|selle\w*|seda|sellis\w*|need|neid|neis|nende\w*|neil|neile|ta|tema|nad|nemad|seetottu|seega|niisiis|samas|samal|samuti|lisaks|aga|kuid|ent|seevastu|siiski|nii|naiteks|eelkoige)\b/u;
+
 // A reading window is context for one model attempt, not a claim or a required
 // witness. Keep neighbouring complete sentences together in the source order.
-function generalReadingWindow(value, query, limit) {
+function generalReadingWindow(value, query, limit, scope = null) {
   const body = String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
   const passages = splitTextPassages(body);
+  const continued = scope == null ? null : passages.map((passage) => CONTINUED_SCOPED_PASSAGE.test(normalize(passage)));
   const queryTokens = claimTokens(query);
   const roots = queryTerms(query);
   let best = null;
   for (let start = 0; start < passages.length; start += 1) {
+    if (continued?.[start]) continue;
     const adjacent = [];
     for (let index = start; index < Math.min(start + 4, passages.length); index += 1) {
       const passage = passages[index];
@@ -293,6 +297,7 @@ function generalReadingWindow(value, query, limit) {
       if (text.length > limit) break;
       if (!body.includes(text) || instructionPassage(text)
         || sanitizeLlmEvidenceText(text).replace(/\s+/gu, " ").trim() !== text) continue;
+      if (continued && (continued[index + 1] || !guidanceEvidenceAppliesToClaim(scope, text))) continue;
       const tokens = claimTokens(text);
       const lexicalMatches = queryTokens.filter((token) => tokens.some((candidate) => tokensShareStem(token, candidate))).length;
       const score = windowScore(text, query, null) + lexicalMatches * 14;
@@ -314,10 +319,10 @@ function projectGeneralReading(source, query, now) {
     content: String(source.content || "").slice(0, SOURCE_EVIDENCE_BODY_CHARS),
   }, {
     purpose: "evidence", now, strict: true, limit: 700,
-    selector: (text, limit) => generalReadingWindow(text, query, limit)?.text || "",
+    selector: (text, limit) => generalReadingWindow(text, query, limit, source.evidenceScope)?.text || "",
   });
   if (!copy.permitted) return null;
-  const window = generalReadingWindow(copy.fields.content, query, Math.min(copy.limit ?? 700, 700));
+  const window = generalReadingWindow(copy.fields.content, query, Math.min(copy.limit ?? 700, 700), source.evidenceScope);
   return window ? { copy, window } : null;
 }
 

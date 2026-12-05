@@ -73,8 +73,13 @@ export function classifyPrivacyContactRules(text, reviewedState) {
     // Disambiguate only this local grammatical use; any other contact or
     // personal attribute elsewhere in the input is still scanned.
     const speciesHabitat = /^elupai[kg]\p{L}*$/iu.test(word)
-      && /^liiki\p{L}*$/iu.test(words[index - 1] || "")
-      && /^(?:pakk|loo|saa|tag)\p{L}*$/iu.test(words[index + 1] || "");
+      && /^(?:liiki|looma|taime|lindu)\p{L}*$/iu.test(words[index - 1] || "")
+      && (/^(?:pakk|loo|saa|tag)\p{L}*$/iu.test(words[index + 1] || "")
+        || (/^(?:metsas|metsades)$/iu.test(words[index - 2] || "")
+          && /^(?:säilita|sailita|kaits|hoi|taasta|paranda)\p{L}*$/iu.test(words[index - 3] || ""))
+        || (/^(?:eri|erinevate|ohustatud|kaitsealuste)$/iu.test(words[index - 2] || "")
+          && /^(?:metsas|metsades)$/iu.test(words[index - 3] || "")
+          && /^(?:säilita|sailita|kaits|hoi|taasta|paranda)\p{L}*$/iu.test(words[index - 4] || "")));
     // A forest stand's effect on a biological subject's habitat is also an
     // ecological relation. Disambiguate the local syntax, not the whole query:
     // other names, contact fields and protected-location requests still run.

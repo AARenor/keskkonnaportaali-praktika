@@ -44,6 +44,22 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       && !ADMIN_CONTEXT_ROOTS.has(normalizedWord)
       && !(DOMAIN_ROOTS.has(normalizedWord) && !ECOLOGICAL_SUBJECT_PATTERN.test(word));
   };
+  // A finite need verb followed by an ordinary stand adjective describes the
+  // stand, not its owner. Only discard this local name candidate; every other
+  // person, property and protected-location check still examines the input.
+  const isGenericStandNeed = (index) => {
+    const first = privateScopeWords[index - 2] || "";
+    const second = privateScopeWords[index - 1] || "";
+    const before = privateScopeWords[index - 3] || "";
+    const question = /^(?:millal|miks|kuidas|kas)$/iu.test(before)
+      || (/^(?:kaitset|hooldust|harvendamist)$/iu.test(before)
+        && /^(?:millist|millistest|millal|miks|kuidas)$/iu.test(privateScopeWords[index - 4] || ""));
+    return question
+      && !hasPrivateAssetReference
+      && /^puistu\p{L}*$/iu.test(privateScopeWords[index] || "")
+      && /^(?:vajab|vajavad|talub|taluvad)$/u.test(first)
+      && /^(?:noor|vana|keskealine|tihe)$/u.test(second);
+  };
   const precedingForestIdentityFirst = privateScopeWords[forestAssetIndex - 2] || "";
   const precedingForestIdentitySecond = privateScopeWords[forestAssetIndex - 1] || "";
   // An interrogative suitability predicate followed by an age adjective is
@@ -64,6 +80,7 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
     && !/\p{Lu}/u.test(precedingForestIdentityFirst + precedingForestIdentitySecond);
   const hasDirectNamedForestRelation = forestAssetIndex >= 2
     && !isGenericStandSuitability
+    && !isGenericStandNeed(forestAssetIndex)
     && !isGenericConceptQuestion
     && isPotentialForestIdentityToken(precedingForestIdentityFirst)
     && isPotentialForestIdentityToken(precedingForestIdentitySecond)
@@ -168,7 +185,7 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       && /^(?:tegur|tasand|põhimõt|pohimot)\p{L}*$/iu.test(first)
       && /^(?:mõjuta|mojuta|tuleks)\p{L}*$/iu.test(second)
       && !/\p{Lu}/u.test(first + second);
-    if (genericStand || genericConcept) return false;
+    if (genericStand || genericConcept || isGenericStandNeed(index)) return false;
     if (!isPotentialForestIdentityToken(first) || !isPotentialForestIdentityToken(second)
       || isEcologicalCommonNamePair(first, second)) return false;
     const following = privateScopeWords[index + 1] || "";

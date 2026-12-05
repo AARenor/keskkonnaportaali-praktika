@@ -16,7 +16,7 @@ import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./fo
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
 import { inventoryTerminologyMatches, prepareInventoryTerminology } from "./inventory_terminology.mjs";
 import { landUseShareIntent, validatedLandUseShareProjection, validatedSmiLandCategoryDocument } from "./land-use-share.mjs";
-import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
+import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
 import {
   analyzePublicSearchQuery,
   assessSearchQuery,
@@ -34,6 +34,7 @@ import {
 } from "./search_privacy_public_exceptions.mjs";
 import { compileNormalizedRootMatcher, FOREST_STAND_PATTERN, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
+import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { projectSourceCopy, sourceCanSupportPublicCitation, sourceCopyPermission, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
 import { isStatisticsHazardousWasteQuery, isStatisticsTotalWasteRecoveryQuery, isStatisticsWastewaterBht7Query, isStatisticsWaterAbstractionQuery } from "./statistics.mjs";
@@ -1070,6 +1071,7 @@ function rankingQueryAnalysis(query) {
 }
 
 function prepareCandidateScoring(query, analysis, sort, documents, now) {
+  const observedNow = Date.now();
   const normalizedQuery = normalize(query);
   const forestryIntent = forestEvidenceIntent(query);
   const balanceIntent = isForestHarvestBalanceQuery(query);
@@ -1106,7 +1108,7 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
     ? prepareInventoryTerminology(analysis, now)
     : null;
   return {
-    normalizedQuery, roots, terms, analysis, forestryIntent, balanceIntent, numericIntent, scopeAllowsClaims,
+    normalizedQuery, roots, terms, analysis, forestryIntent, balanceIntent, numericIntent, scopeAllowsClaims, observedNow,
     forestryFact: Boolean(forestryIntent || balanceIntent),
     queryYear: requestedQueryYear(query),
     wantsFreshness: freshnessIntent(normalizedQuery),
@@ -1124,6 +1126,9 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
     lexicalScore: prepareDocumentScoring(query, { normalizedQuery, rootMatcher }),
     openQuestionAlignment: sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
       ? openQuestionAlignmentForSources(query, documents)
+      : null,
+    reviewedDescription: sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
+      ? prepareReviewedDescription(query)
       : null,
     cadastreQuery: CADASTRE_PATTERN.test(query),
     serviceContext: serviceQueryContext(query, roots, normalizedQuery),
@@ -1291,7 +1296,32 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
   const restrictedForestryKinds = Array.isArray(document?._forestryIntentKinds)
     ? document._forestryIntentKinds
     : [];
+  // A typed source's kind restricts typed plans, not other questions. Permit
+  // ordinary discovery only when two specific roots occur in its permitted
+  // prose; answer and citation admission still run their own checks.
+  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document, { now: scoring.observedNow }).eligible;
+  const ordinaryTaggedMatch = !forestryFact && restrictedForestryKinds.length > 0 && claimEligible
+    && (now === scoring.observedNow || sourceCanSupportPublicCitation(document, { now }).eligible)
+    && ["official", "reviewed"].includes(document.sourceTier) && sourceWitnessKey(document)
+    && !document._lawSection && !document._focusedLawTerm && !document._focusedLawTopic
+    && !document.routeClasses?.includes("official_legal_context")
+    && guidanceEvidenceAppliesToQuery(document, query, { now })
+    && (now === scoring.observedNow || guidanceEvidenceAppliesToQuery(document, query, { now: scoring.observedNow }))
+    && (() => {
+      const copy = projectSourceCopy(document, { purpose: "evidence", strict: true, now });
+      const current = now === scoring.observedNow ? copy
+        : sourceCopyPermission(document, { purpose: "evidence", strict: true, now: scoring.observedNow });
+      if (!copy.permitted || !current.permitted || (copy.limit !== null && copy.limit < 36)
+        || (copy.binding && copy.policy?.rightsReview?.status !== "reviewed")) return false;
+      const prose = normalize([copy.fields.summary, copy.fields.content].filter(Boolean).join(" "));
+      let matched = 0;
+      for (const term of terms) {
+        if (term.core && term.specific && term.matches(prose) && ++matched >= 2) return true;
+      }
+      return false;
+    })();
   const forestryRestrictionMatched = !restrictedForestryKinds.length
+    || ordinaryTaggedMatch
     || restrictedForestryKinds.includes(forestryIntent?.kind)
     || (document.id === "forest-spatial-data" && scoring.serviceContext.requestsForestSpatialData);
   // Public topics can recover a habitat link, not establish a claim. This
@@ -1363,7 +1393,6 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     + (Number(document._cataloguePriority) || 0) * 2;
   // The ranking reference clock may be historical; evidence permission is
   // always checked at the actual observation time, not that reference date.
-  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document).eligible;
   const scopeMatch = claimEligible && forestryRestrictionMatched && scopeAllowsClaims
     && (!balanceIntent || intentEvidence.satisfies)
     && matchesRequestedRankingPeriod(document, scoring, edition, intentEvidence);
@@ -1376,7 +1405,12 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     && semanticIntentMatched && specializedDirectoryIntentMatched
     ? scoring.openQuestionAlignment?.scoreDocument(document, fields, now) || 0
     : 0;
-  const primaryIntentMatched = (lexicalPrimaryIntentMatched || provenIntentMatch || passageAlignment > 0)
+  // This is a ranking witness only. The reader separately checks and binds
+  // the source, subject and permitted passage before publishing any claim.
+  const reviewedDescription = Boolean(scopeMatch && !futureDated && document.descriptiveFacts?.length
+    && scoring.reviewedDescription?.select(document, now)
+    && (now === scoring.observedNow || scoring.reviewedDescription.select(document, scoring.observedNow)));
+  const primaryIntentMatched = (lexicalPrimaryIntentMatched || provenIntentMatch || passageAlignment > 0 || reviewedDescription)
     && comparisonSubjectMatched;
   const roleCoverage = intentEvidence.roles?.length
     || intentEvidence.matchedGroupIndexes?.length || (intentEvidence.satisfies ? 1 : 0);
@@ -1410,10 +1444,11 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
       && primaryIntentMatched
       && semanticIntentMatched
       && specializedDirectoryIntentMatched
-      && (inventoryTermMatch || provenIntentMatch || passageAlignment > 0 || semantic > 0
+      && (inventoryTermMatch || provenIntentMatch || passageAlignment > 0 || reviewedDescription || semantic > 0
         || coveredRoots > 0 || sqlSignal > 0 || liveService > 0 || cadastreService),
     servicePriority,
     topicListingPriority,
+    reviewedDescription,
     directMatch,
     coreCoverage,
     coherentCoverage,
@@ -1475,7 +1510,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     // A checked terminology link, proven passage or reviewed route does not
     // need a large literal score to enter the ordinary list.
     if (ranking.matched && (ranking.score > 0 || ranking.servicePriority > 0 || ranking.passageAlignment > 0
-      || ranking.topicListingPriority >= 2)) {
+      || ranking.reviewedDescription || ranking.topicListingPriority >= 2)) {
       retainRankedExplanationPlan(ranking, scoring.openQuestionAlignment);
       ranked.push({ ...document, _ranking: ranking });
     }
@@ -1493,7 +1528,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     }
     // Direct eligible evidence precedes ordinary lexical scores. Decisive
     // reviewed routes and typed evidence keep their established precedence.
-    const ordinaryPair = (scoring.openQuestionAlignment || scoring.inventoryTerm)
+    const ordinaryPair = (scoring.openQuestionAlignment || scoring.inventoryTerm || scoring.reviewedDescription)
       && !hasDecisiveServiceRanking(left) && !hasDecisiveServiceRanking(right);
     const alignmentOrder = scoring.openQuestionAlignment && ordinaryPair
       ? (right._ranking.passageAlignment || 0) - (left._ranking.passageAlignment || 0)
@@ -1503,9 +1538,13 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     const terminologyOrder = scoring.inventoryTerm && ordinaryPair
       ? Math.max(0, right._ranking.topicListingPriority - 1) - Math.max(0, left._ranking.topicListingPriority - 1)
       : 0;
+    const descriptionOrder = scoring.reviewedDescription && ordinaryPair
+      ? Number(right._ranking.reviewedDescription) - Number(left._ranking.reviewedDescription)
+      : 0;
     return right._ranking.answerEvidencePriority - left._ranking.answerEvidencePriority
       || alignmentOrder
       || terminologyOrder
+      || descriptionOrder
       || right._ranking.servicePriority - left._ranking.servicePriority
       || right._ranking.topicListingPriority - left._ranking.topicListingPriority
       || right._ranking.score - left._ranking.score

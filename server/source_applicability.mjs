@@ -46,7 +46,7 @@ export function guidanceEvidenceAppliesToQuery(document, query, { now } = {}) {
   const text = normalize(intent.normalizedQuery);
   if (bindingWording(text, { question: true }) || intent.authoritySubjectTerms.length || PERSONAL_PERMISSION.test(text)
     || (intent.topic === "forest_notice" && ["conditions", "procedure"].includes(intent.intent))
-    || (intent.intent === "conditions" && siteDecision(String(query || ""), { question: true }))
+    || siteDecision(String(query || ""), { question: true })
     || asksForPreciseQuantity(query)) return false;
   return isReviewedEuForestGuidePassage(document, { now });
 }

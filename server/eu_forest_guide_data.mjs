@@ -8,7 +8,7 @@ export const EU_FOREST_GUIDE_META = {
   sha256: '4418a7aaead5438dbc57b483d2a51569a620add77082a7df78ed73978b08bdfc',
   licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
   attribution: 'Euroopa Komisjon, keskkonna peadirektoraat, „Suunised looduslähedasema metsamajandamise kohta“, Euroopa Liidu Väljaannete Talitus, 2023. © Euroopa Liit, 2023. CC BY 4.0. https://doi.org/10.2779/828234',
-  changes: 'Tekstilõike on lühendatud ning reavahetusi ja reavahetusel poolitatud sõnu normaliseeritud.',
+  changes: 'Tekstilõike on lühendatud, reavahetusi ja reavahetusel poolitatud sõnu normaliseeritud ning joonealuste viidete numbrid eemaldatud; viited on lähteallikas.',
   scope: 'Euroopa juhis on vabatahtlik ja mittenormatiivne. See ei ole Eesti õigusakt ega konkreetse kinnistu majandamisnõuanne. Dokumenti ei tohi käsitleda Euroopa Komisjoni ametliku seisukohana.',
   checkedAt: '2026-12-04T23:09:35Z',
 };
@@ -19,6 +19,12 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     heading: 'Miks on vaja looduslähedasemat metsamajandamist',
     excerpt: 'Metsad toovad inimestele ja planeedile hindamatut kasu. Nad pakuvad elukohta kõige suuremale arvule elusliikidest maismaal ning on olulised kliima ja veeringe reguleerimiseks, mulla stabiliseerimiseks ning õhu ja vee puhastamiseks. Metsad on kliimamuutuste vastases võitluses oluline liitlane, kuna neil on jahutav mõju, nad seovad fotosünteesi käigus süsinikku ning nad suudavad säilitada süsinikku mullas ja puitbiomassis, sealhulgas pikaealistes raietoodetes. Lisaks pakuvad metsad ja metsandussektor mitmesuguseid sotsiaal-majanduslikke funktsioone ja kasu, sealhulgas töökohti ja maapiirkondade arenguvõimalusi.',
     tags: ['metsad', 'veeringe', 'kliima', 'süsinik'],
+  },
+  {
+    page: 10,
+    heading: 'ELi liikmesriikide meetodid ja meetmed',
+    excerpt: 'Metsamajandamisel kasutatakse metsade multifunktsionaalsuse ning elurikkuse säilitamise ja taastamise puhul kahte erinevat lähenemisviisi. Esimene on segregatsioonil põhinev lähenemisviis, millega luuakse spetsiaalsed elurikkuse kaitsealad, näiteks tootmisest kõrvalejäetud alad, kuhu ei sekkuta üldse või sekkutakse majandamiseks ainult piiratud määral. Teine on integreeriv lähenemisviis, mis hõlmab elurikkuse säilitamise elemente tootlikus metsamajandamises. Praegu on integreeriv lähenemisviis valdav enamiku ELi liikmesriikide puhul. Integrate Network on näide asjaomase lähenemisviisi edendamisest metsamajandamisel.',
+    tags: ['elurikkus', 'metsamajandamine', 'kaitsealad'],
   },
   {
     page: 13,
@@ -57,6 +63,12 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     excerpt: 'Metsamuld on omaette ökosüsteem. Selles toimub aktiivne elutegevus ja see säilitab suures koguses süsinikku. Mulla seisund omab suurt tähtsust metsa seisundi ja selle seisukohast, milline on metsa roll elurikkuse soodustamisel ja kliimamuutuste leevendamisel. Metsamulla seisundit peab kaitsma nii palju kui võimalik, et ära hoida selle olulist ja püsivat halvenemist. Üks metsamulla seisundi oluline mõjur on seened. Seened toimivad sümbiontide, lagundajate ja patogeenidena, täites metsaökosüsteemides olulisi funktsioone.',
     tags: ['metsamuld', 'süsinik', 'elurikkus'],
     descriptiveRanges: [{ subject: [410, 416], spans: [[418, 524]] }],
+  },
+  {
+    page: 25,
+    heading: 'Metsade mulla- ja veeökosüsteemide säilitamine ja taastamine',
+    excerpt: 'Kaldaäärsed metsad on jõedünaamika oluline element ning neil on oluline roll erinevate ökosüsteemiteenuste pakkumisel, näiteks: i) kaitse üleujutuste eest allavoolu suunas, ii) sette ohjamine, iii) jõekallaste stabiliseerimine, iv) pinnavee saastumise vältimine ning v) erinevatele veeorganismidele varju, varjualuse ja toidu pakkumine. Kaldaäärsed metsad pakuvad looduslikke elupaiku ja koridore ka maismaaorganismidele. Vältida tuleks kaldaäärse taimestiku korrapärast eemaldamist, mida tavaliselt nimetatakse nn puhastamiseks, kuna sellel puudub tõestatud kasu üleujutuste mõju vähendamisele ning sellel võib asjaomasele jõele või ojale olla tugev negatiivne ökoloogiline, hüdroloogiline ja hüdrogeoloogiline mõju.',
+    tags: ['kaldamets', 'jõgi', 'vesi', 'elupaigad'],
   },
   {
     page: 26,
@@ -111,5 +123,17 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     heading: 'Paindlik majandamine ja kliimamuutustele vastupanu võime',
     excerpt: 'Looduslähedasemate metsamajandamistavade rakendamine põhineb tähelepanekutel ja üksikasjalikul planeerimisel. See võimaldab algatada majandamistöid (istutamine, valikraie, kärpimine, lõplik raie jms) vastavalt kahele eesmärgile, milleks on elurikkuse ja kliimamuutustele vastupanu võime suurendamine. See on lähenemisviis, mis võimaldab teha pidevaid kohandusi. Tuginedes täpsete näitajate pidevale jälgimisele, võimaldab looduslähedasem metsamajandamine aja jooksul majandamistoiminguid kohandada olemasoleva dünaamika ja ettenägematute sündmustega.',
     tags: ['kliimamuutused', 'elurikkus', 'metsaplaneerimine'],
+  },
+  {
+    page: 67,
+    heading: 'Looduslähedasemate meetodite rakendamine boreaalses piirkonnas',
+    excerpt: 'Looduslik uuendus peaks olema esimene valik, võttes arvesse selle majanduslikku teostatavust, kohalikke tingimusi ja metsaalatüübi looduslikku varieeruvust. Kui leitakse, et see toob kaasa parema metsa kasvu, struktuurilise mitmekesisuse, liikide mitmekesisuse ja kliimamuutustele vastupanu võime, võib loodusliku uuenduse ühendada kohandatud pärismaiste puuliikide abistatud istutamise või külviga. Igal juhul tuleks eelistada pärismaiseid puuliike, kuna näiteks samblikud ja mükoriisaseened on eriti tundlikud selle suhtes, kas puuliigid on pärismaised või mitte. Võõrliikide elurikkuse potentsiaal on keskmiselt väiksem kui pärismaiste liikide puhul. Lisaks võib võõrliikide puhul olla tegemist invasiivsete liikidega ning need võivad levitada soovimatuid haigusetekitajaid.',
+    tags: ['boreaalne mets', 'metsauuendus', 'pärismaised puuliigid', 'kliima'],
+  },
+  {
+    page: 69,
+    heading: 'Looduslähedasemate meetodite rakendamine boreaalses piirkonnas',
+    excerpt: 'Muud meetmed hõlmavad tootmisest kõrvalejäetud alasid. Tootmisest kõrvalejäetud alad on olulised konkreetsete suure kaitseväärtusega elupaigatüüpide (sealhulgas peamiste metsamaaelupaikade) säilitamiseks. Sellised elupaigad on konkreetsele elupaigale kohandunud haruldaste spetsialistide jaoks olulised ning need võivad olla elupaikade ühendatuse parandamisel keskse tähtsusega. Elupaikade parem ühendatus võib omakorda aidata tagada kõrge kaitseväärtusega elupaikade funktsionaalse võrgustiku. Mis tahes metsamajandamistoimingute puhul on soovitatav minimeerida toiduga varustamiseks, pesitsemiseks ning muu taimestiku ja loomastiku kindlustamiseks vajaliku alustaimestiku eemaldamist ja häirimist.',
+    tags: ['boreaalne mets', 'alustaimestik', 'elupaigad', 'elurikkus'],
   },
 ];
