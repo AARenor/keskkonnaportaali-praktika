@@ -246,8 +246,23 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       || /^(?:mitte|not|except|excluding)$/iu.test(preceding)
       || caretakerLookup;
   });
+  // A named forest can follow a beneficiary in the same provision clause.
+  // Keep the existing name-pair test, and inspect only a bounded span of
+  // original text so a verb in another sentence cannot supply the relation.
+  const namedHabitatProviderForest = hasDirectNamedForestRelation
+    && /(?<!\p{L})elupai[kg]\p{L}*(?!\p{L})/iu.test(text)
+    && ((providerTokens) => providerTokens.some((token, index) => {
+      if (token[0] !== forestAssetWord || index < 3
+        || providerTokens[index - 2][0] !== precedingForestIdentityFirst
+        || providerTokens[index - 1][0] !== precedingForestIdentitySecond) return false;
+      return providerTokens.slice(Math.max(0, index - 6), index - 2).some((verb) => (
+        /^(?:pakub|pakuvad|annab|annavad|loob|loovad)$/iu.test(verb[0])
+          && /^[\p{L}\s]+$/u.test(text.slice(verb.index, token.index + token[0].length))
+      ));
+    }))([...text.matchAll(/[\p{L}\p{N}]+/gu)]);
   const hasNamedForestAssetLookup = hasDirectNamedForestRelation
     && (hasExplicitPrivateForestAsset
+      || namedHabitatProviderForest
       || PRIVATE_ASSET_LOOKUP_ACTION_PATTERN.test(text)
       || ESTONIAN_PRIVATE_OWNERSHIP_PATTERN.test(text)
       || hasNamedForestManagementAssociation

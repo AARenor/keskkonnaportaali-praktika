@@ -14,6 +14,7 @@ import {
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { glossaryAvoidHits } from "./forestry-glossary.mjs";
 import { classifyForestryGeographyScope, normalizeMunicipalityText } from "./municipalities.mjs";
+import { citedPropositionCoverage, openAnswerOnlyRepeatsRequestedFunction, requestsFunction } from "./open_question_alignment.mjs";
 import {
   reviewAnswerShape,
   reviewEvidenceShape,
@@ -232,10 +233,11 @@ export function coordinatedImpactFacets(query, { verbFirst = false } = {}) {
   const frame = IMPACT_QUESTION.exec(normalized);
   if (!frame) return null;
   const tail = normalized.slice(frame.index + frame[0].length).trim();
+  const targets = tail.split(IMPACT_COORDINATION);
+  if (targets.some(requestsFunction)) return null;
   let head = normalized.slice(0, frame.index).trim();
   const inverse = verbFirst ? coordinatedImpactCauses(head, tail, frame[0]) : null;
   if (inverse) return inverse;
-  const targets = tail.split(IMPACT_COORDINATION);
   if (targets.length < 2) return null;
   let causeRoots = queryTerms(head);
   if (!causeRoots.length && verbFirst && frame[0] !== "moju") {
@@ -365,8 +367,12 @@ function answersInformationKind(text, query) {
     && !requested.some((word) => tokensShareStem(token, word)));
 }
 
+const ROOT_COVERAGE_MISS = "LLM_QUERY_ROOT_COVERAGE_MISS";
 
-function answerCoverageResult(text, query, label = "answer", { synthesis = false, allowPartialComparison = false, hasConditionalDifference = false } = {}) {
+
+function answerCoverageResult(text, query, label = "answer", {
+  synthesis = false, allowPartialComparison = false, hasConditionalDifference = false, provePropositions,
+} = {}) {
   const answerIntent = forestEvidenceIntent(query);
   const causalModal = isCausalModalQuestion(query);
   const roots = queryTerms(query)
@@ -549,22 +555,26 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
   const required = synthesis
     ? Math.max(1, Math.ceil(roots.length / 2))
     : roots.length <= 3 ? roots.length : Math.ceil(roots.length * 0.75);
-  if (matched.length < required) {
-    failCheck(rejectionWithText(
+  if (matched.length < required && !provePropositions?.()) {
+    const error = rejectionWithText(
       `LLM ${label} does not answer the requested intent (${matched.length}/${roots.length})`,
       `missing roots: ${roots.filter((root) => !matched.includes(root)).join(", ")}`,
-    ));
+    );
+    error.code = ROOT_COVERAGE_MISS;
+    failCheck(error);
   }
   return true;
 }
-function independentQuestionCoverage(text, query) {
+function independentQuestionCoverage(text, query, provePropositions) {
   const questions = splitIndependentQuestions(query);
   if (!questions) return null;
+  let onlyRootMisses = true;
   const missing = questions.flatMap((question, index) => {
     try {
       answerCoverageResult(text, question);
       return [];
-    } catch {
+    } catch (error) {
+      onlyRootMisses &&= error?.code === ROOT_COVERAGE_MISS;
       return [`nr ${index + 1}`];
     }
   });
@@ -574,6 +584,7 @@ function independentQuestionCoverage(text, query) {
   if (missing.length === questions.length || asksForPreciseQuantity(query)
     || asksForDuration(query) || /\b(?:19|20)\d{2}\b/u.test(normalize(query))
     || /\b(?:tohib|tohi|voib|voivad|lubat\w*|keelat\w*)\b/u.test(normalize(query))) {
+    if (onlyRootMisses && provePropositions?.()) return true;
     throw new Error("LLM answer does not answer the requested intent");
   }
   return missing.length === 1
@@ -970,19 +981,23 @@ function validateGroundedProposal(rawPayload, draft, query, evidencePack) {
   // rejected fields, headings and notes cannot supply the missing facet.
   const synthesis = draft?.evidence?.answerIntent === "multi-source-synthesis";
   const answerText = [definitionExpansion, finalIntro, ...finalParts.map((part) => part.text)].join(" ");
-  const conditionalDifference = conditionalDifferenceCoverage(query, [
-    { text: finalIntro, citations: finalIntroCitations },
-    ...finalParts,
-  ], evidencePack);
+  const citedFields = [{ text: finalIntro, citations: finalIntroCitations }, ...finalParts];
+  const conditionalDifference = conditionalDifferenceCoverage(query, citedFields, evidencePack);
   if (conditionalDifference === false) {
     throw new Error("LLM answer changes a cited subtraction relationship or its condition");
   }
-  const coverage = independentQuestionCoverage(answerText, query)
+  const provePropositions = () => citedPropositionCoverage(query, citedFields, evidencePack);
+  const coverage = independentQuestionCoverage(answerText, query, provePropositions)
     ?? answerCoverageResult(answerText, query, "answer", {
       synthesis,
       allowPartialComparison: synthesis,
       hasConditionalDifference: conditionalDifference === true,
+      provePropositions,
     });
+  if ((coverage === true || (Array.isArray(coverage) && !coverage.length))
+    && openAnswerOnlyRepeatsRequestedFunction(query, answerText)) {
+    throw new Error("LLM answer only repeats the requested role without naming it");
+  }
   if ([finalIntro, ...finalParts.map((part) => part.text)].filter(Boolean).join("\n").length > MAX_ANSWER_TOTAL_CHARS) {
     throw new Error("LLM final answer exceeds the configured character limit");
   }

@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { statesAskedTime } from "./answer_coverage.mjs";
 import { EU_FOREST_GUIDANCE_SCOPE, reviewedEuForestDescriptions } from "./eu_forest_guide.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
+import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { queryNeedsFreshness } from "./corpus_query.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { classifyForestryGeographyScope } from "./municipalities.mjs";
+import { essiveRoleOptions } from "./proposition-grounding.mjs";
 import { answersAskedDuration, asksForDuration, asksForPreciseQuantity, hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages } from "./search_evidence.mjs";
 import { FOREST_VOCABULARY_PATTERN, forestEvidenceIntent, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { tokensShareStem } from "./llm_claim_grounding.mjs";
@@ -280,6 +282,243 @@ export function openAnswerShowsRequestedRelation(query, text) {
     return EXPLANATION_LINK.test(statement) || EXPLANATORY_RELATION.test(statement)
       || DIRECTED_CAUSE.test(statement) || DEPENDENCY_RELATION.test(statement) || CAUSAL_MECHANISM.test(statement);
   });
+}
+
+const IMPACT_ACTION = /\b(mojuta|pohjusta|tekita|soodusta|ohusta|paranda|halvenda|suurenda|vahenda)(?:da|b|vad)\b/u;
+const INFLUENCE_NOUN = / (?:mojur|mojutaja) on /u;
+const POSSIBILITY = /\b(?:voib|voivad|voiks|voiksid|saab|saavad)\b/u;
+const SHARED_ROLE_SUBJECT = / (?:ja|ning) (?=(?:taida|oma|mangi)(?:b|vad)\b)/u;
+const ASKED_KIND = /^(?:mis|millist|milliseid|missugust|missuguseid) /u;
+const FUNCTION_NOUN = /^(?:rolli?|rolle|funktsiooni?|funktsioone|ulesannet|ulesandeid)$/u;
+const FUNCTION_PREDICATE = /^(?:taida|oma|mangi)(?:b|vad)$/u;
+const FUNCTION_STATEMENT = /(?<!\p{L})(?:toimi|tegutse|täida|taida|oma|mängi|mangi)(?:b|vad)(?!\p{L})/giu;
+const SHARED_KIND = / (?:ja|ning) (?=(?:millist|milliseid|missugust|missuguseid) )/u;
+const FINITE_ACTION = /^[a-z]{3,}(?:b|vad)$/u;
+const STATED_ACTION = /(?<!\p{L})\p{L}{3,}(?:b|vad|des)(?!\p{L})/gu;
+const COMPLEMENT_BOUNDARY = /([,;:]|\s+(?:ja|ning)\s+)/iu;
+const OTHER_CLAUSE_HEAD = /^(?:on|oli|olid|oleks|kes|mis|mille|mida|kus|et|[a-z]{3,}(?:takse|ti))$/u;
+const UNBOUND_RELATION = /\b(?:ei|ega|mitte|ainult|uksnes|kui|juhul|kuid|aga|ning\s+et)\b/u;
+const SHARED_SUBJECT_PRONOUN = /^(?:nad|need|ta|see)$/u;
+
+function sameRelationWord(left, right) {
+  if (left === right) return true;
+  const rightForms = causalWordForms(right);
+  return causalWordForms(left).some((form) => rightForms.includes(form));
+}
+
+function sameRelationPhrase(left, right) {
+  const first = left.split(" ");
+  const second = right.split(" ");
+  return first.length === second.length && first.every((word, at) => sameRelationWord(word, second[at]));
+}
+
+function impactProposition(value) {
+  const statement = value.split(SHARED_ROLE_SUBJECT, 1)[0];
+  const noun = INFLUENCE_NOUN.exec(statement);
+  if (noun) {
+    const effect = statement.slice(0, noun.index)
+      .replace(/^(?:uks|uhe) /u, "").replace(/ (?:tahtis|oluline|peamine)$/u, "");
+    const cause = statement.slice(noun.index + noun[0].length);
+    return effect && cause ? { cause, effect, action: "mojuta" } : null;
+  }
+  const verb = IMPACT_ACTION.exec(statement);
+  if (!verb) return null;
+  let head = statement.slice(0, verb.index).trimEnd();
+  let tail = statement.slice(verb.index + verb[0].length).trimStart();
+  const modal = POSSIBILITY.exec(head);
+  if (modal) {
+    const medialObject = head.slice(modal.index + modal[0].length).trim();
+    if (medialObject && tail) return null;
+    tail ||= medialObject;
+    head = head.slice(0, modal.index).trimEnd();
+  }
+  // An object before the finite verb cannot be used as evidence in the
+  // opposite direction. Otherwise keep the two ordered arguments intact.
+  const objectFirst = !modal && /(?:[aeiou]t|mist)$/u.test(head);
+  const sides = orderedCausalSides(head, tail, !objectFirst);
+  return sides && { ...sides, action: verb[1] };
+}
+
+function withLocation(value) {
+  const words = value.split(" ");
+  const location = words.length > 1 && /(?:[aeiu]s|des)$/u.test(words.at(-1)) ? words.pop() : "";
+  return { subject: words.join(" "), location };
+}
+
+export function requestsFunction(value) {
+  return ASKED_KIND.test(value) && FUNCTION_NOUN.test(value.replace(ASKED_KIND, "").split(" ", 1)[0]);
+}
+
+function requestedFunction(value) {
+  const [noun, ...rest] = value.replace(ASKED_KIND, "").split(" ");
+  if (!ASKED_KIND.test(value) || !FUNCTION_NOUN.test(noun)) return null;
+  const verb = rest.findIndex((word) => FUNCTION_PREDICATE.test(word));
+  if (verb < 0 || (verb > 0 && verb !== rest.length - 1)) return null;
+  const actor = (verb === 0 ? rest.slice(1) : rest.slice(0, verb)).join(" ");
+  return actor ? withLocation(actor) : null;
+}
+
+function actionStem(value) {
+  // Finite and converb forms can differ by consonant length, e.g.
+  // "pakub" and "pakkudes".
+  return normalize(value).replace(/(?:vad|b|des)$/u, "").replace(/([a-z])\1+/gu, "$1");
+}
+
+function sharedKindRequests(value) {
+  const slots = value.split(SHARED_KIND);
+  if (slots.length !== 2 || !slots.every((slot) => ASKED_KIND.test(slot))) return null;
+  const first = slots[0].replace(ASKED_KIND, "");
+  const second = slots[1].replace(ASKED_KIND, "").split(" ");
+  const verb = second.findIndex((word) => FINITE_ACTION.test(word));
+  if (!first || verb < 1 || verb === second.length - 1) return null;
+  const actor = withLocation(second.slice(verb + 1).join(" "));
+  return [first, second.slice(0, verb).join(" ")].map((object) => ({
+    kind: "kind", action: actionStem(second[verb]), object, ...actor,
+  }));
+}
+
+function propositionalRequests(query) {
+  const raw = String(query || "").trim();
+  const text = stripAnswerStyleHints(normalize(raw));
+  if (!raw || raw.length > 240 || /\d|§/u.test(raw) || OPEN_SCOPE_LIMIT.test(text) || UNBOUND_RELATION.test(text)
+    || asksForBindingOrSiteDecision(raw) || asksForPreciseQuantity(raw) || asksForDuration(raw)
+    || queryNeedsFreshness(raw) || !statesAskedTime(raw, "") || forestEvidenceIntent(raw)
+    || comparisonSubjects(raw).length
+    || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)) return null;
+  const sentences = raw.split(/(?<=[.!])\s+/u);
+  const asked = sentences.pop();
+  const clauses = splitIndependentQuestions(asked);
+  if (!clauses && !/^kas\b/iu.test(asked)) return sentences.length ? null : sharedKindRequests(text);
+  const normalized = (clauses || [asked]).map((clause) => stripAnswerStyleHints(normalize(clause)));
+  const effectAt = normalized.findIndex((clause) => clause.startsWith("kas "));
+  if (effectAt < 0 || (!clauses && !POSSIBILITY.test(normalized[effectAt]))) return null;
+  const impact = impactProposition(normalized[effectAt].slice(4));
+  const role = clauses ? requestedFunction(normalized[1 - effectAt]) : null;
+  if (!impact || (clauses && !role)) return null;
+  // Resolve only the referring subject of the second question. A restricted
+  // actor in the first question stays restricted on both sides.
+  if (effectAt === 0 && role && SHARED_SUBJECT_PRONOUN.test(role.subject)) role.subject = impact.cause;
+  if (effectAt === 1 && SHARED_SUBJECT_PRONOUN.test(impact.cause)) impact.cause = role.subject;
+  if (SHARED_SUBJECT_PRONOUN.test(impact.cause) || SHARED_SUBJECT_PRONOUN.test(role?.subject || "")) return null;
+  const topics = [impact.cause, impact.effect, role?.subject, role?.location].filter(Boolean).join(" ").split(" ");
+  if (sentences.some((sentence) => normalize(sentence).split(" ").some((word) => word !== "on"
+    && !topics.some((topic) => sameRelationWord(word, topic))))) return null;
+  const requests = [{ kind: "impact", ...impact }];
+  if (role) requests.push({ kind: "role", ...role });
+  return requests;
+}
+
+function namesBoundLocation(statement, location) {
+  return !location || ` ${statement} `.includes(` ${location} `);
+}
+
+// Keep list punctuation but stop at a new predicate or clause boundary.
+// Adjacent statements in the same source sentence are not shared arguments.
+function boundPredicateTail(value) {
+  const pieces = value.split(COMPLEMENT_BOUNDARY);
+  for (let at = 0; at < pieces.length; at += 2) {
+    if (pieces[at - 1] === ";" || pieces[at - 1] === ":"
+      || normalize(pieces[at]).split(" ").some((word) => FINITE_ACTION.test(word) || OTHER_CLAUSE_HEAD.test(word))) {
+      return pieces.slice(0, Math.max(0, at - 1)).join("");
+    }
+  }
+  return value;
+}
+
+function functionComplement(passage, request) {
+  for (const verb of passage.matchAll(FUNCTION_STATEMENT)) {
+    const before = normalize(passage.slice(0, verb.index));
+    const previous = / (?:ja|ning)$/u.test(before) && impactProposition(before.slice(0, before.lastIndexOf(" ")));
+    const actor = previous ? { subject: previous.cause, location: "" } : withLocation(before);
+    if (!sameRelationPhrase(actor.subject, request.subject)) continue;
+    const after = passage.slice(verb.index + verb[0].length);
+    const complement = boundPredicateTail(after);
+    if (request.location && actor.location !== request.location) {
+      const [main, ...linked] = complement.split(",").map(normalize);
+      if (!namesBoundLocation(main, request.location)
+        && !linked.some((clause) => clause.startsWith("taites ") && namesBoundLocation(clause, request.location))) continue;
+    }
+    return { complement, hasOtherClause: complement !== after };
+  }
+  return null;
+}
+
+function describedKinds(value, object) {
+  const required = object.split(" ").length;
+  return value.split(/[,;:]|\s+(?:ja|ning)\s+/iu).map(normalize).filter((group) => {
+    const words = group.split(" ");
+    const head = words.at(-1);
+    return (words.length === required + 1 && /[aeiou](?:[dt])?$/u.test(words[0])
+      && sameRelationPhrase(words.slice(1).join(" "), object))
+      // Only a bare compound is a type witness, not a clause ending in it.
+      || (words.length === 1 && required === 1 && object.length >= 5
+        && head.length >= object.length + 3 && head.endsWith(object));
+  });
+}
+
+function propositionKeys(passage, request) {
+  const statement = normalize(passage);
+  if (passage.includes("?") || UNBOUND_RELATION.test(statement) || passageDisclaimsEvidence(passage)) return [];
+  if (request.kind === "impact") {
+    const witness = impactProposition(statement);
+    return witness && (request.action === "mojuta" || witness.action === request.action)
+      && sameRelationPhrase(witness.cause, request.cause) && sameRelationPhrase(witness.effect, request.effect)
+      ? [witness.action] : [];
+  }
+  if (request.kind === "role") {
+    const binding = functionComplement(passage, request);
+    const options = binding && essiveRoleOptions(binding.complement);
+    return options?.size ? [[...options].sort().join(" ")] : [];
+  }
+  for (const verb of passage.matchAll(STATED_ACTION)) {
+    if (actionStem(verb[0]) !== request.action) continue;
+    const before = passage.slice(0, verb.index).trimEnd();
+    const lead = normalize(before);
+    const action = normalize(verb[0]);
+    const dependent = action.endsWith("des");
+    const roleVerb = dependent && ROLE_PREDICATE.exec(lead);
+    if (dependent && (!EXPLANATION_LINK.test(action) || !before.endsWith(",") || /[,;:]/u.test(before.slice(0, -1))
+      || !roleVerb || !lead.slice(roleVerb.index + roleVerb[0].length).split(" ").some((word) => FUNCTION_NOUN.test(word)))) continue;
+    const actor = withLocation(roleVerb ? lead.slice(0, roleVerb.index).trimEnd() : lead);
+    if (!sameRelationPhrase(actor.subject, request.subject) || !namesBoundLocation(lead, request.location)) continue;
+    const kinds = describedKinds(boundPredicateTail(passage.slice(verb.index + verb[0].length)), request.object);
+    if (kinds.length) return kinds;
+  }
+  return [];
+}
+
+// An explicit role frame filled only with the question's own generic words
+// is not detail. Unknown statements are not evidence of such an omission.
+export function openAnswerOnlyRepeatsRequestedFunction(query, text) {
+  if (!ROLE_REQUEST.test(normalize(query))) return false;
+  const [impact, role] = propositionalRequests(query) || [];
+  if (impact?.kind !== "impact" || role?.kind !== "role") return false;
+  let echo = false;
+  return splitTextPassages(text).every((passage) => {
+    const binding = functionComplement(passage, role);
+    if (!binding) return passage.matchAll(FUNCTION_STATEMENT).next().done && propositionKeys(passage, impact).length > 0;
+    if (binding.hasOtherClause) return false;
+    const words = normalize(binding.complement).split(" ");
+    const generic = words.some((word) => FUNCTION_NOUN.test(word))
+      && words.every((word) => FUNCTION_NOUN.test(word) || SIGNIFICANCE.test(word) || word === role.location);
+    echo ||= generic;
+    return generic;
+  }) && echo;
+}
+
+// Coverage is independent of claim admission. Only a delivered statement and
+// an intact passage in one of that field's citations can witness a request.
+export function citedPropositionCoverage(query, fields, evidencePack) {
+  const requests = propositionalRequests(query);
+  if (!requests) return false;
+  const passages = new Map(evidencePack.entries.map(({ citation, content }) => [citation, splitTextPassages(content)]));
+  const claims = fields.map(({ text, citations }) => ({ text: splitTextPassages(text), citations }));
+  return requests.every((request) => claims.some(({ text, citations }) => {
+    const stated = text.flatMap((passage) => propositionKeys(passage, request));
+    return stated.length > 0 && citations.some((citation) => passages.get(citation)?.some((passage) => (
+      propositionKeys(passage, request).some((key) => stated.some((claim) => sameRelationPhrase(claim, key)))
+    )));
+  }));
 }
 
 function damageIntervention(asked) {

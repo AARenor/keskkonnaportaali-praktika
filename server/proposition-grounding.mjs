@@ -1235,6 +1235,13 @@ function roleLists(tokens, from = 0) {
   return lists;
 }
 
+// The question validator checks role complements of an already bound actor.
+// Keep its grammar the same as the claim validator's subgroup check.
+export function essiveRoleOptions(value) {
+  const tokens = roleTokens(`${value} `);
+  return roleLists(tokens).find(({ start }) => tokens.slice(0, start).every((token) => ROLE_WORD.test(token)))?.roles;
+}
+
 function roleScopedSubject(tokens) {
   // Both "X-na toimivad Y-d" and "Y-d, kes toimivad X-na," narrow the actor.
   // An adjective derived from a listed role can narrow the same actor too.

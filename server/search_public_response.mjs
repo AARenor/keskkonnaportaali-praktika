@@ -544,10 +544,13 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
     .map((citation) => citationMap.get(citation))
     .filter(Number.isInteger))];
   const retainedParts = answerParts.filter((part) => !citesWithheldCopy(part?.citations));
-  const partialCompound = answer?.format === "compound" && !withheldAnswer
-    && retainedParts.length < answerParts.length;
+  const removedPart = retainedParts.length < answerParts.length;
+  const hasRetainedClaim = Boolean(String(answer?.intro || "").trim() && answer?.introCitations?.length)
+    || retainedParts.some((part) => String(part?.text || "").trim() && part?.citations?.length);
+  const publicationWithheld = withheldAnswer || (removedPart && !hasRetainedClaim);
+  const partialAnswer = removedPart && !publicationWithheld;
   const publishedSources = publicSourceList(visibleSources);
-  const remainingCitations = partialCompound
+  const remainingCitations = publicationWithheld ? new Set() : partialAnswer
     ? new Set([
       ...(answer.introCitations || []),
       ...retainedParts.flatMap((part) => part.citations || []),
@@ -556,16 +559,16 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
     : usedCitations;
   const projected = attachPublicationCopyExpiry({
     ...response,
-    clarification: withheldAnswer ? WITHHELD_COPY_CLARIFICATION
-      : partialCompound ? PARTIAL_COPY_CLARIFICATION : response.clarification,
-    chart: chart && !withheldCitations.has(Number(chart.citation))
+    clarification: publicationWithheld ? WITHHELD_COPY_CLARIFICATION
+      : partialAnswer ? PARTIAL_COPY_CLARIFICATION : response.clarification,
+    chart: !publicationWithheld && chart && !withheldCitations.has(Number(chart.citation))
       ? { ...chart, citation: citationMap.get(chart.citation) }
       : undefined,
-    answer: answer ? (withheldAnswer
+    answer: answer ? (publicationWithheld
       ? withheldAnswerCard()
       : {
         ...answer,
-        ...(partialCompound ? { eyebrow: "Osaline vastus", title: "Vastus küsimuse osale", note: "" } : {}),
+        ...(partialAnswer ? { eyebrow: "Osaline vastus", title: "Vastus küsimuse osale", note: "" } : {}),
         intro: condenseRedundantSentences(answer.intro, { mergeDefinitions: true }),
         introCitations: compactCitations(answer.introCitations),
         parts: retainedParts.map((part) => ({

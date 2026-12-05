@@ -68,10 +68,23 @@ export function classifyPrivacyContactRules(text, reviewedState) {
   const matchesEnglishPersonalPattern = ENGLISH_PERSONAL_LOOKUP_PATTERNS
     .some((pattern) => pattern.test(text));
   const words = text.match(/[\p{L}\p{N}]+/gu) || [];
+  const hasSpecificHabitatProviderReference = CADASTRE_PATTERN.test(text)
+    || /(?<!\p{L})(?:registr\p{L}*|katastr\p{L}*|kinnist\p{L}*|metsaeraldis\p{L}*|metsakinnist\p{L}*|aadress\p{L}*|omanik\p{L}*|eraisik\p{L}*)(?!\p{L})/iu.test(text);
   const sensitiveIndex = words.findIndex((word, index) => {
     // Providing habitat for species describes ecology, not a person's home.
     // Disambiguate only this local grammatical use; any other contact or
     // personal attribute elsewhere in the input is still scanned.
+    // In a question such as "millist elupaika pakub ...", the habitat is
+    // the object of a provision verb, not a request for someone's residence.
+    // Only this token is disambiguated; all other fields and names stay intact.
+    const providedHabitat = !hasSpecificHabitatProviderReference
+      && /^elupai[kg]\p{L}*$/iu.test(word)
+      && /^(?:millist|milliseid|mis|mida)$/iu.test(words[index - 1] || "")
+      && (/^(?:pakub|pakuvad|annab|annavad|loob|loovad)$/iu.test(words[index + 1] || "")
+        || (/^ja$/iu.test(words[index + 1] || "")
+          && /^milliseid$/iu.test(words[index + 2] || "")
+          && /^(?:varusid|toitaineid)$/iu.test(words[index + 3] || "")
+          && /^(?:pakub|pakuvad|annab|annavad|loob|loovad)$/iu.test(words[index + 4] || "")));
     const speciesHabitat = /^elupai[kg]\p{L}*$/iu.test(word)
       && /^(?:liiki|looma|taime|lindu)\p{L}*$/iu.test(words[index - 1] || "")
       && (/^(?:pakk|loo|saa|tag)\p{L}*$/iu.test(words[index + 1] || "")
@@ -90,7 +103,7 @@ export function classifyPrivacyContactRules(text, reviewedState) {
         || (HABITAT_EFFECT_VERB.test(words[index - 3] || "") && HABITAT_FOREST_STAND.test(words[index - 4] || "")));
     const habitatCompound = /^elupaiga/iu.test(word)
       && isLowercaseEcologicalSubject(word.slice("elupaiga".length));
-    return (!speciesHabitat && !speciesHabitatEffect && !habitatCompound && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
+    return (!providedHabitat && !speciesHabitat && !speciesHabitatEffect && !habitatCompound && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
       || PRIVATE_PERSON_ATTRIBUTE_TOKEN_PATTERN.test(word);
   });
   const hasSensitivePersonalAttribute = PRIVATE_PERSON_ATTRIBUTE_PATTERN.test(text);

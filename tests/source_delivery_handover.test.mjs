@@ -1234,6 +1234,95 @@ test("a compound answer labels a late-withheld second claim as partial", () => {
     "a removed source cannot immediately expire the remaining current answer");
 });
 
+test("a generated answer labels a late-withheld cited part as partial", () => {
+  const { startedAt, closedAt, currentText, currentPart, draft } = compoundPublicationFixture();
+  delete draft.answer.format;
+  const before = publicResponse(draft, { now: startedAt, copyNow: startedAt });
+  assert.equal(before.answer.eyebrow, "Allikapõhine vastus");
+  assert.equal(before.answer.parts.length, 2);
+
+  const after = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(after.answer.eyebrow, "Osaline vastus");
+  assert.equal(after.answer.intro, currentText);
+  assert.deepEqual(after.answer.introCitations, [1]);
+  assert.deepEqual(after.answer.parts.map((part) => [part.text, part.citations]), [[currentPart, [1]]]);
+  assert.equal(after.answer.note, "");
+  assert.match(after.clarification, /osa|osaliselt/iu);
+  assert.equal(after.sources.length, 2);
+  assert.equal(after.sources[1].url, OTHER_URL);
+  assert.doesNotMatch(JSON.stringify(after), /PIIRATUD_KLAUSLI_SISU/u);
+  assert.ok(after[ANSWER_SOURCE_EXPIRY] === null || after[ANSWER_SOURCE_EXPIRY] > closedAt + 1);
+});
+
+test("a retained generated claim keeps its remapped citation after the first source expires", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  delete draft.answer.format;
+  draft.sources.reverse();
+  draft.sources[0].citation = 1;
+  draft.sources[1].citation = 2;
+  draft.answer.introCitations = [2];
+  draft.answer.parts[0].citations = [2];
+  draft.answer.parts[1].citations = [1];
+
+  const after = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(after.answer.eyebrow, "Osaline vastus");
+  assert.deepEqual(after.answer.introCitations, [2]);
+  assert.deepEqual(after.answer.parts[0].citations, [2]);
+  assert.equal(after.sources[1].url, FOREST_URL);
+  assert.ok(after[ANSWER_SOURCE_EXPIRY] === null || after[ANSWER_SOURCE_EXPIRY] > closedAt + 1);
+});
+
+test("a generated answer keeps its independent evidence eligibility clock", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  delete draft.answer.format;
+  draft.sources[0]._evidenceStatusAt = new Date(startedAt).toISOString();
+  draft.sources[0].freshness = {
+    class: "cached-official-page",
+    basis: "retrieved-at",
+    maxAgeMs: 1_000,
+    requiresSourceTimestamp: true,
+  };
+  draft.sources[1] = fetchedRecord({
+    citation: 2,
+    url: OTHER_URL,
+    witness: policyFor({ finalUrl: OTHER_URL }),
+  });
+
+  const after = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(after.answer.eyebrow, "Allikapõhine vastus");
+  assert.equal(after.answer.parts.length, 2);
+  assert.deepEqual(after.answer.introCitations, [1]);
+});
+
+test("a generated answer without any surviving cited claim is withheld", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  delete draft.answer.format;
+  draft.answer.intro = "Vastus põhineb ametlikul allikal.";
+  draft.answer.introCitations = [];
+  draft.answer.parts = [draft.answer.parts[1]];
+
+  const after = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(after.answer.eyebrow, "Allikas ei ole enam avaldatav");
+  assert.deepEqual(after.answer.introCitations, []);
+  assert.deepEqual(after.answer.parts, []);
+  assert.equal(after.sources.length, 1);
+  assert.equal(after.sources[0].url, OTHER_URL);
+  assert.doesNotMatch(JSON.stringify(after), /PIIRATUD_KLAUSLI_SISU/u);
+});
+
+test("a generated answer still withholds the card when its intro source expires", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  delete draft.answer.format;
+  draft.answer.intro = "PIIRATUD_KLAUSLI_SISU";
+  draft.answer.introCitations = [2];
+  draft.answer.parts = [draft.answer.parts[0]];
+
+  const after = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(after.answer.eyebrow, "Allikas ei ole enam avaldatav");
+  assert.deepEqual(after.answer.parts, []);
+  assert.doesNotMatch(JSON.stringify(after.answer), /PIIRATUD_KLAUSLI_SISU/u);
+});
+
 test("a compound answer still withholds the card when its intro source expires", () => {
   const { startedAt, closedAt, draft } = compoundPublicationFixture();
   draft.answer.intro = "PIIRATUD_KLAUSLI_SISU";
