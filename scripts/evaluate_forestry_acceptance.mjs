@@ -7,7 +7,7 @@ import { isReviewedEuForestGuideCitation } from "../server/citation-policy.mjs";
 import { contextualRetrievalQuery } from "../server/retrieval_context.mjs";
 import { publicSourceWitnessKey, sourceResourceKey } from "../server/source-identity.mjs";
 import { SEARCH_JOB_CANCEL_PATH, SEARCH_JOB_CREATE_PATH, SEARCH_JOB_POLL_PATH, readSearchJob } from "../src/search_jobs.js";
-import { followUpRequestPayload, isNoAnswerCard, isSourceOnlyCard, searchRequestPayload } from "../src/search_request.js";
+import { followUpRequestPayload, hasNoModelWording, isNoAnswerCard, isSourceOnlyCard, searchRequestPayload } from "../src/search_request.js";
 import { verifiedListingWitnesses } from "./evaluation_listing_witness.mjs";
 import { requestBoundedAuditJson } from "./audit-http.mjs";
 
@@ -71,9 +71,15 @@ export function safeSource(source) {
 function answerSections(answer) {
   return [
     { text: answer?.intro, refs: answer?.introCitations },
-    ...list(answer?.parts).map((part) => ({ text: part?.text, refs: part?.citations })),
+    ...list(answer?.parts).map((part) => {
+      const stepHeading = ["procedure", "compound"].includes(answer?.format)
+        && part?.role === "step" && Number.isInteger(part?.step) && part.step > 0
+        && /^Samm\s+\d+[.:]?$/iu.test(String(part?.title || "").trim());
+      const title = !stepHeading ? text(part?.title, 500) : "";
+      return { text: part?.text, refs: part?.citations, ...(title ? { title } : {}) };
+    }),
   ].filter((section) => typeof section.text === "string" && section.text.trim())
-    .map((section) => ({ text: text(section.text, 4_000), refs: list(section.refs).map((ref) => Number.isInteger(ref) ? ref : null) }));
+    .map((section) => ({ text: text(section.text, 4_000), refs: list(section.refs).map((ref) => Number.isInteger(ref) ? ref : null), ...(section.title ? { title: section.title } : {}) }));
 }
 
 function citedAnswerSources(result) {
@@ -81,7 +87,7 @@ function citedAnswerSources(result) {
   return list(result.sources).filter((source) => refs.has(source.citation));
 }
 
-function reviewView(result, witnessedSources) {
+export function reviewView(result, witnessedSources, { followUp = false, listing = null } = {}) {
   const answer = result?.answer;
   const sections = answerSections(answer);
   const refs = new Set(sections.flatMap((section) => section.refs));
@@ -93,8 +99,25 @@ function reviewView(result, witnessedSources) {
     ...(Number.isInteger(source.listingRank) ? { listingRank: source.listingRank } : {}),
     visible: refs.has(source.citation) ? witnessedSources.has(source) : null,
   }));
+  const noAnswer = !answer?.aiUnavailable && isNoAnswerCard(answer);
+  const cardVisible = followUp || !(noAnswer && list((listing || result?.searchResults)?.items).length);
+  let visibleNote = "";
+  if (cardVisible && typeof answer?.note === "string") {
+    if (!followUp || hasNoModelWording(answer)) {
+      visibleNote = answer.note;
+    } else if (answer.eyebrow === "Osaline vastus") {
+      const partialNote = answer.note.replace("See vastus kordab eelmises vastuses antud teavet.", "").trim();
+      const wording = [answer.intro, ...list(answer.parts).map((part) => part?.text)].filter(Boolean).join(" ");
+      if (partialNote && !wording.includes(partialNote)) visibleNote = partialNote;
+    }
+  }
+  const redundantNote = "Vastuses kasutatakse ainult kuvatud ametlikke allikaid. Õigusliku või asukohapõhise otsuse puhul kontrolli alati algallikat.";
+  if (visibleNote.replace(/\s+/gu, " ").trim() === redundantNote) visibleNote = "";
+  const clarification = cardVisible && !followUp ? text(result?.clarification, 4_000) : "";
   return {
     mode: mode(answer), eyebrow: text(answer?.eyebrow, 120), sections, sources,
+    ...(visibleNote ? { note: text(visibleNote, 4_000) } : {}),
+    ...(clarification ? { clarification } : {}),
     invalidCitation: sections.some(({ refs }) => refs.some((ref) => {
       if (ref === null || ref < 1) return true;
       const matches = sources.filter((source) => source.citation === ref);
@@ -224,7 +247,7 @@ async function collectCase(origin, item, roots, expectedBuild, verifyLaterPages)
     const witness = await witnessLaterPages(origin, payload, listing, result, expectedBuild, verifyLaterPages && !row.buildMismatch);
     if (verifyLaterPages) row.laterPageReads = witness.reads;
     row.buildMismatch ||= witness.buildMismatch;
-    row.final = reviewView(result, witness.verified);
+    row.final = reviewView(result, witness.verified, { followUp: Boolean(previous), listing });
   }
   const items = list(listing?.items);
   row.resultCount = items.length;
@@ -232,7 +255,7 @@ async function collectCase(origin, item, roots, expectedBuild, verifyLaterPages)
   row.results = items.slice(0, 20).map(safeSource);
   if (draft) {
     const witnesses = await verifiedListingWitnesses(citedAnswerSources(draft), listing, () => null);
-    row.draft = reviewView(draft, witnesses);
+    row.draft = reviewView(draft, witnesses, { followUp: Boolean(previous), listing });
   }
   return row;
 }
