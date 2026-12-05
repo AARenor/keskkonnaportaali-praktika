@@ -15,8 +15,51 @@ const LAYER_PASSAGE = "EELIS-es sisalduvatest andmetest on Keskkonnaportaalis k�
 const BOUNDARY_PASSAGE = "EELISe avalikul kaardikihil Kaitsealad on kaitsealade välispiirid ja kaardikihil Hoiualad on hoiualade piirid.";
 const BOUNDARY_NAVIGATION = "Keskkonnaportaali rakenduses Andmed ja kaart ava Kaardikihid, seejärel Looduse kaitse ja Kaitstavad loodusobjektid ning lülita sisse vajalik kiht: Kaitsealad või Hoiualad.";
 
-// The context contains approved questions, not the previous answer or click.
-// A reference to a map therefore cannot identify which application was shown.
+const BOUNDARY_VIEWER_URL = "https://register.keskkonnaportaal.ee/register";
+const MAP_SCOPE_NOTE = "Kaardivaade ei kinnita konkreetse kinnistu piiranguid ega anna raieluba.";
+const UNKNOWN_MAP_NOTE = `Kui mõtled Metsaregistrit, ei saa ma kinnitada, kas selle kaardil kaitseala piir on näha. Kontrollitud vaade on Andmed ja kaart. Kas mõtlesid Metsaregistrit või muud kaarti? ${MAP_SCOPE_NOTE}`;
+const PARTIAL_MAP_NOTE = "Eelmisest küsimusest ei selgu, millist kaarti kasutasid. Teise vajaliku kaardijuhise kohta ei leidnud ma kinnitatud allikat. Kas mõtlesid Metsaregistrit või muud kaarti?";
+const KNOWN_MAPS = [
+  {
+    url: "https://register.metsad.ee/",
+    title: /\bmetsaportaal(?:i|is|ist|ile)?\b|\bmetsaregistri\s+kaard\w*|\bmetsaregistri\s+kaart\b/u,
+    reference: "eelmises vastuses nimetatud Metsaportaali",
+  },
+  {
+    url: BOUNDARY_VIEWER_URL,
+    title: /\bandmed ja kaart\b/u,
+    reference: "eelmises vastuses nimetatud vaadet Andmed ja kaart",
+  },
+];
+
+// The client history is a reference hint, not proof of what a map displays.
+// Only the latest answer is considered; never echo arbitrary history text.
+export function forestBoundaryMapReferenceNote(result, previousAnswers) {
+  const note = result?.answer?.note;
+  if (note !== UNKNOWN_MAP_NOTE && note !== PARTIAL_MAP_NOTE) return note;
+  const previous = previousAnswers.at(-1);
+  if (typeof previous !== "string") return note;
+  const bounded = previous.slice(0, 4_000);
+  const text = normalize(bounded);
+  if (/\bvoi\s+(?:(?:ava|kasuta|vaata)\s+)?(?:teist|teise|muud|monda muud)\s+kaar(?:t|d)\w*/u.test(text)) return note;
+  const urls = [...bounded.matchAll(/https?:\/\/[^\s<>"']+/giu)]
+    .map(([url]) => url.replace(/[),.;]+$/u, ""));
+  // An additional URL could be a differently named viewer. Do not select one
+  // of several possible destinations without knowing which the user meant.
+  if (urls.some((url) => !KNOWN_MAPS.some((map) => url === map.url))) return note;
+  const named = KNOWN_MAPS.filter((map) => urls.includes(map.url) || map.title.test(text));
+  if (named.length !== 1) return note;
+  const [referent] = named;
+  const verifiedViewer = note === UNKNOWN_MAP_NOTE && (result.sources || []).some((source) => (
+    source.url === BOUNDARY_URL && source.actionUrl === BOUNDARY_VIEWER_URL
+    && [result.answer.introCitations || [], ...result.answer.parts.map((part) => part.citations || [])]
+      .some((citations) => citations.includes(source.citation))
+  ));
+  if (!verifiedViewer) return `Kui mõtled ${referent.reference}, ei saa ma kasutatud allikatest kinnitada, kas selles vaates kaitseala piir on näha.`;
+  if (referent.url === BOUNDARY_VIEWER_URL) return `Kui mõtled ${referent.reference}, saad kaitseala piiri vaadata samas vaates. ${MAP_SCOPE_NOTE}`;
+  return `Kui mõtled ${referent.reference}, ei saa kinnitada, kas kaitseala piir on seal näha. Piiri kontrollimiseks on olemas teine ametlik vaade: Andmed ja kaart. ${MAP_SCOPE_NOTE}`;
+}
+
 export function isProtectedBoundaryMapContinuation(question) {
   const text = normalize(question);
   return (isContinuationFollowUp(question) || /\b(?:sellelt|sellele|sellel|selles|sellega|sellest)\b/u.test(text))
@@ -102,9 +145,7 @@ export function composeForestMapFollowUp(question, context, documents = [], opti
         step: 1,
       }] : []),
     ],
-    note: boundary
-      ? "Kui mõtled Metsaregistrit, ei saa ma kinnitada, kas selle kaardil kaitseala piir on näha. Kontrollitud vaade on Andmed ja kaart. Kas mõtlesid Metsaregistrit või muud kaarti? Kaardivaade ei kinnita konkreetse kinnistu piiranguid ega anna raieluba."
-      : "Eelmisest küsimusest ei selgu, millist kaarti kasutasid. Teise vajaliku kaardijuhise kohta ei leidnud ma kinnitatud allikat. Kas mõtlesid Metsaregistrit või muud kaarti?",
+    note: boundary ? UNKNOWN_MAP_NOTE : PARTIAL_MAP_NOTE,
   };
   const roleWitnesses = Object.fromEntries(witnesses.map(({ source, window, windows }, index) => [
     `map-guide-${index + 1}`,

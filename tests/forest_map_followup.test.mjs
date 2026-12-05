@@ -136,6 +136,44 @@ test("an unknown previous map is not asserted from untrusted previous answer tex
   assert.doesNotMatch([answerText(result), result.answer.note].join(" "), /suvaline erarakendus/iu);
 });
 
+test("the forest registry named in the previous answer is distinguished from the verified boundary viewer", async () => {
+  const result = await runFollowUp({
+    root: "Kust leian oma metsa inventeerimisandmed?",
+    question: "Kas sellel kaardil on kaitseala piir?",
+    previousAnswers: ["Oma metsa inventeerimisandmete vaatamiseks kasuta riiklikku Metsaregistrit ehk Metsaportaali."],
+  });
+  assert.match(result.answer.note, /Kui mõtled eelmises vastuses nimetatud Metsaportaali/iu);
+  assert.match(result.answer.note, /ei saa kinnitada.*teine.*Andmed ja kaart/iu);
+  assert.doesNotMatch(result.answer.note, /Kas mõtlesid|piire ei (?:ole|kuvata)/iu);
+  assert.match(result.answer.note, /(?:ei|ega) anna raieluba/iu);
+  assert.ok(result.sources.some((source) => source.id === BOUNDARY && source.actionUrl === "https://register.keskkonnaportaal.ee/register"));
+});
+
+test("the most recent single known viewer can be the same verified map", async () => {
+  const result = await runFollowUp({
+    previousAnswers: ["Ava Metsaportaal.", "Kihte saad vaadata rakenduses Andmed ja kaart."],
+  });
+  assert.match(result.answer.note, /Kui mõtled eelmises vastuses nimetatud vaadet Andmed ja kaart.*samas vaates/iu);
+  assert.doesNotMatch(result.answer.note, /Metsaportaal|Kas mõtlesid/iu);
+});
+
+test("multiple named maps in the latest answer remain ambiguous", async () => {
+  const result = await runFollowUp({
+    previousAnswers: ["Ava Metsaportaal või vaata rakendust Andmed ja kaart."],
+  });
+  assert.match(result.answer.note, /Kas mõtlesid/iu);
+  assert.doesNotMatch(result.answer.note, /samas vaates|eelmises vastuses nimetatud/iu);
+});
+
+test("map identity alone cannot substantiate the requested protected boundaries", async () => {
+  const result = await runFollowUp({
+    includeBoundary: false,
+    previousAnswers: ["Ava rakendus Andmed ja kaart."],
+  });
+  assert.match(result.answer.note, /Kui mõtled eelmises vastuses nimetatud vaadet Andmed ja kaart.*ei saa.*kinnitada/iu);
+  assert.doesNotMatch([answerText(result), result.answer.note].join(" "), /välispiirid|samas vaates/iu);
+});
+
 for (const question of [
   "Kas sellelt kaardilt näen kaitseala piiri?",
   "Kas sellel kaardil on kaitseala piir?",

@@ -12,7 +12,7 @@ import { answerClaimsHaveVisibleWitnesses } from "./search_answer_evidence.mjs";
 import { currentLawRegenerationExcerptMatches } from "./law-texts.mjs";
 import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
 import { admittedAnswerSourceProof } from "./search_public_response.mjs";
-import { isProtectedBoundaryMapContinuation } from "./forest_map_followup.mjs";
+import { forestBoundaryMapReferenceNote, isProtectedBoundaryMapContinuation } from "./forest_map_followup.mjs";
 
 
 export function finalizeFollowUpResult({ question, checkQuery = question, result, previousAnswers = [], listing } = {}) {
@@ -67,13 +67,15 @@ export function finalizeFollowUpResult({ question, checkQuery = question, result
   const answersQuestion = elliptical || continuationCovered || supportedProtectedContinuation || supportedRegeneration
     || supportedMapContinuation || citedEvidenceAnswersQuestion(checkQuery, result?.answer, result?.sources);
   if (!answersQuestion) return noAnswer();
+  const mapNote = supportedMapContinuation ? forestBoundaryMapReferenceNote(result, previousAnswers) : result.answer?.note;
+  const answer = mapNote === result.answer?.note ? result.answer : { ...result.answer, note: mapNote };
   if (!repeatsEarlierAnswer(answerText, previousAnswers, {
     title: result?.answer?.title,
     question,
-  })) return { ...result, searchResults: listing };
+  })) return { ...result, answer, searchResults: listing };
   return {
     ...result,
-    answer: withRepeatedAnswerNote(result.answer),
+    answer: withRepeatedAnswerNote(answer),
     searchResults: listing,
   };
 }
