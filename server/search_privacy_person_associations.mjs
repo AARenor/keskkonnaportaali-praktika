@@ -343,7 +343,15 @@ export function classifyPrivacyPersonAssociations(
   const hasPotentialNamedOwnPrivateAssetAssociation = rawIdentityFragments.some((word, assetIndex) => (
     /^(?:erakaev\w*|eratalu\w*|eramaa\w*|eramets\w*|maja\w*|kinnist\w*|puurkaev\w*)$/iu.test(word)
       && /^(?:oma|tema)$/iu.test(rawIdentityFragments[assetIndex - 1] || "")
-      && potentialRoleLinkedNamePairIndexes.some((nameIndex) => nameIndex + 1 < assetIndex - 1)
+      && potentialRoleLinkedNamePairIndexes.some((nameIndex) => {
+        if (nameIndex + 1 >= assetIndex - 1) return false;
+        // A first-person navigation question immediately before "oma" is
+        // not a two-token name; retain every other candidate and identifier.
+        return !(!/\p{N}/u.test(textWithoutKnownOrganizations)
+          && nameIndex + 2 === assetIndex - 1
+          && /^(?:kus|kust)$/iu.test(rawIdentityFragments[nameIndex])
+          && /^(?:näen|naen|leian|vaatan)$/u.test(rawIdentityFragments[nameIndex + 1]));
+      })
   ));
   const hasStructuredNamedPerson = hasExplicitCapitalizedPersonName
     || hasInitialAndSurnamePersonName

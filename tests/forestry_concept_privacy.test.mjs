@@ -103,6 +103,24 @@ test("ordinary forest activity and ecology phrases are not personal names", () =
   }
 });
 
+test("own property records navigation is not a named owner lookup", () => {
+  for (const query of [
+    "Kus näen oma kinnistu metsa inventeerimisandmeid ja kuidas toimida, kui varem nähtud andmed on nüüd kadunud?",
+    "Kust leian oma kinnistu metsa andmed?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+  }
+  for (const query of [
+    "Kus näen liira tolveni kinnistu metsa inventeerimisandmeid?",
+    "Kus näen oma kinnistu 12345:678:9012 metsa andmeid?",
+    "Kus näen oma kinnistu metsa andmeid? Kes hooldab liira tolveni metsa?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), true, query);
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+  }
+});
+
 test("public forest openings cannot hide a named forest caretaker lookup", async () => {
   for (const query of [
     "Mida ma tohin metsas korjata? Kes hooldab liira tolveni metsa?",

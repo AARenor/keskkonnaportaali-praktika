@@ -1404,6 +1404,105 @@ function applicableClaimCitations(citations, text, { scopedCitations }) {
   return citations.filter((citation) => guidanceEvidenceAppliesToClaim(scopedCitations.get(citation), text));
 }
 
+// Keep probability attached to a cause and its effect in one cited sentence.
+// The general token and trend checks cannot tell who caused what or how sure
+// the source was. These bindings cover explicit Estonian explanation forms.
+const CAUSAL_LINK = /(?<!\p{L})(?:tingitud|tingituna|tõttu|tagajärjel|põhjusta(?:b|vad|s|sid|da|nud|tud|ks)|tulene(?:b|vad|s|sid))(?!\p{L})/giu;
+const CAUSAL_CLAUSE_BOUNDARY = /,(?![ \t]*(?:mis\b|aga[ \t]+ka\b))|(?<=\s)(?:kuid|ent|seevastu|aga(?![ \t]+ka\b))(?=\s)/iu;
+const CAUSAL_OBSERVATION = /(?<!\p{L})(?:vähen(?:eb|es|enud)|suuren(?:eb|es|enud)|kahan(?:eb|es|enud)|lang(?:eb|es|enud)|kasv(?:ab|as|anud)|tõus(?:eb|is|nud)|kuiva(?:b|s|sid|nud)|hukku(?:b|s|sid|nud))(?!\p{L})/giu;
+const CAUSAL_POSTPOSITIONS = new Set(["tingituna", "tõttu", "tagajärjel"]);
+const CAUSAL_AUXILIARIES = new Set(["on", "oli", "olid", "ole", "olla", "oleks", "olnud", "et", "mis"]);
+const CAUSAL_QUALIFIERS = new Map([
+  ...["võib", "võivad", "võis", "võisid", "võib-olla", "võimalik", "pruugi"].map((word) => [word, 0]),
+  ...["tõenäoliselt", "arvatavasti", "ilmselt", "oletatavasti", "eeldatavasti", "nähtavasti"].map((word) => [word, 1]),
+  ...["kindlasti", "kindlalt", "kahtlemata", "vaieldamatult"].map((word) => [word, 2]),
+]);
+
+function causalArgument(tokens) {
+  return tokens.filter((token) => token.length >= 3 && !CLAIM_STOPWORDS.has(token)
+    && !CAUSAL_AUXILIARIES.has(token) && !CAUSAL_QUALIFIERS.has(token))
+    .map((word) => ({ word, stem: claimTokens(word)[0] || word }));
+}
+
+function causalArgumentCovered(required, candidates) {
+  return required.every(({ word, stem }) => candidates.some((candidate) => (
+    tokensShareStem(stem, candidate.stem) || atomicTokensShareInflection(word, candidate.word)
+  )));
+}
+
+function causalCertainty(boundaries) {
+  let strength = 2;
+  for (const [words, step] of boundaries) {
+    for (let index = step === 1 ? 0 : words.length - 1; words[index]; index += step) {
+      const word = words[index];
+      if (CAUSAL_AUXILIARIES.has(word)) continue;
+      const qualifier = CAUSAL_QUALIFIERS.get(word);
+      if (qualifier === undefined) break;
+      if (qualifier === 2) return 2;
+      strength = Math.min(strength, qualifier);
+    }
+  }
+  return strength;
+}
+
+function causalPropositions(sentence) {
+  const propositions = [];
+  for (const clause of sentence.split(CAUSAL_CLAUSE_BOUNDARY)) {
+    const links = clause.matchAll(CAUSAL_LINK);
+    const link = links.next().value;
+    if (!link) continue;
+    if (!links.next().done) {
+      propositions.push(null);
+      continue;
+    }
+    const marker = link[0].toLocaleLowerCase("et");
+    const before = clause.slice(0, link.index);
+    const after = clause.slice(link.index + link[0].length);
+    const left = entityTextTokens(before);
+    const right = entityTextTokens(after);
+    const boundaries = [[left, -1], [left, 1], [right, 1]];
+    let cause = left;
+    let effect = right;
+    if (CAUSAL_POSTPOSITIONS.has(marker)) {
+      // "[The growth] decreased [probably due to droughts]" places both
+      // arguments before the postposition. "Due to droughts, it decreased"
+      // keeps them on opposite sides.
+      let endOfObservation = 0;
+      for (const observation of before.matchAll(CAUSAL_OBSERVATION)) {
+        endOfObservation = observation.index + observation[0].length;
+      }
+      if (endOfObservation) {
+        cause = entityTextTokens(before.slice(endOfObservation));
+        effect = [...entityTextTokens(before.slice(0, endOfObservation)), ...right];
+        boundaries.push([cause, 1]);
+      }
+    } else if (marker === "tingitud" || marker === "põhjustatud" || marker.startsWith("tulene")) {
+      // "The growth decreased, which was probably due to droughts."
+      cause = right;
+      effect = left;
+    }
+    cause = causalArgument(cause);
+    effect = causalArgument(effect);
+    propositions.push(cause.length && effect.length ? {
+      cause, effect, strength: causalCertainty(boundaries), negated: hasOrdinaryNegation(clause),
+    } : null);
+  }
+  return propositions;
+}
+
+function assertCausalCertainty(claimSentences, evidenceSentences, label) {
+  const claims = claimSentences
+    .filter((sentence) => !evidenceSentences.includes(sentence))
+    .flatMap(causalPropositions);
+  if (!claims.length) return;
+  const witnesses = evidenceSentences.flatMap(causalPropositions).filter(Boolean);
+  if (claims.some((claim) => !claim || !witnesses.some((witness) => (
+    claim.strength <= witness.strength && claim.negated === witness.negated
+      && causalArgumentCovered(claim.cause, witness.cause)
+      && causalArgumentCovered(claim.effect, witness.effect)
+  )))) throw new Error(`LLM ${label} has no cited causal witness at the asserted certainty`);
+}
+
 export function assertClaimGrounding(
   rawText,
   citations,
@@ -1444,6 +1543,7 @@ export function assertClaimGrounding(
     evidenceSentences.length,
     semanticUnits,
   );
+  assertCausalCertainty(claimSentences, evidenceSentences, label);
   // Polarity is an independent binding dimension. Check it before numeric
   // tuple equivalence so a supported value with a reversed trend is rejected
   // for the actual contradiction rather than as a generic paraphrase miss.

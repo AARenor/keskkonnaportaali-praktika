@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { buildEvidencePack } from "../server/evidence-pack.mjs";
+import { buildEvidencePack, evidencePackMatchesSources } from "../server/evidence-pack.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
+import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 import { relationshipClaimHasPassageWitness } from "../server/proposition-grounding.mjs";
 import { claimHasVisibleWitness } from "../server/search_answer_evidence.mjs";
@@ -45,6 +46,105 @@ function finalize(query, intro, sourceText = intro) {
   assert.equal(entry.url, source.url);
   return validateGroundedAnswer({ intro, intro_citations: [1], parts: [] }, draft, query, evidencePack);
 }
+
+function causalVerifier(query, sources) {
+  const draft = {
+    answer: { title: query, intro: "", introCitations: [], parts: [], note: "" },
+    sources,
+    evidence: { kind: "ranked-search-results", answerable: true },
+  };
+  const pack = buildEvidencePack({ sources, query });
+  assert.equal(evidencePackMatchesSources(pack, sources), true);
+  return {
+    entries: pack.entries,
+    verify: (intro, citations = [1]) => validateGroundedAnswer({
+      intro, intro_citations: citations, parts: [],
+    }, draft, query, pack),
+  };
+}
+
+const growthQuestion = "Miks on metsa juurdekasv viimastel aastatel vähenenud?";
+const growthReview = {
+  ...officialServiceCatalogueDocuments().find(({ id }) => id === "forest-condition-review"),
+  citation: 1,
+};
+const qualifiedGrowthCause = "Metsa juurdekasv on viimastel aastatel vähenenud tõenäoliselt põudadest tingituna.";
+const unqualifiedGrowthCause = "Metsa juurdekasv on viimastel aastatel vähenenud põudadest tingituna.";
+
+test("causal certainty cannot replace the probability in the official forest review", () => {
+  const { entries, verify } = causalVerifier(growthQuestion, [growthReview]);
+  const witness = entries[0].content.split("\n").find((sentence) => sentence.includes("tõenäoliselt tingitud põudadest"));
+  assert.match(witness, /vähenenud nii Eestis kui mujal Põhja-Euroopas, mis on tõenäoliselt tingitud põudadest/u);
+  assert.equal(verify(witness).answer?.intro, witness);
+  assert.equal(verify(qualifiedGrowthCause).answer?.intro, qualifiedGrowthCause);
+  for (const claim of [
+    unqualifiedGrowthCause,
+    qualifiedGrowthCause.replace("tõenäoliselt", "kindlasti"),
+    qualifiedGrowthCause.replace("vähenenud", "suurenenud"),
+    "Metsa juurdekasv on viimastel aastatel vähenenud põudade tõttu.",
+  ]) {
+    const result = verify(claim);
+    assert.equal(result.answer, null, claim);
+    assert.equal(result.acceptedClaims.length, 0, claim);
+  }
+});
+
+test("causal certainty guard preserves the forest review's separately stated observation", () => {
+  const { verify } = causalVerifier("Kas metsa juurdekasv on viimastel aastatel vähenenud?", [growthReview]);
+  const observation = "Metsa juurdekasv on viimastel aastatel vähenenud.";
+  assert.equal(verify(observation).answer?.intro, observation);
+});
+
+test("causal certainty needs an independently bound citation for the same cause and effect", () => {
+  const specific = syntheticSource(unqualifiedGrowthCause, 2);
+  const wrongCause = syntheticSource(unqualifiedGrowthCause.replace("põudadest", "tormidest"), 3);
+  const wrongEffect = syntheticSource(unqualifiedGrowthCause.replace("juurdekasv", "tagavara"), 4);
+  const { entries, verify } = causalVerifier(growthQuestion, [growthReview, specific, wrongCause, wrongEffect]);
+  assert.deepEqual(entries.map(({ citation }) => citation), [1, 2, 3, 4]);
+  assert.equal(verify(unqualifiedGrowthCause, [1, 3, 4]).answer, null);
+  const result = verify(unqualifiedGrowthCause, [3, 2, 1]);
+  assert.equal(result.answer?.intro, unqualifiedGrowthCause);
+  assert.deepEqual(result.answer.introCitations, [2]);
+});
+
+const dryingQuestion = "Kas pikaajaline põud põhjustas noortes kuusikutes kuivamist?";
+const dryingCause = "Pikaajaline põud põhjustas noorte kuuskede kuivamist.";
+const probableDryingCause = "Pikaajaline põud arvatavasti põhjustas noorte kuuskede kuivamist.";
+
+test("causal certainty also cannot replace arvatavasti on a direct causal verb", () => {
+  const { verify } = causalVerifier(dryingQuestion, [syntheticSource(probableDryingCause)]);
+  assert.equal(verify(probableDryingCause).answer?.intro, probableDryingCause);
+  assert.equal(verify(dryingCause).answer, null);
+  assert.equal(verify(dryingCause.replace("põhjustas", "kindlasti põhjustas")).answer, null);
+});
+
+test("causal certainty cannot turn a possible cause into a probable or certain one", () => {
+  const possible = "Metsa juurdekasv on viimastel aastatel vähenenud, mis võis olla tingitud põudadest.";
+  const { verify } = causalVerifier(growthQuestion, [syntheticSource(possible)]);
+  assert.equal(verify(possible).answer?.intro, possible);
+  assert.equal(verify(qualifiedGrowthCause).answer, null);
+  assert.equal(verify(unqualifiedGrowthCause).answer, null);
+});
+
+test("causal certainty is separate from uncertainty about another subject or effect", () => {
+  const unrelated = "Mändide juurdekasv arvatavasti vähenes pärast põuda.";
+  for (const content of [
+    `${unrelated}\n${dryingCause}`,
+    "Mändide juurdekasv arvatavasti vähenes, kuid pikaajaline põud põhjustas noorte kuuskede kuivamist.",
+    "Pikaajaline põud põhjustas noorte kuuskede kuivamist, kuid hiliskülm arvatavasti põhjustas mändide kasvu aeglustumist.",
+  ]) {
+    const { entries, verify } = causalVerifier(dryingQuestion, [syntheticSource(content)]);
+    assert.match(entries[0].content, /arvatavasti/u);
+    assert.equal(verify(dryingCause).answer?.intro, dryingCause, content);
+  }
+});
+
+test("causal certainty cannot borrow a qualification from another clause", () => {
+  const source = "Pikaajaline põud arvatavasti põhjustas noorte kuuskede kuivamist, kuid mändide juurdekasv jäi arvatavasti samaks.";
+  const { verify } = causalVerifier(dryingQuestion, [syntheticSource(source)]);
+  assert.equal(verify(source).answer?.intro, source);
+  assert.equal(verify(source.replace("arvatavasti põhjustas", "põhjustas")).answer, null);
+});
 
 const beetle = "Tormimurrus võib kooreürask sigida ja levida lähedal kasvavatele kuuskedele.";
 
