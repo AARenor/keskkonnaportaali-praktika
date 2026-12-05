@@ -5,7 +5,7 @@ import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { classifyForestryGeographyScope } from "./municipalities.mjs";
 import { hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages } from "./search_evidence.mjs";
-import { FOREST_VOCABULARY_PATTERN, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
+import { FOREST_VOCABULARY_PATTERN, forestEvidenceIntent, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { tokensShareStem } from "./llm_claim_grounding.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
@@ -268,18 +268,33 @@ function openSourcePermission(document, now) {
   return ["reviewed-catalogue-source", "official-service-directory"].includes(document.retrieval) ? permission : null;
 }
 
-function generalReadingEligible(raw, asked) {
+const DESCRIPTIVE_TRAIT = /\btunnus(?:e|ed|te)?\b/gu;
+const MODEL_READING_SCOPE_LIMIT = /(?:seadus|eeskiri|oigus|luba)|\b(?:maarus|paragrahv|kehtest)|\b(?:loetakse|arvatakse|peetakse|minu|meie|sinu|teie|oma)\b/u;
+
+function generalReadingEligible(raw, asked, modelOnly = false) {
   if (!asked || raw.length > 240 || /\d/u.test(raw) || EXPLANATION_LIMIT.test(asked) || OPEN_SCOPE_LIMIT.test(asked)
     || comparisonSubjects(raw).length
     || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)) return false;
   const intent = analyzeQueryIntent(raw);
-  return intent.intent === "general" && intent.topic !== "forest_notice";
+  if (intent.intent === "general") return intent.topic !== "forest_notice";
+  if (!modelOnly || intent.topic !== "other" || !["definition", "criteria"].includes(intent.intent)
+    || forestEvidenceIntent(raw)) return false;
+  const text = stripAnswerStyleHints(normalize(raw));
+  if (raw.includes("§") || EXPLANATION_LIMIT.test(text) || OPEN_SCOPE_LIMIT.test(text)
+    || MODEL_READING_SCOPE_LIMIT.test(text)) return false;
+  if (intent.intent === "definition") return !intent.hasDistinctDefinitionClauses;
+
+  // The classifier checks criteria before permission and quantity. Remove
+  // the descriptive noun and check that it was not hiding another request.
+  const withoutTrait = intent.normalizedQuery.replace(DESCRIPTIVE_TRAIT, "");
+  return withoutTrait !== intent.normalizedQuery
+    && ["general", "definition"].includes(analyzeQueryIntent(withoutTrait).intent);
 }
 
 export function allowsGeneralReading(query) {
   const raw = String(query || "");
   const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
-  return generalReadingEligible(raw, asked);
+  return generalReadingEligible(raw, asked, true);
 }
 
 // Operation words are not the subject. Specific modifiers must belong to the

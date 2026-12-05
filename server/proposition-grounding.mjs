@@ -1271,6 +1271,43 @@ function keepsRoleOptionScope(sentence, evidencePassages) {
   return !hasGenericOptions;
 }
 
+const DESCRIPTIVE_ACTION = /^(?:(suurend|vähend|eir)ami(?:ne|se\p{L}*|st)|(põhine)(?:v\p{L}*|mi(?:ne|se\p{L}*|st)))$/u;
+
+function descriptiveRelations(sentence) {
+  const words = sentence.normalize("NFKC").toLocaleLowerCase("et").match(/\p{L}+|[.,;:!?]/gu) || [];
+  const relations = [];
+  for (let at = 1; at < words.length; at += 1) {
+    const marker = DESCRIPTIVE_ACTION.exec(words[at]);
+    if (!marker) continue;
+    const target = wordRoot(words[at - 1]);
+    if (target.length < 4 || RELATION_STOPWORDS.has(target)) continue;
+    const action = marker[1] || marker[2];
+    relations.push({
+      family: action === "eir" || action === "põhine" ? "basis" : "direction",
+      action,
+      target,
+    });
+  }
+  return relations;
+}
+
+function keepsDescriptiveDirection(sentence, evidencePassages) {
+  const asserted = descriptiveRelations(sentence);
+  if (!asserted.length) return true;
+  const witnessed = evidencePassages.flatMap(descriptiveRelations);
+  // A nominal action (e.g. increasing or reducing) binds to the noun it
+  // governs. Other statements about the same topic cannot reverse it.
+  return asserted.every(({ family, action, target }) => {
+    let opposed = false;
+    for (const relation of witnessed) {
+      if (relation.family !== family || !rootsShareStem(relation.target, target)) continue;
+      if (relation.action === action) return true;
+      opposed = true;
+    }
+    return !opposed;
+  });
+}
+
 
 // An exact procedure sentence is an intact witness, with numbering removed
 // only at the passage start. The body wording and word order stay exact.
@@ -1288,6 +1325,7 @@ export function relationshipClaimHasPassageWitness(claim, evidencePassages = [],
     // measured. Compare these propositions before the generic token fallback.
     if (claimsComparativeDependency(sentence)) return false;
     if (!keepsRoleOptionScope(sentence, evidencePassages)) return false;
+    if (!keepsDescriptiveDirection(sentence, evidencePassages)) return false;
     const cause = causeSides(sentence);
     if (cause && !evidencePassages.some((passage) => {
       const source = causeSides(passage);
