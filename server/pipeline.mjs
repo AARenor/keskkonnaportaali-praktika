@@ -21,14 +21,14 @@ import { selectCountedComponentReading } from "./counted_component_reading.mjs";
 import { measurementPeriodMatches } from "./measurement_period.mjs";
 import { numberOccurrences } from "./numeric_occurrences.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
-import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion } from "./llm_answer_validation.mjs";
-import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
-import { allowsGeneralReading, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion, validateGroundedAnswer } from "./llm_answer_validation.mjs";
+import { buildEvidencePack, evidencePackMatchesSources, externalModelEvidencePack, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
+import { allowsGeneralReading, citedPropositionCoverage, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { retainedImpactMissingFacets, selectRetainedImpactReading } from "./retained_impact_reading.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
-import { sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
+import { publicSourceWitnessKey, sameSourceResource, sourceEvidenceBinding, sourceWitnessKey } from "./source-identity.mjs";
 import { classifyForestryGeographyScope } from "./municipalities.mjs";
 import { composeEelisEmajogiPublicWatercourseResponse, composeEelisNaturaSiteResponse } from "./eelis.mjs";
 import {
@@ -99,7 +99,7 @@ import {
   queryTerms,
   textHasQueryRoot,
 } from "./search_query_terms.mjs";
-import { answersAskedDuration, asksForDuration, asksForImpact, asksForPreciseQuantity, assessEvidence, multiSourceSynthesisDocuments, passageDisclaimsEvidence, plainPurposeComparisonSubjects, rankedSetCoversSubject, splitTextPassages } from "./search_evidence.mjs";
+import { answersAskedDuration, asksForDuration, asksForImpact, asksForPreciseQuantity, assessEvidence, hasCompleteSentenceEnding, multiSourceSynthesisDocuments, passageDisclaimsEvidence, plainPurposeComparisonSubjects, rankedSetCoversSubject, splitTextPassages, splitTextSentences } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { queryNeedsFreshness } from "./corpus_query.mjs";
 import { configuredAnswerBudgetMs } from "./request-budget.mjs";
@@ -1320,6 +1320,52 @@ function composeGeneralPassageReading(query, retained, total) {
   draft.answer = { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [] };
   draft.evidence = { ...draft.evidence, generalPassageReading: true, sourceEvidencePack: pack };
   return draft;
+}
+
+// Keep the admitted ordinary reader window intact so an adjacent qualification
+// cannot be dropped. The proposition proof and ordinary validator must both
+// accept the exact copied wording.
+function recoverOrdinaryReading(query, modelDraft, baseline, pack, listing, filters, checkVisible) {
+  if (!listing?.items?.length || !evidencePackMatchesSources(pack, baseline.sources)
+    || externalModelEvidencePack(pack, baseline.sources) !== pack) return null;
+  const visible = new Set(listing.items.map(publicSourceWitnessKey).filter(Boolean));
+  for (const entry of pack.entries) {
+    const source = baseline.sources.find((item) => item.citation === entry.citation);
+    if (!source || !visible.has(publicSourceWitnessKey(source))
+      || source.url !== entry.url || (source.locator || null) !== (entry.locator || null)) continue;
+    const sentences = splitTextSentences(entry.content);
+    const text = sentences.join(" ");
+    // The existing ordinary reader selects at most four sentences and 700
+    // characters. Keep that whole window, including any qualification.
+    if (!sentences.length || sentences.length > 4 || text.length > 700
+      || sentences.some((sentence) => !hasCompleteSentenceEnding(sentence))
+      || text !== entry.content.trim()
+      || !citedPropositionCoverage(query, [{ text, citations: [entry.citation] }], pack)) continue;
+    // A standalone sentence that contributes no requested relationship cannot
+    // be the lead of a source answer. Decline the entire window rather than
+    // cutting it, since an otherwise redundant sentence may qualify it.
+    if (sentences.length > 1 && sentences.some((_, omitted) => citedPropositionCoverage(query, [{
+      text: sentences.filter((__, index) => index !== omitted).join(" "), citations: [entry.citation],
+    }], pack))) continue;
+    const validation = validateGroundedAnswer({
+      intro: text, intro_citations: [entry.citation], parts: [],
+    }, modelDraft, query, pack);
+    if (validation.answer?.intro !== text || validation.answer.note
+      || validation.answer.parts.length || validation.acceptedClaims.length !== 1
+      || validation.answer.introCitations.length !== 1
+      || validation.answer.introCitations[0] !== entry.citation) continue;
+    const candidate = finalizeVisibleAnswerWitnesses({
+      ...baseline,
+      answer: { ...validation.answer, eyebrow: "Allikapõhine vastus" },
+      clarification: null,
+      evidence: { ...baseline.evidence, sourceEvidencePack: pack },
+    }, query, pack);
+    if (candidate.answer?.intro === text
+      && candidate.answer.introCitations?.length === 1
+      && candidate.answer.introCitations[0] === entry.citation
+      && draftMatchesListingAndFilters(candidate, listing, filters) && !checkVisible(candidate)) return candidate;
+  }
+  return null;
 }
 
 function composeNumericInclusionReading(query, retained, total) {
@@ -2595,14 +2641,19 @@ async function searchWithinBudget(cleanQuery, {
   const modelStarted = canGenerate
     && llmAttemptCeilingMs >= 500
     && passesLawDraftGate;
+  const providerDraft = modelStarted ? modelStartingDraft(draft) : null;
+  // Give the ordinary reader exactly the already reduced provider packet.
+  // Its later recovery may not inspect a wider local pack.
+  const providerEvidencePack = modelStarted && draft.evidence?.generalPassageReading
+    ? externalModelEvidencePack(evidencePack, providerDraft.sources) : evidencePack;
   if (modelStarted && typeof onModelStart === "function") onModelStart();
   let llmResult = modelStarted
-    ? await generateAnswer(cleanQuery, modelStartingDraft(draft), {
+    ? await generateAnswer(cleanQuery, providerDraft, {
       timeoutMs: llmAttemptCeilingMs,
       signal,
       retrievalQuery,
       clientKey: llmClientKey,
-      evidencePack,
+      evidencePack: providerEvidencePack,
       ...(draft.evidence?.generalPassageReading ? { singlePassageAttempt: true } : {}),
     })
     : { answer: null, acceptedClaims: [], attempt: {
@@ -2618,6 +2669,25 @@ async function searchWithinBudget(cleanQuery, {
 
   let visibleCheck = "";
   let visibleRejected = false;
+  const checkVisible = (candidate) => {
+    if (!answerClaimsHaveVisibleWitnesses(candidate)) return "visible-witness-missing";
+    if (!answerCardAnswersQuery(candidate, retrievalQuery, { deterministicEvidence: false })) return "asked-concept-missing";
+    const text = answerCardText(candidate);
+    if (noticeAnswerWithoutNoticeIntent(cleanQuery, text)) return "unrelated-notice-in-answer";
+    if (!repeatsOffTargetLead(draft, text)) return "";
+    if (draft.evidence.answerIntent === "multi-source-synthesis") {
+      // A substantive statement about one subject is incomplete on its own.
+      // It can remain once the rebound answer also covers the other subjects.
+      const [lead] = splitTextPassages(draft.evidence.offTargetIntro);
+      const partial = comparisonSubjectCoverage(retrievalQuery, [lead]);
+      if (partial.missing.length && partial.missing.length < partial.subjects.length) {
+        const statements = [candidate.answer.intro, ...candidate.answer.parts.map((part) => part.text)]
+          .flatMap(splitTextPassages);
+        if (!comparisonSubjectCoverage(retrievalQuery, statements).missing.length) return "";
+      }
+    }
+    return "repeats-off-target-lead";
+  };
   if (llmResult.answer) {
     let modelDraft = rebindAnswerCitationsToVisibleWitnesses(attachEvidenceExcerpts({
       ...structuredClone(deterministicDraft),
@@ -2625,25 +2695,6 @@ async function searchWithinBudget(cleanQuery, {
       evidence: deterministicDraft.evidence,
       answer: structuredClone(llmResult.answer),
     }, retrievalQuery, evidencePack));
-    const checkVisible = (candidate) => {
-      if (!answerClaimsHaveVisibleWitnesses(candidate)) return "visible-witness-missing";
-      if (!answerCardAnswersQuery(candidate, retrievalQuery, { deterministicEvidence: false })) return "asked-concept-missing";
-      const text = answerCardText(candidate);
-      if (noticeAnswerWithoutNoticeIntent(cleanQuery, text)) return "unrelated-notice-in-answer";
-      if (!repeatsOffTargetLead(draft, text)) return "";
-      if (draft.evidence.answerIntent === "multi-source-synthesis") {
-        // A substantive statement about one subject is incomplete on its own.
-        // It can remain once the rebound answer also covers the other subjects.
-        const [lead] = splitTextPassages(draft.evidence.offTargetIntro);
-        const partial = comparisonSubjectCoverage(retrievalQuery, [lead]);
-        if (partial.missing.length && partial.missing.length < partial.subjects.length) {
-          const statements = [candidate.answer.intro, ...candidate.answer.parts.map((part) => part.text)]
-            .flatMap(splitTextPassages);
-          if (!comparisonSubjectCoverage(retrievalQuery, statements).missing.length) return "";
-        }
-      }
-      return "repeats-off-target-lead";
-    };
     visibleCheck = checkVisible(modelDraft);
     // One cited source can carry a forest-notice filing sentence beside the
     // facts the reader asked for. Drop only that sentence and re-check what
@@ -2698,6 +2749,31 @@ async function searchWithinBudget(cleanQuery, {
       }
     }
   }
+  let recoveredReading = false;
+  const completedOrdinaryAttempt = llmResult.attempt?.status === "degraded"
+    && llmResult.attempt?.reason === "local-rejected" && !llmResult.answer;
+  const dispatched = ["actual", "unknown"].includes(llmResult.usage_telemetry?.status)
+    && Number.isSafeInteger(llmResult.usage_telemetry?.requests) && llmResult.usage_telemetry.requests > 0;
+  if (modelStarted && dispatched && completedOrdinaryAttempt
+    && deterministicDraft.evidence?.generalPassageReading === true
+    && cleanQuery === retrievalQuery && draft.answer?.eyebrow === NO_ANSWER_EYEBROW
+    && deterministicDraft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
+    const candidate = recoverOrdinaryReading(
+      retrievalQuery, providerDraft, deterministicDraft, providerEvidencePack, searchResults, filters, checkVisible,
+    );
+    if (candidate) {
+      draft = candidate;
+      deterministicDraft = candidate;
+      evidencePack = providerEvidencePack;
+      recoveredReading = true;
+      llmResult = {
+        ...llmResult,
+        answer: null,
+        acceptedClaims: [],
+        attempt: { ...llmResult.attempt, status: "degraded", reason: "local-rejected" },
+      };
+    }
+  }
   if (draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
     const regeneration = composeRegenerationLawFallback(cleanQuery, retrievalQuery, searchResults, { now: startedAt });
     if (regeneration && draftMatchesListingAndFilters(regeneration, searchResults, filters)) {
@@ -2717,7 +2793,13 @@ async function searchWithinBudget(cleanQuery, {
   if (SOURCE_EXTRACT_EYEBROWS.has(draft.answer?.eyebrow)
     && INTENT_REJECTION.test((!llmResult.answer || visibleRejected) ? attemptCheckCode(visibleCheck, llmResult.attempt) || "" : "")) {
     let cardAnswers;
-    if (isForestRegisterAccessIntent(forestEvidenceIntent(retrievalQuery)?.kind)) {
+    if (recoveredReading) {
+      cardAnswers = evidencePackMatchesSources(evidencePack, draft.sources)
+        && citedPropositionCoverage(retrievalQuery, [{
+          text: draft.answer.intro, citations: draft.answer.introCitations,
+        }], evidencePack)
+        && !checkVisible(draft);
+    } else if (isForestRegisterAccessIntent(forestEvidenceIntent(retrievalQuery)?.kind)) {
       cardAnswers = evidencePack?.complete === true
         && answerClaimsHaveVisibleWitnesses(draft)
         && answerCardAnswersQuery(draft, retrievalQuery);

@@ -3,9 +3,12 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { reviewedEuForestGuideDocuments } from "../server/eu_forest_guide.mjs";
 import { buildEvidencePack, externalModelEvidencePack } from "../server/evidence-pack.mjs";
+import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { citedPropositionCoverage } from "../server/open_question_alignment.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
+import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
 import { splitTextPassages } from "../server/search_evidence.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
@@ -23,7 +26,7 @@ async function runReader(query, page, requestedPassages) {
   const attempts = [];
   const result = await searchEnvironmentLive(query, {
     filters, deadlineAt: Date.now() + 8_000, useCache: false, retainRequest: false,
-    persistSearch: async () => ({ status: "disabled" }),
+    recordSearch: async () => ({ status: "disabled" }),
     searchResults: {
       status: "ready", total: items.length, totalRelation: "eq", truncated: false, hasMore: false,
       page: 1, pageSize: 12, pageCount: 1, items, evidenceCandidates: items, appliedFilters: filters,
@@ -31,6 +34,7 @@ async function runReader(query, page, requestedPassages) {
     generateAnswer: async (modelQuery, draft, { evidencePack }) => {
       const pack = externalModelEvidencePack(evidencePack, draft.sources);
       assert.ok(pack?.complete);
+      assert.equal(evidencePack, pack, "the reader receives its already admitted external packet");
       const entry = pack.entries.find(({ url }) => url === guide.url);
       assert.ok(entry?.content, "the publisher-approved window reaches the reader");
       const passages = splitTextPassages(entry.content);
@@ -45,7 +49,7 @@ async function runReader(query, page, requestedPassages) {
       return { ...validation, attempt: {
         provider: "offline-fixture", status: validation.answer ? "ready" : "degraded",
         reason: validation.rejectionReason || "none",
-      } };
+      }, usage_telemetry: { status: "unknown", requests: 1 } };
     },
   });
   return { result, attempts, guide };
@@ -71,6 +75,178 @@ function assertWithheld({ result, attempts }) {
   assert.equal(result.answer.eyebrow, "Vastust ei leitud");
   assert.deepEqual(result.answer.introCitations, []);
 }
+
+async function runRejectedReader(query, page, { mode = "rejected", source, visible = true, competitors = [], job = false } = {}) {
+  const guide = source || reviewedEuForestGuideDocuments().find(({ id }) => id === `eu-forest-guide-page-${page}`);
+  const ranked = rankPublicSearchCandidates(query, [guide, ...competitors], { filters });
+  const attempts = [];
+  const searchResults = {
+    status: "ready", total: ranked.length, totalRelation: "eq", truncated: false, hasMore: false,
+    page: 1, pageSize: 12, pageCount: 1, items: visible ? ranked : [], evidenceCandidates: ranked, appliedFilters: filters,
+  };
+  const options = {
+    filters, deadlineAt: Date.now() + 8_000, useCache: false, retainRequest: false,
+    recordSearch: async () => ({ status: "disabled" }),
+    searchResults,
+    generateAnswer: async (modelQuery, draft, { evidencePack }) => {
+      const pack = externalModelEvidencePack(evidencePack, draft.sources);
+      attempts.push({ draft, pack });
+      if (mode !== "rejected") {
+        const notDispatched = mode === "rejected-before-dispatch";
+        return {
+          answer: null, acceptedClaims: [],
+          attempt: { provider: "offline-fixture", status: notDispatched ? "degraded" : mode, reason: notDispatched ? "local-rejected" : mode },
+          usage_telemetry: { status: "deterministic_zero", requests: 0 },
+        };
+      }
+      assert.ok(pack?.complete);
+      assert.equal(evidencePack, pack, "the reader receives its already admitted external packet");
+      const entry = pack.entries.find(({ url }) => url === guide.url);
+      assert.ok(entry?.content);
+      const proposal = { intro: "Esitatud tõend ei anna küsimusele vastust.", intro_citations: [entry.citation], parts: [] };
+      const validation = validateGroundedAnswer(proposal, draft, modelQuery, pack);
+      attempts.at(-1).validation = validation;
+      return {
+        ...validation,
+        attempt: { provider: "offline-fixture", status: validation.answer ? "ready" : "degraded", reason: validation.rejectionReason || "none" },
+        usage_telemetry: { status: "unknown", requests: 1 },
+      };
+    },
+  };
+  const events = [];
+  let result;
+  if (job) {
+    const run = createSearchJobRun({
+      kind: "search", scope: { question: query, retrievalQuery: query, page: 1, pageSize: 12, filters },
+      clientKey: "offline-recovery", acquireSlot: async () => () => undefined, listing: async () => searchResults,
+      answerSearch: (shared) => searchEnvironmentLive(query, { ...options, ...shared }),
+      fallbackAnswer: ({ reason }) => assert.fail(`unexpected job fallback: ${reason}`),
+      publishListing: publicSearchListing, emptyListing: () => assert.fail("unexpected empty listing"),
+      flow: streamListingThenAnswer, listingDeadline: (start) => start + 5_000,
+      listingWindow: ({ remainingMs }) => remainingMs, answerDeadline: (start) => start + 8_000,
+    });
+    await run({ signal: new AbortController().signal, emit: (type, payload) => events.push({ type, ...payload }) });
+    assert.equal(events.at(-1)?.type, "answer");
+    result = events.at(-1).result;
+  } else {
+    result = await searchEnvironmentLive(query, options);
+  }
+  return { result, attempts, guide, ranked, events };
+}
+
+function assertRecovered({ result, attempts, guide }, expected) {
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].draft.evidence.generalPassageReading, true);
+  assert.equal(attempts[0].draft.answer.intro, "");
+  assert.equal(attempts[0].validation.answer, null);
+  assert.equal(attempts[0].validation.rejectionReason, "local-rejected");
+  assert.equal(result.answer.eyebrow, "Allikapõhine vastus");
+  assert.equal(result.answer.intro, expected);
+  assert.deepEqual(result.answer.introCitations, [1]);
+  assert.deepEqual(result.answer.parts, []);
+  const source = result.sources.find(({ citation }) => citation === result.answer.introCitations[0]);
+  assert.equal(source?.url, guide.url);
+  assert.equal(source?.locator, guide.locator);
+  assert.ok(source?.evidenceExcerpt.includes(expected));
+  assert.ok(attempts[0].pack.entries.some((entry) => entry.url === guide.url && entry.content.includes(expected)));
+}
+
+test("a rejected ordinary reader recovers the complete adjacent soil statements from its visible packet", async () => {
+  assertRecovered(await runRejectedReader(soilQuestion, 24), `${influence} ${roles}`);
+});
+
+test("a rejected ordinary reader recovers a different synthetic source relationship", async () => {
+  const question = "Milliseid varusid ja millist elupaika pakub lagupuit metsaökosüsteemis?";
+  assertRecovered(await runRejectedReader(question, 26, { source: syntheticSource(deadwood) }), deadwood);
+});
+
+test("a public job declines a source window with an unrelated opening sentence", async () => {
+  const question = "Milliseid varusid ja millist elupaika pakub lagupuit metsaökosüsteemis?";
+  const found = await runRejectedReader(question, 26, { job: true });
+  assert.equal(found.attempts.length, 1);
+  assert.ok(found.attempts[0].pack.entries[0].content.includes(`Metsas ei teki jäätmeid. ${deadwood}`));
+  assertWithheld(found);
+});
+
+test("a multi-row public job recovers only the visible permitted source despite competitors", async () => {
+  const guides = reviewedEuForestGuideDocuments();
+  const guide = guides.find(({ id }) => id === "eu-forest-guide-page-24");
+  const competitors = guides.filter(({ id }) => ["eu-forest-guide-page-25", "eu-forest-guide-page-26"].includes(id));
+  const withheld = { ...syntheticSource(`${influence} ${roles}`), _sourcePolicy: null, _sourcePolicyBinding: null };
+  const found = await runRejectedReader(soilQuestion, 24, { competitors: [...competitors, withheld], job: true });
+  assert.ok(found.ranked.length > 1, "the job must exercise a multi-row ranked listing");
+  assert.equal(found.ranked[0].url, guide.url);
+  const listing = found.events.find(({ type }) => type === "results")?.searchResults;
+  assert.ok(listing?.items.length > 1);
+  assert.equal(listing.items[0].url, guide.url);
+  assert.ok(found.attempts[0].pack.entries.every((entry) => entry.url !== withheld.url));
+  assertRecovered(found, `${influence} ${roles}`);
+});
+
+test("recovery declines a separate sentence that adds no requested relationship", async () => {
+  const content = `${influence} ${roles} Seened kuuluvad metsa elustikku.`;
+  const found = await runRejectedReader(soilQuestion, 24, { source: syntheticSource(content) });
+  assert.equal(found.attempts.length, 1);
+  assert.equal(found.attempts[0].pack.entries[0].content, content);
+  assertWithheld(found);
+});
+
+test("a disabled, budget blocked or undispatched reader cannot recover a passage", async () => {
+  for (const mode of ["disabled", "budget", "rejected-before-dispatch"]) {
+    const { result, attempts } = await runRejectedReader(soilQuestion, 24, { mode });
+    assert.equal(attempts.length, 1);
+    assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+    assert.deepEqual(result.answer.introCitations, []);
+  }
+});
+
+test("an unapproved source cannot be recovered or sent to the reader", async () => {
+  const guide = reviewedEuForestGuideDocuments().find(({ id }) => id === "eu-forest-guide-page-24");
+  const denied = { ...guide, _sourcePolicy: null, _sourcePolicyBinding: null };
+  const { result, attempts } = await runRejectedReader(soilQuestion, 24, { source: denied });
+  assert.equal(attempts.length, 0);
+  assert.deepEqual(result.answer.introCitations, []);
+  assert.notEqual(result.answer.intro, `${influence} ${roles}`);
+});
+
+test("a source outside the visible listing cannot be recovered", async () => {
+  const { result, attempts } = await runRejectedReader(soilQuestion, 24, { visible: false });
+  assert.equal(attempts.length, 1);
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("an unproved relationship cannot be recovered from a matching source", async () => {
+  const question = "Metsamullas on seened. Kas seened võivad metsamulla seisundit parandada ja mis ülesandeid nad täidavad?";
+  const { result, attempts } = await runRejectedReader(question, 24);
+  assert.equal(attempts.length, 1);
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
+});
+
+test("recovery cannot discard an adjacent source qualification", async () => {
+  const content = `${influence} ${roles} Need väited kehtivad ainult turvasmullas.`;
+  const { result, attempts } = await runRejectedReader(soilQuestion, 24, { source: syntheticSource(content) });
+  assert.equal(attempts.length, 1);
+  assert.ok(attempts[0].pack.entries[0].content.includes("Need väited kehtivad ainult turvasmullas."));
+  if (result.answer.eyebrow === "Vastust ei leitud") {
+    assert.deepEqual(result.answer.introCitations, []);
+  } else {
+    assert.equal(result.answer.intro, content);
+    assert.deepEqual(result.answer.introCitations, [1]);
+  }
+});
+
+test("a guide passage cannot recover a legal or private parcel decision", async () => {
+  for (const question of [
+    "Kas seadus lubab inimestel mõjutada metsamulla seisundit?",
+    "Kas minu kinnistul võivad seened mõjutada metsamulla seisundit ja mis ülesandeid nad täidavad?",
+  ]) {
+    const { result, attempts } = await runRejectedReader(question, 24);
+    assert.equal(attempts.length, 0);
+    assert.deepEqual(result.answer.introCitations, []);
+  }
+});
 
 test("exact effect and role statements answer a compound capability question", async () => {
   const found = await runReader(soilQuestion, 24, [influence, roles]);
@@ -99,8 +275,9 @@ test("a general influence does not establish that its effect has improved", asyn
   assertWithheld(await runReader(question, 24, [influence, roles]));
 });
 
-test("an impact statement alone does not answer the role part", async () => {
-  assertWithheld(await runReader(soilQuestion, 24, [influence]));
+test("an impact-only proposal is rejected before the full visible source window is recovered", async () => {
+  const found = await runReader(soilQuestion, 24, [influence]);
+  assertRecovered(found, `${influence} ${roles}`);
 });
 
 test("a nonbinding explanation is not proof of legal permission for that subject", async () => {
@@ -117,7 +294,7 @@ test("a nonbinding explanation is not proof of legal permission for that subject
 
 // Model-free, synthetic prose with its own current copy permission, not a new
 // production source or a representation of what the publisher wrote.
-function syntheticPassage(query, content) {
+function syntheticSource(content) {
   const url = "https://keskkonnaamet.ee/test/propositional-coverage";
   const hash = createHash("sha256").update(content).digest("hex");
   const observedAt = new Date(Date.now() - 1_000).toISOString();
@@ -128,13 +305,17 @@ function syntheticPassage(query, content) {
     rightsReview: { status: "reviewed", reference: "offline test fixture" },
     html: '<meta name="robots" content="all">', headerInstances: [],
   });
-  const sources = [{
+  return {
     id: "synthetic-propositional-coverage", citation: 1, url, title: "Metsakaitse näidis", summary: "", content,
     organization: "Keskkonnaamet", type: "Sisuleht", sourceTier: "official",
     retrieval: "approved-page-hydration", evidencePolicy: "versioned", _answerEvidenceEligible: true,
     _evidenceVersion: hash, _evidenceStatusAt: observedAt, _contentHash: hash,
     _sourcePolicy: policy, _sourcePolicyBinding: sourcePolicyBinding(policy), freshness: { maxAgeMs: 60_000 },
-  }];
+  };
+}
+
+function syntheticPassage(query, content) {
+  const sources = [syntheticSource(content)];
   const draft = { answer: { title: query, intro: "", introCitations: [], parts: [] }, sources };
   const pack = externalModelEvidencePack(buildEvidencePack({ sources, query }), sources);
   assert.ok(pack?.complete);

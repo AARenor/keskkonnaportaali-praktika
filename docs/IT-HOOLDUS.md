@@ -143,6 +143,7 @@ eraldi lokaalse stack'i leping ega määra selle tootmisrakenduse runtime'i.
    kontroll ja mudeli identiteedi kinnitus toimuvad ainult serveri poolel ilma
    bearer'i, OAuth-i või küsimuse sisu logimata. Mudelitõrke või täis eelarve
    korral võib säilida sama otsingu viidatud deterministlik vastus, kui see läbib kontrolli. Vastasel juhul jäävad tulemused või vastuseta teade. Teenusepakkuja tagasilükkamisel võib sama tõendipakiga proovida `LLM_MODEL_FALLBACKS` ahela järgmist mudelit; parandatava valideerimisvea paranduskatse on eraldi rada.
+   Kohalikus `server/pipeline.mjs` muudatuses võib tegelikult välja saadetud tavalise mudelilugemise tagasilükkamisel näidata lubatud tõendipaki terve kirje sama nähtava allika juures märgisega „Allikapõhine vastus”. See ei ole AI koostatud vastus. Kirje peab vastama küsimusele, mahtuma eelarvepiiridesse ja läbima tavapärased kontrollid. Kui sobivat allikat ei säili, ei väideta faktivastuse olemasolu. Muudatuse tootmiskäitumist tuleb pärast juurutust eraldi mõõta.
    Tootmine kasutab olemasolevat otsest mudeliteed: nelja järjestikuse
    mudelikutsena töötav `agents` režiim ületas 06.10.2026 live-kontrollides
    14,5-sekundilise ajapiiri. Üks varasem otsene Luna vastus koos serveri viite-
@@ -286,6 +287,8 @@ Vaata JSONL-i `case` ridadel `requests` loomise ja küsitluse HTTP koode, `error
 `finalMs` jääb esimese lõppvastuse sündmuse ajaks. Kui see saabub enne lõppolekut, küsib hindaja sama tööd edasi kahe sekundi tagant kuni olemasoleva 55 sekundi tähtaja ja kuni 28 lisaküsitluseni; `terminalMs` näitab oleku saabumist ja `elapsedMs` sisaldab seda ooteaega. Lõppoleku HTTP vea või puudumise korral säilib juba saabunud vastus, kuid töö ei loeta edukaks. Varasema `finalMs` mõõtmise tähendust see ei muuda; `elapsedMs` ei ole vanaga samaväärne.
 
 Vastuvõtul küsi ka tavaline metsaküsimus, mille vastus on teadaolevalt mõnes kinnitatud allikas. Salvesta enne katset, milline lehekülg vastust tõendab. Pärast katset ava lugejale näidatud viide: kas vastus ütleb, mida küsiti, ja kas allikas kinnitab kõiki selle osi? Näiteks väide, et seened mõjutavad metsamulda, ei ütle veel, milliseid ülesandeid nad täidavad või kas mõju on kasulik. Kontrolli eraldi, et üldine elupaigaküsimus ei saaks isikuandmete teadet ja et üldjuhendist ei järeldataks konkreetse maatüki seisundit. Töötav mudel, edukas HTTP päring ega asjakohane pealkiri ei tõenda vastuse õigsust.
+
+Lähteversiooni `b9` kontrollis andis kuuest arendusjuhtumist viis täieliku ja üks kasuliku osalise vastuse. Eraldi kuuest pimevalimi juhtumist ei andnud ükski kasulikku vastust. Kõik 58 olekuküsitlust õnnestusid. See ei tõenda vastuvõtmist ega kõigi 502 vigade kadumist.
 
 Varasema väljalaske salvestusest puudusid nähtavad märkused ja täpsustused, seega selle hindeid ei saa uue salvestusega otse võrrelda. Võrguta tarbijakontroll `node --test tests/forestry_acceptance_capture.test.mjs` kasutab eraldi loopbacki ja sünteetilist vastust, mitte tootmist.
 
