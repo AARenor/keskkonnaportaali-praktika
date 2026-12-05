@@ -185,7 +185,7 @@ export const SEARCH_RESPONSE_REVISION = "answer-v124-checked-relation";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
-const SOURCE_EXTRACT_EYEBROWS = new Set(["Allikapõhine kokkuvõte", "Allikapõhine vastus"]);
+const SOURCE_EXTRACT_EYEBROWS = new Set(["Allikapõhine kokkuvõte", "Allikapõhine vastus", "Allika viidatud väljavõte"]);
 // Check codes that say the answer did not answer what was asked, as opposed to
 // citation, wording or grounding failures.
 const INTENT_REJECTION = /does-not-(?:answer-the-requested-intent|give-the-amount|give-the-hectares|speak-about-the-place)|says-its-sources-do-not-answer|^asked-concept-missing$|^definition-lead-missing$/u;

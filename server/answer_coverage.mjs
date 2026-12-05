@@ -4,7 +4,7 @@ import { analyzeQueryIntent, isNoticeFeeQuestion, isNoticeReviewDurationQuestion
 import { hasReviewedAnswerForms, matchesReviewedAnswerForm, matchesStrictReviewedAnswerForm } from "./question_wording.mjs";
 import { forestEvidenceIntent, GENERIC_QUERY_CONTEXT_TERMS, queryRootVariants, queryTerms as expandedQueryTerms } from "./search_query_terms.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
-import { splitTextPassages } from "./search_evidence.mjs";
+import { answersAskedDuration, splitTextPassages } from "./search_evidence.mjs";
 import { leadingDefinitionAcronym, parentheticalAcronymDefinition } from "./source_term_alias.mjs";
 const ADMIN_CONTEXT_ROOTS = new Set([
   "tallinn", "tartu", "parnu", "parnumaa", "narva", "viljandi", "rakvere", "voru",
@@ -288,6 +288,54 @@ export function rawLawLeadAnswersQuery(query, text) {
 const AMOUNT_QUESTION = /^palju\b|\b(?:kui\s+(?:suur|lai|korge|pikk|palju|vana)\w*|mitu|mitme)\b/u;
 const STATED_AMOUNT = /\d|\b(?:uks|uhe|kaks|kahe|kolm|kolme|neli|nelja|viis|viie|kuus|kuue|seitse|seitsme|kaheksa|uheksa|kumme|kumne|sada|saja|tuhat|tuhande|pool|poole)\b/u;
 
+// An explicit per-hectare forest stock or growth request needs that same
+// measure and its per-area unit in one numeric passage. A nearby hectare area
+// or a different measure's per-hectare figure cannot supply the denominator.
+function matchesForestPerAreaMeasure(query, text) {
+  const question = normalize(String(query || "").normalize("NFKC"));
+  if (!/\bhektar\w*\s+kohta\b|\bm3\s+ha\b|\btm\s+ha\b|\bhektaritagavara\w*|\bhektarivaru\w*/u.test(question)) return true;
+  const subject = /\b\w*netojuurdekasv\w*/u.test(question)
+    ? /\b\w*netojuurdekasv\w*/u
+    : /\b\w*juurdekasv\w*/u.test(question)
+      ? /\b\w*juurdekasv\w*/u
+      : /\b\w*(?:tagavara|metsavaru|puiduvaru|hektarivaru)\w*/u.test(question)
+        ? /\b\w*(?:tagavara|metsavaru|puiduvaru|hektarivaru)\w*/u
+        : null;
+  if (!subject) return true;
+  return splitTextPassages(String(text || ""))
+    .flatMap((passage) => passage.split(/;\s+|\s+(?:ja|ning|kuid|aga)\s+/iu))
+    .some((passage) => {
+      const candidate = normalize(passage.normalize("NFKC"));
+      if (!subject.test(candidate)) return false;
+      return /\b\d+(?:[ ,.]\d+)?\s*(?:miljon\w*\s+|tuhat\s+)?(?:m3|tm|tihumeetr\w*|kuupmeetr\w*)\s+(?:hektar\w*\s+kohta|ha\b)/u.test(candidate)
+        || (/\bhektari(?:tagavara|varu)\w*/u.test(candidate)
+          && /\b\d+(?:[ ,.]\d+)?\s*(?:m3|tm|tihumeetr\w*|kuupmeetr\w*)\b/u.test(candidate));
+    });
+}
+
+// For counted forest events and records, a number of hectares, cubic metres,
+// percent or years in the same passage is not an event or record count.
+function matchesForestEventCount(query, text) {
+  const question = normalize(query);
+  if (!/\b(?:mitu|mitme)\b/u.test(question)) return true;
+  const subject = /\b(?:metsatulekahj|metsapoleng)\w*/u.test(question)
+    ? /\b(?:metsatulekahj|metsapoleng)\w*/u
+    : /\b(?:metsateati|raieteati)\w*/u.test(question)
+      ? /\b(?:metsateati|raieteati)\w*/u
+      : /\bmetsaeraldis\w*/u.test(question) ? /\bmetsaeraldis\w*/u : null;
+  if (!subject) return true;
+  return splitTextPassages(String(text || ""))
+    .flatMap((passage) => passage.split(/;\s+|\s+(?:ja|ning|kuid|aga)\s+/iu))
+    .some((passage) => {
+      const candidate = normalize(passage.normalize("NFKC"));
+      if (!subject.test(candidate)) return false;
+      const counts = candidate
+        .replace(/\b(?:19|20)\d{2}\b/gu, " ")
+        .replace(/\b\d+(?:[ ,.]\d+)?\s*(?:(?:tuhat|miljon\w*)\s+)?(?:ha|hektar\w*|protsent\w*|m3|tm|tihumeetr\w*|kuupmeetr\w*|aasta\w*|paev\w*)\b/gu, " ");
+      return STATED_AMOUNT.test(counts);
+    });
+}
+
 // "Kui palju, mitu" is answered by an amount; a source sentence without one
 // ("RMK ei ole ühtki vääriselupaika raiunud") does not answer it.
 export function givesAskedAmount(query, text) {
@@ -295,8 +343,11 @@ export function givesAskedAmount(query, text) {
   const withoutYears = normalize(text).replace(/\b(?:19|20)\d{2}\b/gu, " ");
   // "… ei ole avaldatud; andme puudumine ei tähenda nullväärtust" is an honest
   // answer without an amount.
-  return !AMOUNT_QUESTION.test(normalize(query)) || STATED_AMOUNT.test(withoutYears)
-    || /\bei ole\b[^.]{0,120}\bavaldatud\b/u.test(normalize(text));
+  if (/\bei ole\b[^.]{0,120}\bavaldatud\b/u.test(normalize(text))) return true;
+  return (!AMOUNT_QUESTION.test(normalize(query)) || STATED_AMOUNT.test(withoutYears))
+    && answersAskedDuration(query, text)
+    && matchesForestPerAreaMeasure(query, text)
+    && matchesForestEventCount(query, text);
 }
 
 // "Üle 100 aasta vana" asks about stand age; county forest cover does not answer it.

@@ -211,6 +211,11 @@ const CONTEXT_COVER_CUE = /\bmetsasus\w*|\bprotsent\w*|\bosakaal\w*|\bsuur\s+osa
 // ("mitu ha metsa", "kui suur osa Eestist on mets") resolve through cues. A
 // share question is answered by forest cover even when it also names the area.
 function resolveKk51Indicator(text, hasRaie) {
+  // A share of stock or growth is not territory forest cover, nor is it
+  // absolute stock or per-hectare growth. No KK51 series here gives that
+  // requested denominator, so do not substitute another metric.
+  if (CONTEXT_COVER_CUE.test(text)
+    && text.split(" ").some((word) => /(?:tagavara|juurdekasv|varu)/u.test(word))) return null;
   const hasForest = /\bmets\w*/u.test(text);
   if (hasForest && !hasRaie && CONTEXT_COVER_CUE.test(text)) {
     return KK51_INDICATORS.find((item) => item.code === "34");

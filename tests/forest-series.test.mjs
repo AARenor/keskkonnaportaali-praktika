@@ -88,6 +88,33 @@ test("forest series intent binds KK51 indicators to a multi-year window", () => 
   }
 });
 
+test("a stock or increment share never becomes a forest-cover or volume series", () => {
+  for (const query of [
+    "Metsamaa tagavara osakaal aastatel 2015 kuni 2024",
+    "Puistute tagavara osakaal aastatel 2015 kuni 2024",
+    "Metsamaa hektaritagavara osakaal aastatel 2015 kuni 2024",
+    "Metsamaa juurdekasvu osakaal aastatel 2015 kuni 2024",
+  ]) {
+    assert.equal(forestSeriesIntent(query), null, query);
+    assert.equal(smiForestSeriesDocument(query), null, query);
+  }
+  assert.equal(forestSeriesIntent("Metsamaa osakaal aastatel 2015 kuni 2024")?.indicator?.key, "metsasus");
+  assert.equal(forestSeriesIntent("Metsamaa pindala aastatel 2015 kuni 2024")?.indicator?.key, "metsamaa-pindala");
+});
+
+test("a stock-share question cannot publish a supplied total-stock series", () => {
+  const query = "Tagavara osakaal aastatel 2021 kuni 2023";
+  const stock = smiForestSeriesDocument("Tagavara aastatel 2021 kuni 2023");
+  assert.ok(stock);
+  const result = searchTimeoutFallback(query, {
+    searchResults: { items: [stock], total: 1 },
+    filters: {},
+    startedAt: NOW,
+  });
+  assert.equal(result.chart, undefined);
+  assert.doesNotMatch(result.answer.intro, /tuhat m³/iu);
+});
+
 test("forest series intent binds MM03 cut types and measures", () => {
   const cases = [
     ["lageraie pindala 2015–2024", "3", "1", 2015, 2024],
