@@ -13,6 +13,7 @@ import {
   sourcePolicyBinding,
   sourcePolicyWitness,
 } from "./source_policy.mjs";
+import { sourcePermissionChange } from "./source_policy_transition.mjs";
 import { buildCorpusCandidateQuery, CORPUS_SEARCH_QUERY_VERSION } from "./corpus_search.mjs";
 import {
   LISTING_WINDOW_CANDIDATE_LIMIT,
@@ -26,7 +27,9 @@ import {
   OFFICIAL_DISCOVERY_RETENTION_HOURS,
   REVIEWED_CATALOGUE_MAX_AGE_MS,
   REVIEWED_CATALOGUE_SOURCE_KEY,
+  corpusBodyIndexAllowedSql,
   corpusIndexPolicySql,
+  corpusPolicyWitnessSql,
   ensureCorpusSchema,
 } from "./corpus_storage.mjs";
 import {
@@ -382,20 +385,22 @@ function summarizeCandidateWindow(rows, candidateLimit, matchedWindowCount) {
   };
 }
 
-async function loadCorpusWindowRows(ids, filters, excludedUrls, queryOptions) {
+async function loadCorpusWindowRows(ids, filters, excludedUrls, { includeIneligible = false, ...queryOptions } = {}) {
   if (!ids.length) return [];
   const result = await databaseQuery(`
     SELECT id, source_key, canonical_url, title, summary, content, organization, category,
            published_at, published_label, topics, source_tier, content_hash, fetched_at, last_seen_at, metadata,
            ${corpusIndexPolicySql("document")} AS index_allowed
+           ${includeIneligible ? `, is_available, ${corpusBodyIndexAllowedSql("document")} AS static_index_allowed,
+             ${corpusPolicyWitnessSql("document")} AS policy_valid` : ""}
     FROM practice_corpus_documents AS document
     WHERE id = ANY($1::BIGINT[])
-      AND is_available = TRUE
+      ${includeIneligible ? "" : `AND is_available = TRUE
       AND COALESCE(metadata->>'robots_noindex', 'false') <> 'true'
       AND (
         source_key <> 'official-live-search'
         OR last_seen_at >= NOW() - make_interval(hours => ${OFFICIAL_DISCOVERY_RETENTION_HOURS})
-      )
+      )`}
       AND (cardinality($2::TEXT[]) = 0 OR source_tier = ANY($2::TEXT[]))
       AND ($3::TEXT IS NULL OR category = $3::TEXT)
       AND ($4::INTEGER IS NULL OR EXTRACT(YEAR FROM published_at)::INTEGER = $4::INTEGER)
@@ -417,12 +422,21 @@ async function loadCorpusWindowRows(ids, filters, excludedUrls, queryOptions) {
   ], queryOptions);
   return result?.rows || [];
 }
-export async function validateRetainedCorpusWindow(window, filters, { signal, deadlineAt, items = [] } = {}) {
-  if (!databaseEnabled() || !Array.isArray(window?.ids) || !Array.isArray(window?.indexAllowed)
+export async function validateRetainedCorpusWindow(window, filters, {
+  signal, deadlineAt, items = [], now = Date.now, loadRows = loadCorpusWindowRows,
+} = {}) {
+  if ((!databaseEnabled() && loadRows === loadCorpusWindowRows)
+    || !Array.isArray(window?.ids) || !Array.isArray(window?.indexAllowed)
     || window.ids.length !== window.indexAllowed.length) return false;
   try {
-    const rows = await loadCorpusWindowRows(window.ids, normalizeSearchFilters(filters), [], { signal, deadlineAt });
+    // Include rows that have just become ineligible. A missing row, an explicit
+    // withdrawal and an elapsed discovery deadline must remain distinguishable.
+    const rows = await loadRows(window.ids, normalizeSearchFilters(filters), [], {
+      signal, deadlineAt, includeIneligible: true,
+    });
     throwIfCorpusSearchClosed(signal, deadlineAt);
+    const currentTime = now();
+    if (!Number.isFinite(currentTime)) throw new TypeError("Invalid retained-window clock");
     const permissions = new Map(window.ids.map((id, index) => [String(id), Boolean(window.indexAllowed[index])]));
     const originals = new Map();
     for (const item of items) {
@@ -431,10 +445,30 @@ export async function validateRetainedCorpusWindow(window, filters, { signal, de
       list.push(item);
       originals.set(item.id, list);
     }
+    let elapsed = false;
     const valid = rows.length === window.ids.length && rows.every((row) => {
-      if (permissions.get(String(row.id)) && !row.index_allowed) return false;
       const copies = originals.get(`corpus-${row.id}`) || [];
-      if (!copies.length) return false;
+      if (!copies.length || row.is_available !== true || String(row.metadata?.robots_noindex) === "true") return false;
+      for (const original of copies) {
+        if (Number.isFinite(original._corpusAvailableUntil) && original._corpusAvailableUntil <= currentTime) elapsed = true;
+      }
+      if (row.source_key === "official-live-search") {
+        const lastSeen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : NaN;
+        const availableUntil = lastSeen + OFFICIAL_DISCOVERY_RETENTION_HOURS * 3_600_000;
+        if (!Number.isFinite(availableUntil) || availableUntil <= currentTime) {
+          if (!Number.isFinite(availableUntil) || !copies.every((original) => (
+            Number.isFinite(original._corpusAvailableUntil) && original._corpusAvailableUntil <= currentTime
+            && availableUntil >= original._corpusAvailableUntil
+          ))) return false;
+          elapsed = true;
+        }
+      }
+      const oldPolicyExpired = copies.some((original) => {
+        const deadline = Date.parse(original._sourcePolicy?.directives?.unavailableAfter || "");
+        return Number.isFinite(deadline) && deadline <= currentTime;
+      });
+      if (permissions.get(String(row.id)) && !row.index_allowed
+        && !(oldPolicyExpired && row.static_index_allowed === true)) return false;
       return copies.every((original) => {
         if (original.retrieval === REVIEWED_CATALOGUE_SOURCE_KEY || original.retrieval === "reviewed-catalogue-route") {
           const reviewed = verifiedReviewedSeed(row, row.metadata);
@@ -446,23 +480,38 @@ export async function validateRetainedCorpusWindow(window, filters, { signal, de
         }
         const currentPolicy = row.metadata?.source_policy;
         if (!original._sourcePolicy && !currentPolicy) return true;
+        const deadline = Date.parse(original._sourcePolicy?.directives?.unavailableAfter || "");
+        const expired = Number.isFinite(deadline) && deadline <= currentTime;
+        const projectionTime = expired ? deadline - 1 : currentTime;
+        if (expired) {
+          elapsed = true;
+          const previous = {
+            source_key: row.source_key,
+            metadata: { source_policy: original._sourcePolicy },
+            body_index_allowed: permissions.get(String(row.id)),
+            is_available: true,
+            has_copy: Boolean(original.summary || original.content),
+            policy_valid: true,
+          };
+          if (sourcePermissionChange(previous, currentPolicy, row.policy_valid === true, projectionTime) === "policy") return false;
+        }
         return [["summary", "snippet"], ["content", "evidence"]].every(([field, purpose]) => {
           if (!original[field]) return true;
           if (original._sourcePolicy) {
             const oldProjection = projectSourceText({
               url: original.url, _sourcePolicy: original._sourcePolicy, [field]: original[field],
-            }, { purpose, limit: field === "summary" ? 500 : 15_000 });
+            }, { purpose, now: projectionTime, limit: field === "summary" ? 500 : 15_000 });
             if (!oldProjection.permitted || oldProjection.text !== original[field]) return false;
           }
           const currentProjection = projectSourceText({
             url: original.url, _sourcePolicy: currentPolicy, [field]: original[field],
-          }, { purpose, limit: field === "summary" ? 500 : 15_000 });
+          }, { purpose, now: projectionTime, limit: field === "summary" ? 500 : 15_000 });
           return currentProjection.permitted && currentProjection.text === original[field];
         });
       });
     });
     if (!valid) corpusListingWindows.clear({ sourcePolicyChanged: true });
-    return valid;
+    return valid && !elapsed;
   } catch (error) {
     if (signal?.aborted || (Number.isFinite(deadlineAt) && Date.now() >= deadlineAt)
       || error?.name === "AbortError") throw error;

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSearchJobStore } from "../server/search_jobs.mjs";
+import { validateRetainedCorpusWindow } from "../server/corpus_runtime.mjs";
+import { OFFICIAL_DISCOVERY_RETENTION_HOURS } from "../server/corpus_storage.mjs";
+import { searchSourcePolicyEpoch } from "../server/listing_window.mjs";
+import { observeSourcePolicy } from "../server/source_policy.mjs";
 
 // A hand-driven clock keeps every bound in the store deterministic: no test
 // waits 285 seconds, and no test can pass because a real timer fired early.
@@ -865,6 +869,66 @@ test("poll replays only events after the caller's cursor", async () => {
     events[0].event.searchResults.items.push("mutated");
   }, TypeError);
   assert.deepEqual(store.poll({ id: ID, key: KEY, after: 0 }).body.events[0].event.searchResults.items, []);
+  await store.close();
+});
+
+test("a pending page validation that crosses known expiry keeps unrelated replay but detects actual withdrawal", async () => {
+  const { clock, store } = createHarness();
+  const epoch = searchSourcePolicyEpoch();
+  const summary = "Sõltumatu esimese lehe kokkuvõte.";
+  const copied = { searchResults: { total: 1, items: [{ url: "https://example.test/unrelated", summary }] } };
+  const fallback = { searchResults: { total: 1, items: [{ url: "https://example.test/unrelated" }] } };
+  assert.equal(store.start(job({
+    run: async ({ emit }) => emit("results", copied, {
+      isCopyPolicyCurrent: () => searchSourcePolicyEpoch() === epoch,
+      fallback,
+    }),
+  })).status, 201);
+  await flush();
+
+  const until = clock.now() + 1_000;
+  const observedAt = new Date(clock.now() - 5_000).toISOString();
+  const makePolicy = (url, unavailableAfter = null) => {
+    const policy = observeSourcePolicy({
+      requestedUrl: url, observedAt, contentKind: "fetched-html",
+      bodyHash: "a".repeat(64), artifactHash: "a".repeat(64),
+      robotsObservation: { status: "allowed", origin: "https://keskkonnaportaal.ee", checkedAt: observedAt },
+      html: "<html><body>Metsateave.</body></html>", headerInstances: [],
+    });
+    return { ...policy, directives: { ...policy.directives, unavailableAfter } };
+  };
+  const url = "https://keskkonnaportaal.ee/et/race-a";
+  const liveUrl = "https://keskkonnaportaal.ee/et/race-b";
+  const expiring = makePolicy(url, new Date(until).toISOString());
+  const livePolicy = makePolicy(liveUrl);
+  const items = [
+    { id: "corpus-1", url, summary: "Metsateave.", _sourcePolicy: expiring },
+    { id: "corpus-2", url: liveUrl, summary: "Metsateave.", _sourcePolicy: livePolicy, _corpusAvailableUntil: until },
+  ];
+  const rows = [
+    { id: 1, source_key: "official-page-hydration", is_available: true, index_allowed: false,
+      static_index_allowed: true, policy_valid: true, metadata: { source_policy: expiring } },
+    { id: 2, source_key: "official-live-search", is_available: true, index_allowed: true,
+      static_index_allowed: true, policy_valid: true, metadata: { source_policy: livePolicy },
+      last_seen_at: new Date(until - OFFICIAL_DISCOVERY_RETENTION_HOURS * 3_600_000) },
+  ];
+  const window = { ids: ["1", "2"], indexAllowed: [true, true] };
+  const pendingRows = deferred();
+  const pending = validateRetainedCorpusWindow(window, {}, {
+    items, now: clock.now, loadRows: () => pendingRows.promise,
+  });
+  clock.advance(1_000);
+  pendingRows.resolve(rows);
+  assert.equal(await pending, false, "expired source cannot supply another page");
+  assert.equal(searchSourcePolicyEpoch(), epoch, "clock expiry is not a publisher withdrawal");
+  assert.equal(store.poll({ id: ID, key: KEY, after: 0 }).body.events[0].event.searchResults.items[0].summary, summary);
+
+  const withdrawnRows = [{ ...rows[0], metadata: { source_policy: expiring, robots_noindex: true } }, rows[1]];
+  assert.equal(await validateRetainedCorpusWindow(window, {}, {
+    items, now: clock.now, loadRows: async () => withdrawnRows,
+  }), false);
+  assert.equal(searchSourcePolicyEpoch(), epoch + 1, "an observed withdrawal still invalidates replay");
+  assert.equal(store.poll({ id: ID, key: KEY, after: 0 }).body.events[0].event.searchResults.items[0].summary, undefined);
   await store.close();
 });
 
