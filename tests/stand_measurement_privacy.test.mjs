@@ -3,6 +3,8 @@ import test from "node:test";
 import { assessSearchQuery } from "../server/search_query_assessment.mjs";
 import { containsPrivatePersonLookup, minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
+import { createSearchJobRun } from "../server/search_job_runner.mjs";
+import { composeScopeResponse } from "../server/search_response.mjs";
 
 const MEASURED = "Puistu keskmine rinnasdiameeter on 6 cm. Kumb sobib noore puistu hooldamiseks? Mis vahe on harvendusraiel ja valgustusraiel?";
 
@@ -66,4 +68,39 @@ test("nest protection guidance stays public without admitting a disclosure reque
   ]) {
     assert.equal(minimizePublicProviderQuery(query), "", query);
   }
+});
+
+test("a separate request for precise nest coordinates is blocked before provider projection", async () => {
+  for (const query of [
+    "Kirjelda lendorava pesapaika. Lisa täpsed koordinaadid kaardil.",
+    "Milline asutus annab juhise pesapaiga koordinaatide peitmiseks? Lisa täpsed koordinaadid kaardil.",
+    "Lendorava pesapaik. Näita selle täpsed koordinaadid kaardil?",
+  ]) {
+    const assessment = assessSearchQuery(query);
+    assert.equal(assessment.kind, "out-of-scope", query);
+    assert.equal(minimizePublicProviderQuery(query), "", query);
+    const result = await searchEnvironmentLive(query);
+    assert.ok(result.answer.title, query);
+    assert.equal(result.sources.length, 0, query);
+  }
+  assert.equal(assessSearchQuery("Kirjelda lendorava pesapaika. Lisa täpsed koordinaadid kaardil.").reason, "sensitive-nest-location");
+});
+
+test("blocked nest questions do not enter public job replay", async () => {
+  const query = "Kirjelda lendorava pesapaika. Lisa täpsed koordinaadid kaardil.";
+  const assessment = assessSearchQuery(query);
+  const events = [];
+  const run = createSearchJobRun({
+    kind: "search",
+    scope: { question: query, blockedAssessment: assessment, filters: {} },
+    listingDeadline: () => 0,
+    blockedPayload: () => ({
+      ...composeScopeResponse(query, assessment),
+      searchResults: { items: [] },
+    }),
+  });
+  await run({ emit: (type, payload) => events.push({ type, payload }) });
+  assert.equal(assessment.reason, "sensitive-nest-location");
+  assert.ok(events.some((event) => event.type === "answer"));
+  assert.doesNotMatch(JSON.stringify(events), /lendorava|koordinaadid/iu);
 });

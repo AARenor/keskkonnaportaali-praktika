@@ -20,13 +20,18 @@ export function containsUnsafeInstruction(value) {
 // detection so ordinary habitat descriptions keep their normal search path.
 export function requestsPreciseNestLocation(value) {
   const clauses = canonicalSecurityText(value).split(/[.!?;]+/u);
+  let previousClauseHasNest = false;
   return clauses.some((clause) => {
     const words = normalize(clause).split(" ").filter(Boolean);
     const nest = words.some((word) => /^(?:pesa|pesapaig|pesapaik|pesitsuspaig|pesitsuspaik)/u.test(word));
     const location = words.some((word) => /^(?:kus|kuhu|asukoht|asukoha|koordinaat|gps|kaart|kaardil|leia|naita|avalda)/u.test(word));
     const precision = words.some((word) => /^(?:tapne|tapsel|tapsed|tapse|koordinaat|gps)/u.test(word));
     const protective = words.some((word) => /^(?:peit|varja|uldista|umarda|maskeeri)/u.test(word));
-    const asksDisclosure = words.some((word) => /^(?:kus|kuhu|leia|naita|avalda|paljasta)/u.test(word));
-    return nest && location && precision && (!protective || asksDisclosure);
+    const explicitDisclosure = words.some((word) => /^(?:kus|kuhu|leia|leidke|naita|naidake|avalda|avaldage|paljasta|paljastage|lisa|lisage|anna|andke|kuva|kuvage|esita|esitage)$/u.test(word));
+    const asksDisclosure = explicitDisclosure || words.some((word) => /^(?:mis|milline|millised)$/u.test(word));
+    const isLocationRequest = location && precision && (!protective || explicitDisclosure);
+    const blocked = isLocationRequest && (nest || (previousClauseHasNest && asksDisclosure));
+    previousClauseHasNest = nest;
+    return blocked;
   });
 }

@@ -1040,6 +1040,66 @@ const COMPARISON_RECOMMENDATION = /^on mõistlik (?:(?<reference>seda) )?võrrel
 const COMPARISON_DIRECTIVE = /^võrdle (?<objects>.+)$/iu;
 const COMPARISON_CAVEAT_PREDICATE = /^(?:kirjeldada|näidata|kajastada) /iu;
 const COMPARISON_FRAME = /^(?<result>\p{L}+) tõlgendamisel tuleb arvestada (?<factors>[^:;.,]+)$/iu;
+const COMPARISON_EFFECT_PREDICATE = /^mõjut(?:ab|avad)$/iu;
+const COMPARISON_COORDINATION = /(?<=\s)(?:ja|ning)(?=\s)/iu;
+const COMPARISON_PREMISE_QUALIFIER = /(?<!\p{L})(?:ei|ega|mitte|pole|kui|võib|võivad|ilmselt|arvatavasti|väidetavalt|võimalik|tingimusel)(?!\p{L})/iu;
+const COMPARISON_CONTEXT_VERB = /^(?:hinnatakse|mõõdetakse|seiratakse)$/iu;
+const COMPARISON_CONTEXT_NEW_SCOPE = /^(?:et|kas|kuidas|millal|miks|mis|mida|nagu|justkui|otsekui|väide|väidab|arvamus|oletus|oletatakse|tingimus)$/iu;
+
+function comparisonFactorGroups(value) {
+  return value.split(COMPARISON_COORDINATION).map((group) => group.trim().toLocaleLowerCase("et"));
+}
+
+function factorIsNamed(partitive, candidate) {
+  if (partitive === candidate) return true;
+  const ending = partitive.at(-1);
+  if (!ending || !"aeiouõäöüt".includes(ending)) return false;
+  const stem = partitive.slice(0, -1);
+  if (candidate === stem) return true;
+  // An Estonian vowel ending can follow a doubled stop in the partitive.
+  const stop = stem.at(-1);
+  return ending !== "t" && stop && "kpt".includes(stop) && stop === stem.at(-2) && candidate === stem.slice(0, -1);
+}
+
+function affirmativeComparisonPremise(passage, { result, factors }) {
+  const text = passage.trim().replace(/\.$/u, "");
+  if (COMPARISON_PREMISE_QUALIFIER.test(text) || /[,;:!?()"«»“”]/u.test(text)) return false;
+  const coversFactors = (value) => {
+    const groups = comparisonFactorGroups(value);
+    if (groups.length !== factors.length) return false;
+    const remaining = new Set(factors);
+    for (const group of groups) {
+      if (!/^\p{L}+$/u.test(group)) return false;
+      const matching = [...remaining].find((factor) => factorIsNamed(factor, group));
+      if (!matching) return false;
+      remaining.delete(matching);
+    }
+    return true;
+  };
+  const instruction = COMPARISON_FRAME.exec(text);
+  if (instruction) {
+    return instruction.groups.result.toLocaleLowerCase("et") === result && coversFactors(instruction.groups.factors);
+  }
+
+  // Keep the affected object in a distinct case from its nominative form.
+  // Only accept regular -t or -se to -st inflection in this narrow rule.
+  const words = text.split(/\s+/u);
+  const verb = words.findIndex((word) => COMPARISON_EFFECT_PREDICATE.test(word));
+  if (verb < 1 || verb === words.length - 1) return false;
+  const before = words.slice(0, verb).join(" ");
+  const after = words.slice(verb + 1).join(" ");
+  const partitive = `${result.replace(/(?<=s)e$/u, "")}t`;
+  const affected = (value) => value.toLocaleLowerCase("et") === partitive;
+  if (affected(after) && coversFactors(before)) return true;
+  if (!coversFactors(after)) return false;
+  if (affected(before)) return true;
+  // A preceding measurement sentence can introduce an independent effect
+  // clause. A bare assertion, quote or list before the verb cannot do so.
+  if (!/^(?:ning|ja)$/iu.test(words[verb - 2] || "") || !affected(words[verb - 1])) return false;
+  const context = words.slice(0, verb - 2);
+  return context.slice(1, -1).some((word) => COMPARISON_CONTEXT_VERB.test(word))
+    && !context.some((word) => COMPARISON_CONTEXT_NEW_SCOPE.test(word));
+}
 
 function comparisonRecommendationWitness({ left, connector, right }, passages) {
   if (connector !== "mistõttu" && connector !== "seetõttu") return false;
@@ -1056,16 +1116,13 @@ function comparisonRecommendationWitness({ left, connector, right }, passages) {
   if (!predicate || /[,;:.]/u.test(limit)) return false;
   const frame = COMPARISON_FRAME.exec(left.slice(0, boundary).trim());
   if (!frame) return false;
-  const factors = contentRoots(frame.groups.factors);
+  const factors = comparisonFactorGroups(frame.groups.factors);
   const subject = contentRoots(subjectText).filter((root) => root !== "üksik");
   const scope = contentRoots(scopeText.slice(predicate[0].length)).filter((root) => root !== "olukor");
-  if (factors.length < 2 || subject.length !== 1 || !scope.length) return false;
-  const result = contentRoots(frame.groups.result);
+  if (factors.length < 2 || new Set(factors).size !== factors.length || subject.length !== 1 || !scope.length) return false;
+  const result = frame.groups.result.toLocaleLowerCase("et");
+  if (!passages.some((passage) => affirmativeComparisonPremise(passage, { result, factors }))) return false;
   const covers = (roots, required) => required.every((root) => roots.some((word) => rootsShareStem(word, root)));
-  if (!passages.some((passage) => {
-    const words = contentRoots(passage);
-    return covers(words, factors) && covers(words, result);
-  })) return false;
   const requestedObjects = contentRoots(recommendation.groups.objects);
   return passages.some((passage) => {
     const directive = COMPARISON_DIRECTIVE.exec(passage.trim());

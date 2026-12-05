@@ -6,6 +6,7 @@ import { validateGroundedAnswer } from "../server/llm_answer_validation.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 import { relationshipClaimHasPassageWitness } from "../server/proposition-grounding.mjs";
 import { claimHasVisibleWitness } from "../server/search_answer_evidence.mjs";
+import { assertClaimGrounding, groundingValidationContext } from "../server/llm_claim_grounding.mjs";
 
 // Synthetic text and an explicitly observed, current permission decision.
 // This does not claim that the example text was fetched from the publisher.
@@ -181,6 +182,48 @@ test("a cited recommendation licenses the same action, not an invented factual o
     [claim.replace("hetkenäit ei", "seirejaam ei"), [context, directive]],
   ]) {
     assert.equal(relationshipClaimHasPassageWitness(proposal, evidence), false, proposal);
+  }
+});
+
+test("comparison advice needs an affirmative interpretation premise in the cited body", () => {
+  const query = "Seiretulemus";
+  const directive = "Võrdle hetkenäitu pikema perioodi andmetega.";
+  const claim = "Seiretulemuse tõlgendamisel tuleb arvestada mõõtekohta ja ajavahemikku: hetkenäit ei pruugi näidata pikema perioodi olukorda, mistõttu on mõistlik võrrelda hetkenäitu pikema perioodi andmetega.";
+  for (const [admitted, premise, result] of [
+    [true, "Seiretulemuse tõlgendamisel tuleb arvestada mõõtekohta ja ajavahemikku."],
+    [true, "Seiretulemust mõjutavad mõõtekoht ja ajavahemik."],
+    [true, "Ajavahemik ja mõõtekoht mõjutavad seiretulemust."],
+    [true, "Õhukvaliteeti hinnatakse saasteainete kaupa ning seiretulemust mõjutavad mõõtekoht ja ajavahemik."],
+    [false, "Seiretulemus, mõõtekoht ja ajavahemik on kolm eraldi mõistet."],
+    [false, "Seiretulemuse tõlgendamisel ei tule arvestada mõõtekohta ja ajavahemikku."],
+    [false, "Seiretulemus mõjutab mõõtekohta ja ajavahemikku."],
+    [false, "Seiretulemus ja mõõtekoht mõjutavad ajavahemikku."],
+    [false, "Seiretulemust ei mõjuta mõõtekoht ega ajavahemik."],
+    [false, "Väide, et seiretulemust mõjutavad mõõtekoht ja ajavahemik, ei ole kinnitatud."],
+    [false, "Mõõtekoht mõjutab seiretulemust. Ajavahemik on eraldi mõiste."],
+    [false, "Õhukvaliteeti hinnatakse saasteainete kaupa ning seiretulemust ei mõjuta mõõtekoht ega ajavahemik."],
+    [false, "Õhukvaliteeti hinnatakse saasteainete kaupa ning seiretulemust mõjutavad ajavahemik ja ajavahemik."],
+    [false, "Seiretulemust mõjutavad mõõtekohustus ja ajavahemik."],
+    [false, "Seiretulemuse tõlgendamisel tuleb arvestada mõõtekohustust ja ajavahemikku."],
+    [true, "Mõõtmistesti tõlgendamisel tuleb arvestada mõõtekohta ja ajavahemikku.", "Mõõtmistesti"],
+    [false, "Mõõtmistest mõjutab mõõtekohta ja ajavahemikku.", "Mõõtmistesti"],
+  ]) {
+    const body = `${premise} ${directive}`;
+    const proposed = result ? claim.replace("Seiretulemuse", result) : claim;
+    const sources = [syntheticSource(body)];
+    const pack = buildEvidencePack({ sources, query });
+    const witness = pack.entries[0]?.content;
+    assert.ok(witness?.includes(directive), "the recommendation must actually reach the validator");
+    for (const sentence of premise.split(/(?<=\.)\s/u)) assert.ok(witness.includes(sentence), sentence);
+    let modelAccepted = true;
+    try {
+      assertClaimGrounding(proposed, [1], { sources, evidence: { kind: "reviewed-official-source" } },
+        "comparison advice", query, groundingValidationContext(pack));
+    } catch (error) {
+      modelAccepted = false;
+      assert.match(error.message, /changes an entity relationship|unbound factual negation|reverses the polarity/u);
+    }
+    assert.deepEqual([modelAccepted, claimHasVisibleWitness(proposed, witness, proposed, query)], [admitted, admitted], premise);
   }
 });
 
