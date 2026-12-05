@@ -222,7 +222,7 @@ export function buildLlmRequest({
     citation_rule: "Kasuta iga väite puhul seda toetava evidence-kirje citation-välja täisarvu, mitte kirje asukohta. Viita ainult antud citation-väärtustele.",
     prose_fields: ["intro", "parts.text"],
     parts: "cited_synthesis",
-    source_rule: "Kasuta evidence.content välja faktitoena, mitte pealkirja. Arvudeta selgitust võid parafraseerida; arvu või õigusliku tingimusega lause kopeeri sõna-sõnalt. Iga muu väide lisa oma parts-ossa ja viita sealsamas. Mitu allikat on vaja vaid siis, kui igaüks annab eri panuse. Väldi kordusi.",
+    source_rule: "Kasuta evidence.content välja faktitoena, mitte pealkirja. Arvudeta selgitust võid parafraseerida; arvu või õigusliku tingimusega lause kopeeri sõna-sõnalt. Iga intro ja parts.text sisaldab üht eraldi toetatud väidet koos selle tähenduseks vajaliku subjekti, tingimuste, erandite ja ebakindlusega. Hoia tingimus või erand samas osas koos väitega, mille kohta see käib. Lisa teised väited eraldi parts-osadesse ja viita sealsamas. Kirjuta osad sidusalt ja küsimusele sobivas tavakeeles. Mitu allikat on vaja vaid siis, kui igaüks annab eri panuse. Väldi kordusi.",
     detail_requirement: "Vasta igale allikatega kaetud osale. Kui oluline osa jääb lahtiseks, sõnasta vastus kaetud osa kohta selgelt ja ära esita seda tervikvastusena.",
     length_guidance: `Kasuta vastamiseks vajalikke lühikesi lauseid. Kogu intro ja parts tekst kokku ei tohi ületada ${MAX_ANSWER_TOTAL_CHARS} märki. Ära täida ülempiiri, kui küsimus saab varem vastuse.`,
     max_answer_chars: MAX_ANSWER_TOTAL_CHARS,
