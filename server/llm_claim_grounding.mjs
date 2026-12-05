@@ -79,8 +79,18 @@ const SPELLED_COUNT_PATTERN = new RegExp(
   `(?<![\\p{L}\\p{N}])(${[...SPELLED_COUNTS.keys()].join("|")})(?=\\s+(?:tihumeet|kuupmeet|hektar|sentimeet|kilomeet|meet|aasta|päev|nädal|kuu(?:d|ks|l|ni)?(?![\\p{L}])|protsen|korda|tund|minut|ha(?![\\p{L}])|tm(?![\\p{L}])|cm(?![\\p{L}])|km(?![\\p{L}])|m(?![\\p{L}])))`,
   "giu",
 );
+// A count without a following unit is unambiguous in "täpselt N korraga".
+// Keep this extension local to that construction, where "viis" cannot be a verb.
+const SPELLED_BATCH_COUNT_PATTERN = /(?<![\p{L}\p{N}])(täpselt[ \t]+)(\p{L}+)(?=[ \t]+korraga(?![\p{L}\p{N}]))/giu;
+
 export function spelledCountsAsDigits(value) {
-  return String(value || "").replace(SPELLED_COUNT_PATTERN, (word) => SPELLED_COUNTS.get(word.toLocaleLowerCase("et")) || word);
+  return String(value || "").normalize("NFKC")
+    .replace(SPELLED_COUNT_PATTERN, (word) => SPELLED_COUNTS.get(word.toLocaleLowerCase("et")) || word)
+    .replace(SPELLED_BATCH_COUNT_PATTERN, (text, prefix, word) => {
+      const count = word.toLocaleLowerCase("et");
+      const digits = count === "sada" || count === "saja" ? "100" : SPELLED_COUNTS.get(count);
+      return digits ? `${prefix}${digits}` : text;
+    });
 }
 
 function sourceEvidence(evidencePack, citations, query = "", validationContext) {
@@ -1503,6 +1513,84 @@ function assertCausalCertainty(claimSentences, evidenceSentences, label) {
   )))) throw new Error(`LLM ${label} has no cited causal witness at the asserted certainty`);
 }
 
+const RESTRICTED_CLAIM_SIGNAL = /(?<![\p{L}\p{N}])(?:ainult|üksnes|alati|täpselt)(?![\p{L}\p{N}])/iu;
+const RESTRICTED_CLAIM_TOKEN = /\p{L}+(?:-\p{L}+)*|\d+(?:[.,]\d+)?|[^\s]/gu;
+const DIRECTION_OR_ABSENCE_ENDING = /(?:sse|st|lt|le|ni|ta)$/u;
+
+function restrictedClaimTokens(sentence) {
+  return sentence.normalize("NFKC").toLocaleLowerCase("et").match(RESTRICTED_CLAIM_TOKEN) || [];
+}
+
+function onlyQualifier(token) {
+  return token === "ainult" || token === "üksnes";
+}
+
+function restrictedClaimAt(tokens) {
+  return tokens.findIndex((token, index) => {
+    if (token === "alati") return true;
+    if (onlyQualifier(token)) return tokens[index - 1] !== "mitte";
+    if (token !== "täpselt") return false;
+    // Unknown spellings in this bounded count frame are still subject to
+    // exact local support. They cannot fall through as ordinary prose.
+    for (let cursor = index + 1; cursor < Math.min(index + 6, tokens.length); cursor += 1) {
+      const next = tokens[cursor];
+      if (next === "korraga") return cursor > index + 1;
+      if (!/^(?:\p{L}+|\d+(?:[.,]\d+)?)$/u.test(next)) return false;
+    }
+    return false;
+  });
+}
+
+function neutralAttributionEnd(tokens, start) {
+  let end = start;
+  while (end - start < 4 && ATTRIBUTION_PREFIX_TOKENS.has(tokens[end])) end += 1;
+  return end > start && ["andmetel", "andmeil", "järgi"].includes(tokens[end]) ? end + 1 : -1;
+}
+
+function restrictedWitnessClauses(sentence) {
+  const tokens = restrictedClaimTokens(sentence);
+  const clauses = [tokens];
+  if (tokens.includes("täpselt") || numberOccurrences(sentence).length
+    || hasModalPolarity(sentencePolarity(sentence))) return clauses;
+
+  // Only provenance wording can be removed here. The generic punctuation
+  // and modal splitters also separate dependent conditions and cannot prove
+  // that they are safe to drop from a restricted factual claim.
+  const prefixEnd = neutralAttributionEnd(tokens, 0);
+  if (prefixEnd > 0) {
+    const start = [",", ":"].includes(tokens[prefixEnd]) ? prefixEnd + 1 : prefixEnd;
+    clauses.push(tokens.slice(start));
+  }
+  const lastComma = tokens.lastIndexOf(",");
+  if (lastComma > 0 && tokens.at(-1) === "."
+    && neutralAttributionEnd(tokens, lastComma + 1) === tokens.length - 1) {
+    clauses.push([...tokens.slice(0, lastComma), "."]);
+  }
+  return clauses;
+}
+
+function assertRestrictedClaimSupport(claimSentences, evidenceSentences, label) {
+  let candidates;
+  for (const sentence of claimSentences) {
+    if (!RESTRICTED_CLAIM_SIGNAL.test(sentence)) continue;
+    const required = restrictedClaimTokens(sentence);
+    const at = restrictedClaimAt(required);
+    if (at < 0) continue;
+    candidates ||= evidenceSentences.filter((candidate) => RESTRICTED_CLAIM_SIGNAL.test(candidate))
+      .flatMap(restrictedWitnessClauses);
+    // Keep the modifier at the same operation within an intact clause.
+    // Another statement's modifier or a reordered set of the same words
+    // is not a witness. Local inflection cannot change direction or absence.
+    const supported = candidates.some((candidate) => candidate.length === required.length
+      && required.every((token, index) => token === candidate[index]
+        || (index === at && onlyQualifier(token) && onlyQualifier(candidate[index]))
+        || (index < at
+          && !DIRECTION_OR_ABSENCE_ENDING.test(token) && !DIRECTION_OR_ABSENCE_ENDING.test(candidate[index])
+          && atomicTokensShareInflection(token, candidate[index]))));
+    if (!supported) throw new Error(`LLM ${label} has an unbound factual qualifier`);
+  }
+}
+
 export function assertClaimGrounding(
   rawText,
   citations,
@@ -1543,6 +1631,7 @@ export function assertClaimGrounding(
     evidenceSentences.length,
     semanticUnits,
   );
+  assertRestrictedClaimSupport(claimSentences, evidenceSentences, label);
   assertCausalCertainty(claimSentences, evidenceSentences, label);
   // Polarity is an independent binding dimension. Check it before numeric
   // tuple equivalence so a supported value with a reversed trend is rejected
