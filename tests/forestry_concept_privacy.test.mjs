@@ -70,6 +70,21 @@ test("dead tree ecology remains public without releasing a named forest owner", 
   }
 });
 
+test("general forest questions do not turn pronouns and subjects into private names", () => {
+  for (const query of [
+    "Mida ma pean metsas lubade kohta teadma?",
+    "Mida me võime metsas teha?",
+    "Kuidas ma saan metsas tegutseda?",
+    "Miks on surnud puud metsas kasulikud?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    const privateQuery = `${query} Kes on jaan tamme metsas kinnistu omanik?`;
+    assert.equal(containsPrivatePersonLookup(privateQuery), true, privateQuery);
+    assert.equal(minimizePublicProviderQuery(privateQuery), "", privateQuery);
+  }
+});
+
 test("management concepts cannot release a named forest, address or parcel", () => {
   for (const query of [
     "Millised tegurid mõjutavad jaan tamme metsa majandamise majanduslikku elujõulisust?",

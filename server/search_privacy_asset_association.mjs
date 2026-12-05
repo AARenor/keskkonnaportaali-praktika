@@ -221,14 +221,19 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
         && /^(?:mitmekesis|vaheldus|liigirikk)\p{L}*$/iu.test(nameParts[1])
         && /^(?:aitab|soodustab|toetab|suurendab)$/iu.test(nameParts[2])
         && /(?<!\p{L})metsas(?!\p{L})/iu.test(match[0]);
-      // The copula and a dead-tree subject are not a person's name. Keep the
-      // exception local and lowercase, so separate named assets still match.
-      const deadTreeSubjectClause = nameParts.length === 3
-        && /^(?:on|oli|olid|oleks|pole)$/u.test(nameParts[0])
-        && nameParts[1] === "surnud"
-        && nameParts[2] === "puud"
-        && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0]);
-      if (ecologicalSubjectClause || deadTreeSubjectClause) continue;
+      // Only disambiguate complete grammatical subjects, never a free-standing
+      // pair that could be a lowercase name. Other matches are still checked.
+      const [subjectHead, subjectModifier, subjectTail] = nameParts;
+      const genericForestSubject = nameParts.length === 3
+        && /(?<!\p{L})metsas(?!\p{L})/u.test(match[0])
+        && ((/^(?:mida|mis|kuidas|millal|kus|miks|milleks)$/iu.test(subjectHead)
+          && /^(?:ma|mina|me|meie|sa|sina|te|teie)$/u.test(subjectModifier)
+          && /^(?:pean|peame|võin|võime|voin|voime|saan|saame|tohin|tohime|tahan|tahame|soovin|soovime)$/u.test(subjectTail))
+          || (/^(?:on|oli|olid|oleks|pole)$/u.test(subjectHead)
+            && ECOLOGICAL_MODIFIER_PATTERN.test(subjectModifier)
+            && /^(?:puud|kuused|kased|männid|mannid)$/u.test(subjectTail)
+            && subjectModifier === subjectModifier.toLocaleLowerCase("et")));
+      if (ecologicalSubjectClause || genericForestSubject) continue;
       if (namePartsContainPersonPair(nameParts, match[0])) {
         pattern.lastIndex = 0;
         return true;
