@@ -2,6 +2,14 @@
 
 See register seob mõõtmise kindla koodiversiooni ja kontrolliga. Avalikud testpäringud on sünteetilised ega sisalda kasutajaandmeid. Vaata kõigepealt kuupäeva ja versiooni: kohalik test, ajalooline tulemus ja praegu avalikus veebis töötav versioon ei ole sama tõend.
 
+## Avaliku versiooni 67da0da1 allika- ja korpusekontroll
+
+Versiooni `67da0da1` avalikus kontrollis jõudis ühe metsakahjustuse selgituse puhul andmebaasist 210 kandidaati. Kaks sobiva õigusega ametlikku lehte paiknesid järjestuses kohtadel 44 ja 51, väljaspool 36 säilitatud tulemust. Säilitatud 36 kirjest 31 olid aegunud ja viis sõnaselgelt välistatud; vastuse tõendivalik jäi tühjaks. Varasem kahe allikaga kohalik proov ei näidanud seda järjestusprobleemi.
+
+Üksnes järjestuse paranduse kohalikus kordusproovis tõusid samad allikad kohtadele 6 ja 7. See ei tõenda, et vastus avalikus teenuses ilmub. Õiguste ulatust ei muudetud.
+
+Sama avaliku versiooni korpuse hooldus ei olnud oktoobris peatunud: viimane leitud edukas jooks oli 04.12.2026 kell 05:01 UTC. Tekstina järjestatud vana jooksu ID 999 varjas uuemat ID-d 1286; kohaliku paranduse `c1d1ba4` cache'i revisjon parandab selle valiku. Paranduse tootmiskasutust ei ole siin kinnitatud. Salvestatud käivitusjooksus lisati sisu kaheksale kirjele, 149 jäeti vahele ja 343 lugemist ebaõnnestus; neist 326 olid üldise HTTP oleku kategoorias. See ei tuvasta ühegi konkreetse väljaandja tõrke põhjust ega kirjelda kõiki hooldusjookse.
+
 ## Avalik vahekontroll versioonil 5680776, 05.12.2026
 
 [Juurutustöövoog 47464404602](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47464404602) ja Coolify kinnitasid versiooni `5680776cc70e0fec767202d1908891ff11425f6e`; Coolify olek oli `finished`. See on konkreetse väljalaske kontroll, mitte hilisemate paranduste tootmistõend.
