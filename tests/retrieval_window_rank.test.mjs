@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { pageListingWindow } from "../server/listing_window.mjs";
 import { evidenceDocumentsFromListing } from "../server/retrieval_listing.mjs";
-import { rankAndDeduplicate, rankPublicSearchCandidates } from "../server/retrieval_ranking.mjs";
+import { rankAndDeduplicate, rankPublicSearchCandidates, scoreSearchCandidate } from "../server/retrieval_ranking.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "../server/source-registry.mjs";
 import { sourceResourceKey } from "../server/source-identity.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
@@ -85,6 +85,18 @@ function crowdFor(topic) {
   const unrelated = observedArticle({ id: `${topic.name.replaceAll(" ", "_")}_irrelevant`, title: topic.irrelevantTitle, summary: topic.irrelevantContent, content: topic.irrelevantContent, relevance: 8 });
   return { crowd, reviewed, fetched, noRights, noCopy, unrelated, documents: [...crowd, reviewed, fetched, noRights, noCopy, unrelated] };
 }
+
+test("the relevance reference clock cannot make stale evidence current or current evidence future", () => {
+  const topic = topics[1];
+  const base = { title: topic.fetchedTitle, summary: topic.summary, content: topic.content, relevance: 5 };
+  const current = observedArticle({ ...base, id: "current_clock", age: 1 });
+  const stale = observedArticle({ ...base, id: "stale_clock", age: 9 });
+  const referenceClock = now - 7 * day;
+  assert.equal(sourceCanSupportPublicCitation(current, { now }).eligible, true);
+  assert.equal(sourceCanSupportPublicCitation(stale, { now }).eligible, false);
+  assert.equal(scoreSearchCandidate(topic.query, current, 0, referenceClock).factTuple[0], 1);
+  assert.equal(scoreSearchCandidate(topic.query, stale, 0, referenceClock).factTuple[0], 0);
+});
 
 for (const topic of topics) {
   test(`${topic.name}: competitive reviewed evidence survives a stale news crowd`, () => {

@@ -1350,7 +1350,9 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     - broadGatewayPenalty
     - (futureDated ? 0.6 : 0)
     + (Number(document._cataloguePriority) || 0) * 2;
-  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document, { now }).eligible;
+  // The ranking reference clock may be historical; evidence permission is
+  // always checked at the actual observation time, not that reference date.
+  const claimEligible = !guidanceOutsideMeasure && sourceCanSupportPublicCitation(document).eligible;
   const scopeMatch = claimEligible && forestryRestrictionMatched && scopeAllowsClaims
     && (!balanceIntent || intentEvidence.satisfies)
     && matchesRequestedRankingPeriod(document, scoring, edition, intentEvidence);
