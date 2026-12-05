@@ -257,6 +257,8 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       // one repair, which asks again but must not lose it.
       const offered = singlePassageAttempt ? parseQuoteProposals(parsed) : [];
       const quotes = offered.length ? offered : options.priorQuotes || [];
+      const quotesReturned = singlePassageAttempt && Array.isArray(parsed?.quotes)
+        ? Math.min(parsed.quotes.length, 20) || options.priorQuotesReturned || 0 : options.priorQuotesReturned || 0;
       // A recoverable rejection is a wording problem, not a provider failure.
       // Retry once with a fixed directive and the remaining answer budget;
       // otherwise the reader waits for a long attempt that is discarded whole.
@@ -277,6 +279,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
             repairDirective: directive,
             repairDepth: repairDepth + 1,
             priorQuotes: quotes,
+            priorQuotesReturned: quotesReturned,
             timeoutMs: repairBudgetMs,
           });
           return includePreviousUsage(continuation, telemetryForAttempt());
@@ -287,6 +290,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         answer: validated.answer,
         acceptedClaims: validated.acceptedClaims,
         ...(quotes.length ? { quotes } : {}),
+        ...(quotesReturned ? { quotesReturned } : {}),
         usage_telemetry: telemetryForAttempt(),
         attempt: {
           provider: `${orchestrated ? "openai-agents" : "codex-gateway"}/${selectedModel}`,

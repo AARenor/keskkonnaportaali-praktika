@@ -25,7 +25,7 @@ import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpac
 import { buildEvidencePack, evidencePackMatchesSources, externalModelEvidencePack, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
 import { allowsGeneralModelReading, allowsGeneralReading, citedPropositionCoverage, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { retainedImpactMissingFacets, selectRetainedImpactReading } from "./retained_impact_reading.mjs";
-import { QUOTE_LEAD, QUOTE_PARTIAL_NOTE, quoteLaneAllowsQuery, quotePackIsCurrent, selectAnchoredQuotes } from "./quote_anchored_partial.mjs";
+import { QUOTE_LEAD, QUOTE_PARTIAL_NOTE, decideAnchoredQuotes, quoteLaneAllowsQuery, quotePackIsCurrent, selectAnchoredQuotes } from "./quote_anchored_partial.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
 import { deliveredOutcome } from "./delivered-outcome.mjs";
@@ -1428,9 +1428,12 @@ function recoverOrdinaryReading(query, modelDraft, baseline, pack, listing, filt
 // any ordinary reading. The lexical question root test is replaced here by the
 // model's relation judgement; no other check is waived.
 function composeQuoteAnchoredPartial(query, proposals, menuSources, pack, listing, filters) {
-  if (!proposals?.length || !quoteLaneAllowsQuery(query) || !quotePackIsCurrent(pack, menuSources)) return null;
-  const selected = selectAnchoredQuotes(proposals, pack, menuSources);
-  if (!selected) return null;
+  // The code is a fixed reason word for the attempt log, never text.
+  if (!quoteLaneAllowsQuery(query)) return { draft: null, code: "intent-floor" };
+  if (!proposals?.length) return { draft: null, code: "no-quotes" };
+  if (!quotePackIsCurrent(pack, menuSources)) return { draft: null, code: "pack-stale" };
+  const { selected, code } = decideAnchoredQuotes(proposals, pack, menuSources);
+  if (!selected) return { draft: null, code };
   const document = menuSources.find((source) => source.citation === selected.citation);
   const text = `${QUOTE_LEAD} ${selected.text}`;
   const candidate = composeOrdinaryOpenReading(query, {
@@ -1438,7 +1441,14 @@ function composeQuoteAnchoredPartial(query, proposals, menuSources, pack, listin
   }, Number(listing?.total || 1));
   return candidate?.evidence?.quoteAnchoredPartial === true && candidate.answer.intro === text
     && candidate.answer.introCitations?.length === 1 && !candidate.answer.parts.length
-    && draftMatchesListingAndFilters(candidate, listing, filters) ? candidate : null;
+    && draftMatchesListingAndFilters(candidate, listing, filters)
+    ? { draft: candidate, code: "published" } : { draft: null, code: "visible-rejected" };
+}
+
+// One line per ordinary reader attempt: counts and fixed reason words only. It
+// never carries the question, a source sentence, a quote or a model reply.
+function logOrdinaryAttempt(fields) {
+  console.warn(JSON.stringify({ event: "ordinary-attempt", ...fields }));
 }
 
 function composeNumericInclusionReading(query, retained, total) {
@@ -2856,26 +2866,41 @@ async function searchWithinBudget(cleanQuery, {
   // The same single provider reply may carry source sentences it judged
   // relevant. They are shown only when no grounded answer was accepted and
   // every deterministic quote check holds, as a labelled partial answer.
-  if (modelStarted && dispatched && !recoveredReading && llmResult.quotes?.length
-    && (!llmResult.answer || visibleRejected)
-    && deterministicDraft.evidence?.generalPassageReading === true
-    && cleanQuery === retrievalQuery && draft.answer?.eyebrow === NO_ANSWER_EYEBROW
-    && deterministicDraft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
-    const candidate = composeQuoteAnchoredPartial(
-      retrievalQuery, llmResult.quotes, (providerMenu?.draft || deterministicDraft).sources,
-      providerEvidencePack, searchResults, filters,
-    );
-    if (candidate) {
-      draft = candidate;
-      deterministicDraft = candidate;
-      evidencePack = candidate.evidence.sourceEvidencePack;
-      llmResult = {
-        ...llmResult,
-        answer: null,
-        acceptedClaims: [],
-        attempt: { ...llmResult.attempt, status: "degraded", reason: "local-rejected" },
-      };
-    }
+  if (modelStarted && deterministicDraft.evidence?.generalPassageReading === true) {
+    const grounded = llmResult.answer ? (visibleRejected ? "visible-rejected" : "accepted") : "none";
+    let quoteLane = grounded === "accepted" ? "grounded-accepted" : "not-eligible";
+    if (dispatched && !recoveredReading && grounded !== "accepted"
+      && cleanQuery === retrievalQuery && draft.answer?.eyebrow === NO_ANSWER_EYEBROW
+      && deterministicDraft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
+      const attemptMenu = providerMenu?.draft || deterministicDraft;
+      const { draft: candidate, code } = composeQuoteAnchoredPartial(
+        retrievalQuery, llmResult.quotes, attemptMenu.sources, providerEvidencePack, searchResults, filters,
+      );
+      quoteLane = code;
+      if (candidate) {
+        draft = candidate;
+        deterministicDraft = candidate;
+        evidencePack = candidate.evidence.sourceEvidencePack;
+        llmResult = {
+          ...llmResult,
+          answer: null,
+          acceptedClaims: [],
+          attempt: { ...llmResult.attempt, status: "degraded", reason: "local-rejected" },
+        };
+      }
+    } else if (recoveredReading) quoteLane = "recovered-reading";
+    logOrdinaryAttempt({
+      menuSize: providerEvidencePack?.entries?.length ?? 0,
+      guideEntries: (providerEvidencePack?.entries || []).filter((entry) => entry.evidence_scope !== undefined).length,
+      quotesReturned: llmResult.quotesReturned ?? 0,
+      quotesUsable: llmResult.quotes?.length ?? 0,
+      requests: llmResult.usage_telemetry?.requests ?? 0,
+      grounded,
+      quoteLane,
+      attemptStatus: llmResult.attempt?.status ?? "none",
+      attemptReason: llmResult.attempt?.reason ?? "none",
+      check: attemptCheckCode(visibleCheck, llmResult.attempt) || "none",
+    });
   }
   if (draft.answer?.eyebrow === NO_ANSWER_EYEBROW) {
     const regeneration = composeRegenerationLawFallback(cleanQuery, retrievalQuery, searchResults, { now: startedAt });

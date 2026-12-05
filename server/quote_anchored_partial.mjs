@@ -49,26 +49,91 @@ function dependsOnEarlierSentence(sentence) {
 
 // The quote must be whole, consecutive sentences of one window of the entry
 // content that was sent to the provider (a line break is a window boundary).
-// Only whitespace may differ.
+// Only whitespace may differ. Returns { located } or { code }.
 function locateQuote(quote, content) {
   const wanted = splitTextSentences(String(quote)).map(compact).filter(Boolean);
   if (!wanted.length || wanted.length > MAX_QUOTE_SENTENCES || wanted.join(" ") !== compact(quote)
-    || wanted.some((sentence) => !hasCompleteSentenceEnding(sentence))
-    || dependsOnEarlierSentence(wanted[0])) return null;
+    || wanted.some((sentence) => !hasCompleteSentenceEnding(sentence))) return { code: "not-verbatim" };
   const windows = String(content).split(/\n+/u);
   for (const [window, windowText] of windows.entries()) {
     const body = splitTextSentences(windowText).map(compact).filter(Boolean);
     for (let start = 0; start + wanted.length <= body.length; start += 1) {
-      if (wanted.every((sentence, offset) => body[start + offset] === sentence)) {
-        const text = wanted.join(" ");
-        const passages = wanted.flatMap(splitTextPassages);
-        // Passages are the unit the evidence pack proves. A separator that the
-        // passage splitter would drop (a semicolon) cannot be shown verbatim.
-        return passages.join(" ") === text ? { window, start, end: start + wanted.length - 1, text, passages } : null;
-      }
+      if (!wanted.every((sentence, offset) => body[start + offset] === sentence)) continue;
+      const text = wanted.join(" ");
+      const passages = wanted.flatMap(splitTextPassages);
+      // Passages are the unit the evidence pack proves. A separator that the
+      // passage splitter would drop (a semicolon) cannot be shown verbatim.
+      if (passages.join(" ") !== text) return { code: "not-verbatim" };
+      if (dependsOnEarlierSentence(wanted[0])) return { code: "continuation" };
+      return { located: { window, start, end: start + wanted.length - 1, text, passages } };
     }
   }
-  return null;
+  return { code: "not-verbatim" };
+}
+
+/**
+ * Decide which proposals may be shown, as { selected, code }. `code` is a fixed
+ * reason word (never text): "published" when something is selected, otherwise
+ * no-quotes, relation-none, outside-pack, not-verbatim, continuation,
+ * source-rejected, numeric-binding, too-long or not-adjacent. When several
+ * proposals fail, the first non-none proposal's reason is reported.
+ *
+ * All proposals must come from one cited source (one citation) because one
+ * evidence pack proves one document, and a second quote must be the adjacent
+ * sentence of the same window.
+ *
+ * The caller proves the pack against the sources (rights, freshness, binding).
+ * Here: relation, verbatim whole sentences in the sent content, source still
+ * able to support a public citation, guidance scope, no numeric, binding or
+ * permission wording, and the size limits.
+ */
+export function decideAnchoredQuotes(proposals, pack, sources, { now = Date.now() } = {}) {
+  if (!Array.isArray(proposals) || !proposals.length) return { selected: null, code: "no-quotes" };
+  if (!Array.isArray(pack?.entries) || !Array.isArray(sources)) return { selected: null, code: "outside-pack" };
+  let citation = null;
+  let firstRejection = null;
+  const chosen = [];
+  const reject = (code) => { firstRejection ??= code; };
+  for (const proposal of proposals) {
+    if (proposal.relation === "none" || !RELATIONS.has(proposal.relation)) continue;
+    if (citation !== null && proposal.citation !== citation) continue;
+    const entries = pack.entries.filter((entry) => entry.citation === proposal.citation);
+    const matching = sources.filter((source) => source.citation === proposal.citation);
+    if (entries.length !== 1 || matching.length !== 1 || !entries[0].content) { reject("outside-pack"); continue; }
+    const [source] = matching;
+    const { located, code } = locateQuote(proposal.quote, entries[0].content);
+    if (!located) { reject(code); continue; }
+    if (located.text.length > MAX_ANCHORED_QUOTE_CHARS) { reject("too-long"); continue; }
+    if (!sourceCanSupportPublicCitation(source, { now }).eligible
+      || !guidanceEvidenceAppliesToClaim(source.evidenceScope, located.text)) { reject("source-rejected"); continue; }
+    if (claimIsNumericOrBinding(located.text)) { reject("numeric-binding"); continue; }
+    // Two quotes are shown as one visible claim, so they must be consecutive
+    // sentences of the same window; separate sentences are never joined.
+    if (chosen.length && !chosen.some((other) => other.window === located.window
+      && (located.start === other.end + 1 || other.start === located.end + 1))) { reject("not-adjacent"); continue; }
+    if (chosen.reduce((sum, other) => sum + other.text.length + 1, located.text.length) > MAX_ANCHORED_QUOTE_CHARS) {
+      reject("too-long");
+      continue;
+    }
+    if (chosen.length >= MAX_ANCHORED_QUOTES) break;
+    citation = proposal.citation;
+    chosen.push(located);
+  }
+  if (!chosen.length) return { selected: null, code: firstRejection ?? "relation-none" };
+  chosen.sort((left, right) => left.start - right.start);
+  return {
+    code: "published",
+    selected: {
+      citation,
+      text: chosen.map(({ text }) => text).join(" "),
+      passages: chosen.flatMap(({ passages }) => passages),
+    },
+  };
+}
+
+/** The selected quotes, or null. See decideAnchoredQuotes for the reason word. */
+export function selectAnchoredQuotes(proposals, pack, sources, options) {
+  return decideAnchoredQuotes(proposals, pack, sources, options).selected;
 }
 
 /**
@@ -94,49 +159,4 @@ export function quotePackIsCurrent(pack, sources, { now = Date.now() } = {}) {
   return Array.isArray(sources) && sources.length > 0
     && evidencePackMatchesSources(pack, sources, { now })
     && externalModelEvidencePack(pack, sources, { now }) === pack;
-}
-
-/**
- * Pick the proposals that may be shown. All proposals must come from one cited
- * source (one citation) because one evidence pack proves one document, and a
- * second quote must be the adjacent sentence of the same window. Returns null
- * when no proposal passes.
- *
- * The caller proves the pack against the sources (rights, freshness, binding).
- * Here: relation, verbatim whole sentences in the sent content, source still
- * able to support a public citation, guidance scope, no numeric, binding or
- * permission wording, and the size limits.
- */
-export function selectAnchoredQuotes(proposals, pack, sources, { now = Date.now() } = {}) {
-  if (!Array.isArray(proposals) || !Array.isArray(pack?.entries) || !Array.isArray(sources)) return null;
-  let citation = null;
-  const chosen = [];
-  for (const proposal of proposals) {
-    if (proposal.relation === "none" || !RELATIONS.has(proposal.relation)) continue;
-    if (citation !== null && proposal.citation !== citation) continue;
-    const entries = pack.entries.filter((entry) => entry.citation === proposal.citation);
-    const matching = sources.filter((source) => source.citation === proposal.citation);
-    if (entries.length !== 1 || matching.length !== 1 || !entries[0].content) continue;
-    const [source] = matching;
-    const located = locateQuote(proposal.quote, entries[0].content);
-    if (!located || located.text.length > MAX_ANCHORED_QUOTE_CHARS
-      || !sourceCanSupportPublicCitation(source, { now }).eligible
-      || !guidanceEvidenceAppliesToClaim(source.evidenceScope, located.text)
-      || claimIsNumericOrBinding(located.text)) continue;
-    // Two quotes are shown as one visible claim, so they must be consecutive
-    // sentences of the same window; separate sentences are never joined.
-    if (chosen.length && !chosen.some((other) => other.window === located.window
-      && (located.start === other.end + 1 || other.start === located.end + 1))) continue;
-    if (chosen.reduce((sum, other) => sum + other.text.length + 1, located.text.length) > MAX_ANCHORED_QUOTE_CHARS) continue;
-    if (chosen.length >= MAX_ANCHORED_QUOTES) break;
-    citation = proposal.citation;
-    chosen.push(located);
-  }
-  if (!chosen.length) return null;
-  chosen.sort((left, right) => left.start - right.start);
-  return {
-    citation,
-    text: chosen.map(({ text }) => text).join(" "),
-    passages: chosen.flatMap(({ passages }) => passages),
-  };
 }

@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import https from "node:https";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import test from "node:test";
-import { parseQuoteProposals, quoteLaneAllowsQuery, quotePackIsCurrent, selectAnchoredQuotes } from "../server/quote_anchored_partial.mjs";
+import { decideAnchoredQuotes, parseQuoteProposals, quoteLaneAllowsQuery, quotePackIsCurrent, selectAnchoredQuotes } from "../server/quote_anchored_partial.mjs";
 import { hasCompleteSentenceEnding, splitTextSentences } from "../server/search_evidence.mjs";
 import { observeSourcePolicy, sourcePolicyBinding } from "../server/source_policy.mjs";
 import { buildEvidencePack } from "../server/evidence-pack.mjs";
@@ -442,4 +442,104 @@ test("the quote lane runs only for an ordinary question", () => {
     "Miks jäetakse metsa surnud puitu tänavu?", "Miks jäetakse metsa surnud puitu praegu?",
     "Kui kaua peab lagupuit metsas seisma?", "Kas ma võin lagupuidu ära viia?",
   ]) assert.equal(quoteLaneAllowsQuery(query), false, query);
+});
+
+// The real attempt log. It is read from console.warn so the test sees exactly
+// what production writes.
+function attemptLogs(t) {
+  const lines = [];
+  const warn = console.warn;
+  t.mock.method(console, "warn", (...args) => {
+    if (typeof args[0] === "string" && args[0].includes('"ordinary-attempt"')) lines.push(args[0]);
+    else warn(...args);
+  });
+  return lines;
+}
+
+const hasNoText = (line) => !/lagupuit|elurikkus|puit|Allikas|Meil ei|jäetakse|metsaökosüsteem/iu.test(line);
+
+test("the production question 'Kuidas toetab lagupuit metsa elurikkust?' is answered whichever way the model replies", async (t) => {
+  const query = "Kuidas toetab lagupuit metsa elurikkust?";
+  const paraphrase = "Lagupuit toetab metsa elurikkust, pakkudes elupaika, toitaine- ja veevarusid mitme tuhande liigi jaoks.";
+  for (const mode of ["paraphrase", "empty"]) {
+    const lines = attemptLogs(t);
+    const requests = provider(t, (input) => {
+      const { entry } = guideEntry(input);
+      if (!entry) return noQuotes;
+      const quotes = [{ citation: entry.citation, quote: witness, relation: "direct" }];
+      return mode === "paraphrase"
+        ? { intro: paraphrase, intro_citations: [entry.citation], parts: [], quotes }
+        : { ...noQuotes, quotes };
+    });
+    const { generateGroundedAnswer } = await import(`../server/llm.mjs?quote_anchored_kuidas_${mode}`);
+    const { result } = await runJob(generateGroundedAnswer, query);
+    assert.equal(requests.length, 1, mode);
+    assert.notEqual(result.answer.eyebrow, "Vastust ei leitud", `${mode}: ${JSON.stringify(result.answer)}`);
+    assert.deepEqual(result.answer.introCitations.length, 1, mode);
+    assert.equal(lines.length, 1, mode);
+    const line = JSON.parse(lines[0]);
+    assert.equal(line.quoteLane, mode === "paraphrase" ? "grounded-accepted" : "published", lines[0]);
+    assert.equal(line.grounded, mode === "paraphrase" ? "accepted" : "none");
+    assert.equal(line.quotesReturned, 1);
+    assert.equal(line.quotesUsable, 1);
+    assert.equal(line.requests, 1);
+    assert.ok(line.menuSize >= 8 && line.guideEntries >= 1, lines[0]);
+    assert.ok(hasNoText(lines[0]), `the log line must carry no question or source text: ${lines[0]}`);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test("the attempt log names why the quote lane did not publish, with counts and codes only", async (t) => {
+  const cases = [
+    ["no-quotes", () => [], 0],
+    ["relation-none", (entry) => [{ citation: entry.citation, quote: witness, relation: "none" }], 1],
+    ["not-verbatim", (entry) => [{ citation: entry.citation, quote: witness.replace("olulist", "tähtsat"), relation: "direct" }], 1],
+    ["outside-pack", () => [{ citation: 99, quote: witness, relation: "direct" }], 1],
+  ];
+  for (const [code, quotes, returned] of cases) {
+    const lines = attemptLogs(t);
+    provider(t, (input) => {
+      const { entry } = guideEntry(input);
+      return entry ? { ...noQuotes, quotes: quotes(entry) } : noQuotes;
+    });
+    const { generateGroundedAnswer } = await import(`../server/llm.mjs?quote_anchored_log_${code}`);
+    const { result } = await runJob(generateGroundedAnswer);
+    assertNoAnswerCard(result);
+    assert.equal(lines.length, 1, code);
+    const line = JSON.parse(lines[0]);
+    assert.equal(line.quoteLane, code, lines[0]);
+    assert.equal(line.quotesReturned, returned, code);
+    assert.ok(hasNoText(lines[0]), lines[0]);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a clock that moves past the review window is logged as pack-stale", async (t) => {
+  const lines = attemptLogs(t);
+  const { result } = await runWithClock(t, "log_stale", { closes: true });
+  assert.notEqual(result.answer.eyebrow, "Osaline vastus");
+  assert.equal(lines.length, 1);
+  assert.equal(JSON.parse(lines[0]).quoteLane, "pack-stale", lines[0]);
+});
+
+test("decideAnchoredQuotes reports a fixed reason word for every rejection", () => {
+  const guide = officialServiceCatalogueDocuments().find(({ id }) => id === "eu-forest-guide-page-26");
+  const source = { ...guide, citation: 1 };
+  const lead = "Lagupuit pakub elupaika.";
+  const dependent = "Selle põhjuseks on toitained.";
+  const numeric = "Lagupuit sisaldab 3 liiki.";
+  const content = `${lead} ${dependent} ${numeric}`;
+  const decide = (quote, relation = "direct", extra = []) => decideAnchoredQuotes(
+    [{ citation: 1, quote, relation }, ...extra], { entries: [{ citation: 1, content }] }, [source],
+  );
+  assert.deepEqual(decide(lead), { selected: decide(lead).selected, code: "published" });
+  assert.equal(decideAnchoredQuotes([], { entries: [] }, []).code, "no-quotes");
+  assert.equal(decide(lead, "none").code, "relation-none");
+  assert.equal(decide("Lagupuit pakub varju.").code, "not-verbatim");
+  assert.equal(decide(dependent).code, "continuation");
+  assert.equal(decide(numeric).code, "numeric-binding");
+  assert.equal(decideAnchoredQuotes([{ citation: 7, quote: lead, relation: "direct" }], { entries: [{ citation: 1, content }] }, [source]).code, "outside-pack");
+  assert.equal(decide(lead, "direct", [{ citation: 1, quote: numeric, relation: "direct" }]).code, "published");
 });
