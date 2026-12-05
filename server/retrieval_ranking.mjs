@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { currentForestLawDocuments, currentForestLawSectionMatches, currentLawFellingTypeComparisonClaims, currentLawPurposeDescription, currentLawRegenerationClaims, definesLawTerm, focusedLawSection, lawNumberSections, topicalLawSection } from "./law-texts.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
+import { measurementPeriodMatches } from "./measurement_period.mjs";
 import { comparisonSubjects, plainFellingTypeComparisonSubjects } from "./comparison_query.mjs";
 import { splitIndependentQuestions } from "./compound_questions.mjs";
 import { shelterwoodRegenerationQuestion } from "./forest_regeneration.mjs";
@@ -33,7 +34,7 @@ import {
   isReviewedPublicOrganizationProtectedBuildingContactQuery,
 } from "./search_privacy_public_exceptions.mjs";
 import { compileNormalizedRootMatcher, FOREST_STAND_PATTERN, forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
-import { asksForImpact, currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
+import { asksForImpact, asksForPreciseQuantity, currentLawComparisonDescriptions, normalizedScoreFields, plainPurposeComparisonSubjects, prepareDocumentScoring, splitTextPassages } from "./search_evidence.mjs";
 import { guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { projectSourceCopy, sourceCanSupportPublicCitation, sourceCopyPermission, sourceSupportsRouteClass } from "./source-registry.mjs";
 import { classifyForestryGeographyScope, isReviewedEstonianCountyIdentity, requestsUnsupportedForestAreaBreakdown, requestsUnsupportedForestAreaTimeSeries, requestsUnsupportedForestAreaUnit, statisticalReferenceDimensions } from "./municipalities.mjs";
@@ -611,6 +612,27 @@ function appendNormalizedPassages(passages, value) {
     if (text) passages.push(text);
   }
 }
+// A year in a title is not a measurement. A listing witness needs the
+// requested subject, year and a measured value in the same permitted passage.
+const DATED_MEASUREMENT = /\b\d+(?: \d+)? +(?:(?:tuhat|miljon\w*|miljard\w*|mln) +)?(?:ha\b|hektar\w*|tonn\w*|tihumeet\w*|kuupmeet\w*|m3\b|kilogram\w*|kg\b|protsen\w*|euro\w*)\b/u;
+const DATED_MEASUREMENT_NAVIGATION = /\b(?:kust|kus|leia\w*|leidma|leidub|vaata\w*|ava\w*|otsi\w*|link\w*|veebileht\w*)\b/u;
+
+function datedMeasurementPassage(text, request) {
+  return request.yearPattern.test(text)
+    && request.subjects.some((subject) => text.includes(subject))
+    && DATED_MEASUREMENT.test(text);
+}
+
+function hasPermittedDatedMeasurement(document, request, passages, now) {
+  if (!request || !passages.some((passage) => datedMeasurementPassage(passage, request))) return false;
+  const copy = projectSourceCopy(document, { purpose: "evidence", strict: true, now });
+  if (!copy.permitted) return false;
+  return [copy.fields.summary, copy.fields.content, copy.fields.answer]
+    .some((value) => value && splitTextPassages(value)
+      .some((passage) => datedMeasurementPassage(normalize(passage), request)
+        && measurementPeriodMatches(passage, request.year)));
+}
+
 
 function bestPassageCoverage(passages, terms) {
   if (!terms.length) return 0;
@@ -1042,6 +1064,25 @@ function serviceIntentPriority(document, {
 
 const CRITERIA_FRAME_ROOTS = new Set(["loetakse", "arvatakse", "peetakse"]);
 
+// A topical word such as "kliima" or "aastane" is not a request for a
+// specific observation period. An explicit time or official decision is.
+const TYPED_LISTING_TIME = /\b(?:millal|eile|uleeile|mullu|tanavu|viimati|uusim\w*|varske\w*|aastal|aastatel|aastate kaupa|ajavahemik\w*|aegrida\w*|kevadel|suvel|sugisel|talvel|(?:sel|sellel|jargmisel|viimasel|tuleval) (?:kuul|nadalal|ajal)|(?:ajalool|varasem|eelmis|moodun)\w*)\b/u;
+const TYPED_LISTING_DECISION = /\b(?:[a-z]*seadus\w*|[a-z]*eeskir\w*|oigusakt\w*|paragrahv\w*|kohustus\w*|noue\w*|peab|pean|tohi\w*|luba\w*|kinnistu\w*|eraldis\w*|maatuk\w*)\b/u;
+const TYPED_LISTING_AMOUNT = /\b(?:mitu|mitme|mitmes|kui (?:palju|suur\w*|korg\w*|madal\w*|lai\w*|pikk\w*|sugav\w*|vana\w*|kaua|pikalt)|(?:mis|millis\w*) uhiku\w*)\b/u;
+const TYPED_LISTING_CLAUSE = /[.!?;:,]|\b(?:ja|ning|v[õo]i)\s+(?=(?:kas|kui|kuidas|mis|mida|milline|millised|miks|palju)\b)/iu;
+const TYPED_LISTING_VALUE = /^(?:palun\s+)?(?:mis|milline|millised)\s+(?:on|oli|olid|oleks)\b/iu;
+const TYPED_LISTING_RELATION = /\b(?:m[õo]ju|p[õo]hjus|roll|seos|t[äa]hendus)\b/iu;
+
+function asksForTypedListingAmount(query, normalizedQuery) {
+  if (TYPED_LISTING_AMOUNT.test(normalizedQuery)) return true;
+  // A measure can be the subject of an explanation, not a value request.
+  return query.split(TYPED_LISTING_CLAUSE).some((part) => {
+    const clause = part.trim();
+    return /^(?:palun\s+)?palju\b/iu.test(clause) || (TYPED_LISTING_VALUE.test(clause)
+      && !TYPED_LISTING_RELATION.test(clause) && asksForPreciseQuantity(clause));
+  });
+}
+
 function rankingQueryAnalysis(query) {
   const analysis = analyzePublicSearchQuery(query);
   const intent = analyzeQueryIntent(query);
@@ -1106,6 +1147,7 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
     "kinnistu", "keskkonnaluba", "menetlus", "piirang", "lubatavus", "taotlemine",
   ].includes(root));
   const primaryTopic = primarySubjectTopic || analysis.domainRoots[0] || assessSearchQuery(query).topic;
+  const primaryMatcher = primaryTopic ? rootMatcher(primaryTopic) : null;
   const geographicScope = classifyForestryGeographyScope(query);
   const numericIntent = ["forest-area", "forest-area-method", "forest-covered-area", "forest-overview"].includes(forestryIntent?.kind);
   const scopeAllowsClaims = !forestryIntent?.requiresQueryBoundObservation
@@ -1114,22 +1156,34 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
       && !requestsUnsupportedForestAreaTimeSeries(requestedPeriodQuery(query))
       && !requestsUnsupportedForestAreaUnit(query)));
   const queryYear = requestedQueryYear(query);
-  // The route classifier's "historical" flag also covers climate as a topic;
-  // an explicit year, rather than that flag, makes this a dated request.
+  const years = queryYear ? [...new Set(normalizedQuery.match(/\b(?:19|20)\d{2}\b/gu) || [])] : [];
+  const datedSubjects = queryYear && primaryMatcher
+    ? [...new Set(normalizedQuery.split(" ").filter((word) => word.length >= 4 && primaryMatcher(word))
+      .map((word) => word.length > 5 ? word.replace(/[tds]$/u, "") : word))]
+    : [];
+  const datedMeasurementRequest = sort !== "newest" && !forestryIntent && !balanceIntent && queryYear
+    && years.length === 1 && datedSubjects.length > 0
+    && asksForPreciseQuantity(normalizedQuery.replace(/\b(?:19|20)\d{2}\b/gu, " "))
+    && !DATED_MEASUREMENT_NAVIGATION.test(normalizedQuery) && !forestNavigationRequest(query)
+    ? { year: queryYear, yearPattern: new RegExp(`\\b${queryYear}\\b`, "u"), subjects: datedSubjects } : null;
+  // Listing can point to related reviewed prose without understanding how
+  // to extract an answer to a particular interrogative or clause order.
   const allowsTypedListingContext = Boolean(forestryIntent && scopeAllowsClaims && sort !== "newest"
-    && !balanceIntent && !numericIntent && !queryYear && !analysis.current
-    && !analysis.comparedSubjects?.length && asksForImpact(normalizedQuery) && prepareOrdinaryOpenEvidence(query));
+    && analysis.cleanQuery && !balanceIntent && !numericIntent && !queryYear && !analysis.current
+    && !analysis.comparedSubjects?.length && asksForImpact(normalizedQuery)
+    && !/[\p{N}§]/u.test(query) && !asksForTypedListingAmount(analysis.cleanQuery, normalizedQuery)
+    && !TYPED_LISTING_TIME.test(normalizedQuery) && !TYPED_LISTING_DECISION.test(normalizedQuery));
   const inventoryTerm = sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
     ? prepareInventoryTerminology(analysis, now)
     : null;
   return {
     normalizedQuery, roots, terms, analysis, forestryIntent, balanceIntent, numericIntent, scopeAllowsClaims, observedNow,
     forestryFact: Boolean(forestryIntent || balanceIntent),
-    queryYear, allowsTypedListingContext,
+    queryYear, allowsTypedListingContext, datedMeasurementRequest,
     wantsFreshness: freshnessIntent(normalizedQuery),
     coreCount: terms.filter((term) => term.core).length,
     hasSpecificTerms: terms.some((term) => term.specific),
-    primarySubjectTopic, primaryMatcher: primaryTopic ? rootMatcher(primaryTopic) : null,
+    primarySubjectTopic, primaryMatcher,
     comparisonMatchers: analysis.comparedSubjects?.map(rootMatcher) || [],
     inventoryTerm,
     forestHabitatMatcher: (analysis.forestHabitatRelation || inventoryTerm?.rule.ecologyLabel)
@@ -1439,6 +1493,13 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
   const reviewedDescription = Boolean(scopeMatch && !futureDated && document.descriptiveFacts?.length
     && scoring.reviewedDescription?.select(document, now)
     && (now === scoring.observedNow || scoring.reviewedDescription.select(document, scoring.observedNow)));
+  const datedMeasurement = Boolean(scoring.datedMeasurementRequest && scopeMatch && !futureDated && comparisonSubjectMatched
+    && semanticIntentMatched && specializedDirectoryIntentMatched && document.evidenceScope == null
+    && !document._lawSection && !document._focusedLawTerm && !document._focusedLawTopic
+    && !document.routeClasses?.includes("official_legal_context")
+    && hasPermittedDatedMeasurement(document, scoring.datedMeasurementRequest, passages, scoring.observedNow)
+    && (now === scoring.observedNow || sourceCanSupportPublicCitation(document, { now }).eligible)
+    && guidanceEvidenceAppliesToQuery(document, query, { now: scoring.observedNow }));
   const primaryIntentMatched = (lexicalPrimaryIntentMatched || provenIntentMatch || passageAlignment > 0 || reviewedDescription)
     && comparisonSubjectMatched;
   const roleCoverage = intentEvidence.roles?.length
@@ -1478,6 +1539,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     servicePriority,
     topicListingPriority,
     reviewedDescription,
+    datedMeasurement,
     directMatch,
     coreCoverage,
     coherentCoverage,
@@ -1507,8 +1569,12 @@ function measurementEditionKey(edition) {
   return `${edition.year}|${edition.dataYear}|${edition.revised ? "revised" : ""}|${edition.artifactSha256 || edition.resourceKey || ""}`;
 }
 
-function rankingCacheKey(document, index, positionSensitive, queryDigest, editionAndTime) {
-  return `${queryDigest}\u0000${positionSensitive ? index : ""}\u0000${document?.id || ""}\u0000${document?._contentHash || ""}\u0000${editionAndTime}`;
+function rankingCacheKey(document, index, positionSensitive, queryDigest, editionAndTime, forestryKind) {
+  // A merged result can keep an alias's ID and hash but take the other
+  // copy's applicability. Do not reuse the score for the old scope.
+  const kinds = document?._forestryIntentKinds;
+  const applicability = Array.isArray(kinds) && kinds.length ? (kinds.includes(forestryKind) ? 1 : 2) : 0;
+  return `${queryDigest}\u0000${positionSensitive ? index : ""}\u0000${document?.id || ""}\u0000${document?._contentHash || ""}\u0000${applicability}\u0000${editionAndTime}`;
 }
 
 export function rankSearchCandidates(query, documents = [], { sort = "relevance", now = Date.now(), reuseRankings, scoreCache } = {}) {
@@ -1519,6 +1585,7 @@ export function rankSearchCandidates(query, documents = [], { sort = "relevance"
 function rankPreparedCandidates(query, documents = [], { sort = "relevance", now, reuseRankings, scoreCache }, scoring) {
   const edition = measurementEdition(query, documents, now);
   const positionSensitive = !scoring.forestryIntent;
+  const forestryKind = scoring.forestryIntent?.kind;
   const cache = scoreCache instanceof Map ? scoreCache : null;
   // The cache belongs to one request, and none of its keys retain search text.
   const queryDigest = cache ? createHash("sha256").update(String(query), "utf16le").digest("hex") : null;
@@ -1529,7 +1596,7 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
   for (let index = 0; index < documents.length; index += 1) {
     if (!(index in documents)) continue;
     const document = documents[index];
-    const cacheKey = cache ? rankingCacheKey(document, index, positionSensitive, queryDigest, editionAndTime) : null;
+    const cacheKey = cache ? rankingCacheKey(document, index, positionSensitive, queryDigest, editionAndTime, forestryKind) : null;
     const cached = cache?.get(cacheKey);
     let ranking;
     if (cached !== undefined) ranking = cached;
@@ -1571,7 +1638,12 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
     const descriptionOrder = scoring.reviewedDescription && ordinaryPair
       ? Number(right._ranking.reviewedDescription) - Number(left._ranking.reviewedDescription)
       : 0;
+    const datedMeasurementOrder = scoring.datedMeasurementRequest
+      && !hasDecisiveServiceRanking(left) && !hasDecisiveServiceRanking(right)
+      ? Number(right._ranking.datedMeasurement) - Number(left._ranking.datedMeasurement)
+      : 0;
     return right._ranking.answerEvidencePriority - left._ranking.answerEvidencePriority
+      || datedMeasurementOrder
       || alignmentOrder
       || terminologyOrder
       || descriptionOrder

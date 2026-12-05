@@ -183,11 +183,12 @@ export function answersAskedEstonianPlace(query, text) {
 
 const IMPACT_QUESTION = /\b(?:mojutab|mojutavad|moju)\b/u;
 const IMPACT_RELATION = /\b(?:moju|muut|suuren|vahen|kaasne|kahjust|halven|paran|tihenda|tekita|pohjusta|soodusta|ohusta|moodusta)\w*/u;
+const CHANGE_DIRECTION = /\b(?:suuren|vahen|kahan|lang|pusi|nooren|vananen|eri\s+suun|samaaeg)\w*/u;
 const IMPACT_COORDINATION = / (?:ja|ning) /u;
 const INESSIVE_WORD = /[aeiou]s$/u;
 
 export function isImpactProcessNoun(word) {
-  return word.endsWith("mist") && IMPACT_RELATION.test(word);
+  return word.endsWith("mist") && (IMPACT_RELATION.test(word) || CHANGE_DIRECTION.test(word));
 }
 
 function recognizedFacetRoot(root) {
@@ -495,7 +496,7 @@ function answerCoverageResult(text, query, label = "answer", { synthesis = false
     // "saada" are forms of the same verb but do not share its naive stem.
     return true;
   }
-  const hasDirection = /\b(?:suuren|vahen|kahan|lang|pusi|nooren|vananen|eri\s+suun|samaaeg)\w*/u.test(answer);
+  const hasDirection = CHANGE_DIRECTION.test(answer);
   if (roots.includes("noor") && roots.includes("muutus")
     && (!/\bnoor\w*/u.test(answer) || !hasDirection)) {
     throw new Error(`LLM ${label} does not state the requested younger-forest direction`);

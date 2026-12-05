@@ -17,6 +17,9 @@ import {
 } from "./integrations.mjs";
 import { selectInventoryReadings } from "./inventory_reading.mjs";
 import { selectNumericInclusionReading } from "./numeric_inclusion_reading.mjs";
+import { selectCountedComponentReading } from "./counted_component_reading.mjs";
+import { measurementPeriodMatches } from "./measurement_period.mjs";
+import { numberOccurrences } from "./numeric_occurrences.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
@@ -183,7 +186,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v126-numeric-sentence";
+export const SEARCH_RESPONSE_REVISION = "answer-v127-grounded-reading";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.
@@ -1184,7 +1187,9 @@ function composeOrdinaryOpenReading(query, reading, total, preceding = []) {
     answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO },
   };
   if (!reading.exact) return attachEvidenceExcerpts(noAnswer, query, pack);
-  if (!reading.scopedPartial) {
+  // Checked directed operands establish relevance without repeating every
+  // question word. Still require the exact permitted, visible passage below.
+  if (!reading.scopedPartial && !reading.impactReading) {
     try {
       assertAnswerAddressesQuery(reading.text, reading.coverageQuery);
     } catch {
@@ -1298,7 +1303,8 @@ function composeGeneralPassageReading(query, retained, total) {
 }
 
 function composeNumericInclusionReading(query, retained, total) {
-  const reading = selectNumericInclusionReading(query, retained);
+  const reading = selectNumericInclusionReading(query, retained)
+    || selectCountedComponentReading(query, retained);
   if (!reading) return null;
   const draft = composeSearchResponse(query, [reading.document], {
     answerable: true, evidenceKind: "reviewed-official-source", total,
@@ -1359,9 +1365,10 @@ export async function createPortalDraft(query, {
     return completeFellingComparison(baseline, contextualComparison, retrievalQuery, listing, { signal, sort, clientKey });
   }
   const intentClassification = analyzeQueryIntent(templateQuery);
-  const mayReadOrdinary = !compoundPlan && !splitIndependentQuestions(query) && query === retrievalQuery
+  const mayReadGeneral = !compoundPlan && query === retrievalQuery
     && !queryNeedsFreshness(query) && !asksForPreciseQuantity(query) && !asksForDuration(query)
     && assessSearchQuery(query).kind === "answerable";
+  const mayReadOrdinary = mayReadGeneral && !splitIndependentQuestions(query);
   const candidates = conventionalEvidenceDocumentsFromListing(listing, retrievalQuery)
     .filter((document) => !isPermissionFocusedLawCandidate(document, intentClassification.intent));
   const statutoryGuidance = naturalRegenerationGuidance(retrievalQuery, candidates)
@@ -1372,10 +1379,10 @@ export async function createPortalDraft(query, {
     { allowModel: !statutoryGuidance },
   );
   if (practicalAnswer) return practicalAnswer;
-  const retained = mayReadOrdinary ? retainedOrdinaryEvidence(listing) : [];
+  const retained = mayReadGeneral ? retainedOrdinaryEvidence(listing) : [];
   // Select the permission-bound passage from the retained listing first.
   // A narrower answer rank then cannot erase one answered facet of a question.
-  const impactReading = retained.length
+  const impactReading = mayReadOrdinary && retained.length
     ? composeOrdinaryOpenReading(query, selectRetainedImpactReading(query, retained), Number(listing.total || candidates.length))
     : null;
   let openReading = null;
@@ -2034,17 +2041,19 @@ export async function createPortalDraft(query, {
       };
     }
   }
-  if (!hasSubstantiveAnswer && mayReadOrdinary && intentCovered && !comparisonSubjects(query).length
+  if (!hasSubstantiveAnswer && mayReadGeneral && intentCovered && !comparisonSubjects(query).length
     && !forestBalance && !plannedEvidence?.strong && !plannedEvidence?.requiresStrictScopeEvidence
     && !plannedEvidence?.requiredRoles?.length && !plannedEvidence?.requiredOnly
     && !plannedEvidence?.missingEvidenceRequirements?.length && !finalized.evidence?.intentTemplate
     && !String(finalized.evidence?.kind || "").startsWith("structured-") && statesAskedTime(query, "")) {
-    if (impactReading && impactReading.answer.eyebrow !== NO_ANSWER_EYEBROW) return impactReading;
-    const description = selectReviewedDescriptionEvidence(query, retained);
-    const described = description && composeOrdinaryOpenReading(query, description, Number(listing.total || 0));
-    if (described && described.answer.eyebrow !== NO_ANSWER_EYEBROW) return described;
-    const inventory = composeInventoryReading(query, retained, Number(listing.total || 0));
-    if (inventory) return inventory;
+    if (mayReadOrdinary) {
+      if (impactReading && impactReading.answer.eyebrow !== NO_ANSWER_EYEBROW) return impactReading;
+      const description = selectReviewedDescriptionEvidence(query, retained);
+      const described = description && composeOrdinaryOpenReading(query, description, Number(listing.total || 0));
+      if (described && described.answer.eyebrow !== NO_ANSWER_EYEBROW) return described;
+      const inventory = composeInventoryReading(query, retained, Number(listing.total || 0));
+      if (inventory) return inventory;
+    }
     const reading = composeGeneralPassageReading(query, retained, Number(listing.total || 0));
     if (reading) return reading;
   }
@@ -2108,8 +2117,43 @@ function checkedReviewedDescription(draft, query) {
     && answerClaimsHaveVisibleWitnesses(draft));
 }
 
+// A cited report may mention one year while its number describes another.
+// Check each quantitative claim against its cited, permission-bound passages,
+// rather than treating a year anywhere in a document as the observation year.
+function datedQuantityAnswerSupported(draft, query, requirePack = false) {
+  const question = String(query || "").replace(/\bnatura\s+2000\b/giu, " ");
+  const years = [...new Set(question.match(/\b(?:19|20)\d{2}\b/gu) || [])];
+  if (years.length !== 1 || !asksForPreciseQuantity(question.replace(/\b(?:19|20)\d{2}\b/gu, " "))) return true;
+  const claims = [
+    { text: draft.answer?.intro, citations: draft.answer?.introCitations },
+    ...(draft.answer?.parts || []).map((part) => ({ text: part?.text, citations: part?.citations })),
+  ].filter(({ text }) => numberOccurrences(text).some((number) => !number.units.has("year")));
+  if (!claims.length) return true;
+  const pack = draft.evidence?.sourceEvidencePack;
+  if (!Array.isArray(pack?.entries)) return !requirePack;
+  if (!evidencePackMatchesSources(pack, draft.sources)) return false;
+  return claims.every(({ text, citations }) => {
+    const cited = new Set((citations || []).map(Number).filter((citation) => Number.isInteger(citation) && citation > 0));
+    const passages = pack.entries.filter((entry) => cited.has(entry.citation))
+      .flatMap((entry) => splitTextPassages(entry.content))
+      .filter((passage) => measurementPeriodMatches(passage, years[0]));
+    return passages.length > 0 && claimHasVisibleWitness(text, passages, text, query);
+  });
+}
+
+function withoutUnsupportedDatedQuantity(draft, query) {
+  if (datedQuantityAnswerSupported(draft, query, true)) return draft;
+  return {
+    ...draft,
+    answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" },
+    clarification: null,
+  };
+}
+
+
 function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } = {}) {
   if (!draft.answer?.intro || draft.answer.eyebrow === NO_ANSWER_EYEBROW) return true;
+  if (!datedQuantityAnswerSupported(draft, query)) return false;
   const compoundValidation = draft.evidence?.compoundValidation;
   if (deterministicEvidence && compoundValidation?.query === query
     && compoundValidation.answer === JSON.stringify(draft.answer)
@@ -2632,6 +2676,9 @@ async function searchWithinBudget(cleanQuery, {
       draft = { ...draft, answer: { ...draft.answer, eyebrow: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO, introCitations: [], parts: [], note: "" }, clarification: null };
     }
   }
+  // Later local or model fallbacks must not bypass the same period check.
+  draft = withoutUnsupportedDatedQuantity(draft, retrievalQuery);
+  deterministicDraft = withoutUnsupportedDatedQuantity(deterministicDraft, retrievalQuery);
   draft.usage_telemetry = searchUsageTelemetry(llmResult, { modelStarted });
   // The caveat scopes an excerpt the card shows. A no-answer card shows none,
   // so it never gains the note, whether the blanking happened above or the

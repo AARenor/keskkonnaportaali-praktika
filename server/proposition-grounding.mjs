@@ -1237,6 +1237,12 @@ function roleLists(tokens, from = 0) {
 
 function roleScopedSubject(tokens) {
   // Both "X-na toimivad Y-d" and "Y-d, kes toimivad X-na," narrow the actor.
+  // An adjective derived from a listed role can narrow the same actor too.
+  // It matters only if that exact role appears in a cited class-level list.
+  const adjective = /^(\p{L}{4,})(?:sed|seid|sete|se|ne)$/u.exec(tokens[0] || "");
+  if (adjective && ROLE_WORD.test(tokens[1] || "")) {
+    return { subject: wordRoot(tokens[1]), role: adjective[1], verb: "", predicate: tokens.slice(2) };
+  }
   const relative = tokens[1] === "," && (tokens[2] === "kes" || tokens[2] === "mis") && tokens[5] === ",";
   const subject = tokens[relative ? 0 : 2];
   if (!ROLE_WORD.test(subject || "")) return null;

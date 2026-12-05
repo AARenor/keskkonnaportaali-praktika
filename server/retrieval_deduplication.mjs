@@ -282,6 +282,8 @@ function mergeDuplicate(current, candidate) {
     routeClasses: richerEvidence.routeClasses,
     organization: richerEvidence.organization,
     _forestrySourceClass: richerEvidence._forestrySourceClass,
+    // Applicability belongs to the reviewed body, not the other alias.
+    _forestryIntentKinds: richerEvidence._forestryIntentKinds,
     _forestSeries: richerEvidence._forestSeries,
     _landUseShare: richerEvidence._landUseShare,
     _harvestShare: richerEvidence._harvestShare,

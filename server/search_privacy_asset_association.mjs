@@ -1,6 +1,7 @@
 import { isReviewedEstonianMunicipalityIdentity, reviewedEstonianForestryMunicipalityScope } from "./municipalities.mjs";
 import { PERSON_CONTEXT_STOPWORD_PATTERN, normalize } from "./search_query_terms.mjs";
 import { isLowercaseEcologicalSubject, isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
+import { isForestMeasureModalFrame } from "./search_privacy_forest_grammar.mjs";
 import {
   ANY_CASE_CONNECTOR_NAMED_PERSON_PRIVATE_ASSET_PATTERN,
   ANY_CASE_ESTONIAN_FOREST_TRANSFER_TO_NAMED_PERSON_PATTERN,
@@ -97,6 +98,8 @@ function hasEarlyNamedPersonSensitiveAssociation(value) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
       const nameParts = [match[1], match[2], match[3]].filter(Boolean);
+      if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN
+        && nameParts.length === 3 && isForestMeasureModalFrame(...nameParts)) continue;
       // These short Estonian question frames are not two-part names. Ignore
       // only this match; all other associations in the original query remain.
       if (pattern === ANY_CASE_NAMED_PERSON_OWNERSHIP_FIELD_PATTERN

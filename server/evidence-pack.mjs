@@ -3,8 +3,8 @@ import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { asksForestRegisterWfsProcedure, forestRegisterAccessPassages, forestRegisterWfsProcedurePassages } from "./forest_access.mjs";
 import { selectInventoryReadings } from "./inventory_reading.mjs";
-import { allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription } from "./open_question_alignment.mjs";
-import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
+import { allowsGeneralModelReading, allowsGeneralReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription } from "./open_question_alignment.mjs";
+import { forestEvidenceIntent, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { claimTokens, tokensShareStem } from "./llm_claim_grounding.mjs";
 import { hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
@@ -327,7 +327,9 @@ function projectGeneralReading(source, query, now) {
 }
 
 export function selectGeneralReadingSources(query, candidates, { now = Date.now() } = {}) {
-  if (!allowsGeneralReading(query)) return [];
+  if (!allowsGeneralModelReading(query)) return [];
+  const specificRoots = allowsGeneralReading(query) ? null : queryTerms(query)
+    .filter((root) => !STOP_WORDS.has(root) && !["mets", "keskkond", "andmed", "lubatavus"].includes(root));
   const ranked = [];
   for (const [order, source] of candidates.entries()) {
     const witness = sourceWitnessKey(source);
@@ -339,7 +341,7 @@ export function selectGeneralReadingSources(query, candidates, { now = Date.now(
       || source._lawSection || source._focusedLawTerm || source._focusedLawTopic
       || source.routeClasses?.includes("official_legal_context")) continue;
     const projected = projectGeneralReading(source, query, now);
-    if (!projected) continue;
+    if (!projected || (specificRoots && !specificRoots.some((root) => textHasQueryRoot(projected.window.text, root)))) continue;
     // The applicability gate verifies the exact reviewed page. Use its prose
     // only for a relevant, nonbinding and nonnumerical guidance passage.
     if (source.evidenceScope === EU_FOREST_GUIDANCE_SCOPE

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { reviewedCatalogueCorpusRecords } from "../server/corpus_ingestion.mjs";
+import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import { searchEnvironmentLive } from "../server/pipeline.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { officialServiceCatalogueDocuments } from "../server/search_catalogue.mjs";
 import { pageListingWindow } from "../server/listing_window.mjs";
+import { selectRetainedImpactReading } from "../server/retained_impact_reading.mjs";
 import { evidenceDocumentsFromListing, publicSearchListing, resultMatchesFilters } from "../server/retrieval_listing.mjs";
 import { rankAndDeduplicate, rankPublicSearchCandidates, scoreSearchCandidate, selectAnswerEvidence } from "../server/retrieval_ranking.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "../server/source-registry.mjs";
@@ -206,6 +209,79 @@ test("cross-topic listing respects the subject, geography, date and source copy 
   };
   assert.equal(sourceCopyPermission(denied, { purpose: "evidence", strict: true, now }).permitted, false);
   assert.equal(scoreSearchCandidate(query, denied, 0, now).matched, false);
+});
+
+test("a same-witness merge keeps the retained copy's forestry applicability", () => {
+  const query = "Kuidas mõjutavad põud ja tormikahjustused metsa juurdekasvu soojenevas kliimas?";
+  const catalogue = originalCatalogue();
+  const native = catalogue.find(({ id }) => id === "forest-climate-physical-report");
+  const seed = reviewedCatalogueCorpusRecords().find(({ metadata }) => metadata.catalogue_id === native.id);
+  const copy = publicSearchItem({ ...seed, id: "climate_copy_fixture", relevance: 6 }, true);
+  assert.equal(copy.url, native.url);
+  assert.equal(copy.retrieval, "reviewed-catalogue-source");
+  assert.equal(sourceCanSupportPublicCitation(copy, { now }).eligible, true);
+
+  const summaryOnly = publicSearchItem({ ...seed, id: "climate_summary_fixture", relevance: 6 });
+  const [retainedNative] = rankAndDeduplicate(query, [summaryOnly, native], { now, scoreCache: new Map() });
+  assert.equal(retainedNative.id, summaryOnly.id);
+  assert.equal(retainedNative.content, native.content);
+  assert.deepEqual(retainedNative._forestryIntentKinds, ["climate-impact"]);
+  assert.equal(retainedNative._ranking.typedListingContext, true);
+  assert.equal(retainedNative._ranking.factTuple[0], 0);
+
+  const options = { now, intentDocuments: catalogue };
+  const independent = rankPublicSearchCandidates(query, [...catalogue.filter((doc) => doc !== native), copy], options);
+  const combined = rankPublicSearchCandidates(query, [...catalogue, copy], options);
+  const rank = combined.findIndex((source) => source.url === copy.url);
+  assert.ok(rank >= 0 && rank < 12, `the reviewed copy fell to rank ${rank + 1} after merging`);
+  assert.equal(rank, independent.findIndex((source) => source.url === copy.url));
+  assert.equal(combined[rank].content, copy.content);
+  assert.equal(combined[rank]._evidenceVersion, copy._evidenceVersion);
+  assert.equal(combined[rank]._forestryIntentKinds, undefined);
+  assert.equal(sourceCopyPermission(combined[rank], { purpose: "evidence", strict: true, now }).permitted, true);
+  assert.equal(selectRetainedImpactReading(query, [combined[rank]], { now }), null);
+  const partial = selectRetainedImpactReading(query, combined.slice(0, 36), { now });
+  assert.equal(partial?.document.id, "forest-condition-review");
+  assert.deepEqual(partial.missingFacets, [2, 3]);
+});
+
+test("typed context lists related sampling prose independent of the question form", () => {
+  const catalogue = originalCatalogue();
+  const id = "forest-smi-methodology-20-years";
+  const target = catalogue.find((document) => document.id === id);
+  const options = { now, intentDocuments: catalogue, scoreCache: new Map() };
+  for (const query of [
+    "Kuidas mõjutab proovialade paigutus metsa tagavara hinnangut?",
+    "Kas proovialade paigutus mõjutab metsa tagavara hinnangut? Millest tuleb puiduvaru valikuviga?",
+    "Kas proovialade paigutus mõjutab hinnangut, mille alusel leitakse metsa tagavara ja puidu maht?",
+  ]) {
+    assert.equal(forestEvidenceIntent(query)?.kind, "forest-stock-overview");
+    const ranked = rankPublicSearchCandidates(query, catalogue, options);
+    const index = ranked.findIndex((document) => document.id === id);
+    assert.ok(index >= 0 && index < 36, `${query} did not retain the reviewed sampling method`);
+    const visible = pageListingWindow(ranked.slice(0, 36), { page: Math.floor(index / 12) + 1, pageSize: 12, total: ranked.length });
+    const displayed = publicSearchListing(visible, { now }).items.find((document) => document.id === id);
+    assert.equal(displayed?.url, target.url);
+    assert.equal(displayed?.summary, target.summary);
+    const plan = selectAnswerEvidence(query, ranked, { ...options, preRanked: true });
+    assert.equal(plan.directDocumentId, "forest-smi-2025-presentation");
+    assert.ok(!plan.supportingDocumentIds.includes(id));
+  }
+});
+
+test("sampling context discovery does not expand explicit or unsupported requests", () => {
+  const target = originalCatalogue().find(({ id }) => id === "forest-smi-methodology-20-years");
+  for (const query of [
+    "mets",
+    "Kas tihedus mõjutab metsa tagavara hinnangut?",
+    "Kui palju mõjutab proovialade paigutus metsa tagavara hinnangut?",
+    "Kas proovialade paigutus mõjutab metsa tagavara hinnangut? Mis on puidu maht Eestis?",
+    "Kas proovialade paigutus mõjutab metsa tagavara hinnangut ja mitme proovitüki põhjal see leitakse?",
+    "Kas proovialade paigutus mõjutas 2024. aastal metsa tagavara hinnangut?",
+    "Kas proovialade paigutus mõjutas mullu metsa tagavara hinnangut?",
+    "Kas proovialade paigutus mõjutab Saaremaa metsa tagavara hinnangut?",
+    "Kas seaduse järgi peab proovialade paigutuse mõju metsa tagavara hinnangule hindama?",
+  ]) assert.notEqual(scoreSearchCandidate(query, target, 0, now).typedListingContext, true, query);
 });
 
 test("ordinary admission does not override tagged typed, copy or source filters", () => {

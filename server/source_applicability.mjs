@@ -35,6 +35,17 @@ function siteDecision(value, { question = false } = {}) {
   });
 }
 
+// This classifies the question, not the source. It does not authorize either
+// a copied passage or any claim made from it.
+export function asksForBindingOrSiteDecision(query) {
+  const intent = analyzeQueryIntent(query);
+  const text = normalize(intent.normalizedQuery);
+  return bindingWording(text, { question: true }) || intent.authoritySubjectTerms.length > 0
+    || PERSONAL_PERMISSION.test(text)
+    || (intent.topic === "forest_notice" && ["conditions", "procedure"].includes(intent.intent))
+    || siteDecision(String(query || ""), { question: true });
+}
+
 // A checked guidance excerpt can explain how or why a practice helps. It is
 // neither a regulatory or site-specific decision nor measured data. Source
 // discovery is independent; a denied evidence use does not hide the link.
@@ -42,12 +53,7 @@ export function guidanceEvidenceAppliesToQuery(document, query, { now } = {}) {
   const scope = document.evidenceScope;
   if (scope === undefined && !isReviewedEuForestGuideCitation(document.url)) return true;
   if (scope !== EU_FOREST_GUIDANCE_SCOPE) return false;
-  const intent = analyzeQueryIntent(query);
-  const text = normalize(intent.normalizedQuery);
-  if (bindingWording(text, { question: true }) || intent.authoritySubjectTerms.length || PERSONAL_PERMISSION.test(text)
-    || (intent.topic === "forest_notice" && ["conditions", "procedure"].includes(intent.intent))
-    || siteDecision(String(query || ""), { question: true })
-    || asksForPreciseQuantity(query)) return false;
+  if (asksForBindingOrSiteDecision(query) || asksForPreciseQuantity(query)) return false;
   return isReviewedEuForestGuidePassage(document, { now });
 }
 

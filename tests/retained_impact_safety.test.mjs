@@ -36,7 +36,10 @@ async function runReader(content, intro) {
   const source = syntheticArticle(content);
   const filters = { source: "all", category: "", year: null, sort: "relevance" };
   const items = [source];
-  assert.ok(selectRetainedImpactReading(question, items), "the retained source must admit the effect");
+  const reading = selectRetainedImpactReading(question, items);
+  assert.ok(reading, "the retained source must admit the effect");
+  assert.equal(reading.text, content);
+  assert.deepEqual(reading.missingFacets, [1]);
   const listing = {
     status: "ready", total: items.length, totalRelation: "eq", truncated: false,
     page: 1, pageSize: 12, pageCount: 1, hasMore: false, appliedFilters: filters,

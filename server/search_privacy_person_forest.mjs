@@ -25,10 +25,12 @@ import {
   PUBLIC_FOREST_RELATION_TOKEN_PATTERN,
 } from "./search_privacy_protected_area.mjs";
 import { isEcologicalCommonNamePair, isSuspiciousIdentityFragment } from "./search_privacy_identity.mjs";
+import { isForestMeasureModalFrame } from "./search_privacy_forest_grammar.mjs";
 // Positive, limited stand-description vocabulary. Unknown words and genitive
 // personal names are not proved public by this grammar.
 const STAND_QUALITATIVE_ADJECTIVE = /^(?:hõre|hõreda|hõredam|hõredama|hõredas|horedam|hore|tihe|tiheda|tihedam|tihedama|tihedas|madal|madala|madalam|madalama|kõrge|kõrgeima|kõrgem|kõrgema|noor|noore|vanem|vanema|vana|suurem|suurema|väike|väikese|väiksem|väiksema)$/u;
 const STAND_DEGREE_OR_DETERMINER = /^(?:mõni|moni|väga|vaga|üsna|usna|eriti|üpris|upris|pigem)$/u;
+const MODAL_CLAUSE_WORD = /^(?:olema|et|seda|see|selle|sellele|selles|on|oli|oleks)$/u;
 export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIdentity) {
   const hasPrivateAssetReference = CADASTRE_PATTERN.test(text)
     || /\b(?:katastri(?:üksus|uksus|tunnus|number|andmed)\w*|(?:naaber|naabri)?kinnist\w*|maa(?:u|ü)ksus\w*|puurkaev\w*|aadress\w*)\b/iu.test(text);
@@ -81,6 +83,26 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       ))
       && STAND_QUALITATIVE_ADJECTIVE.test(second);
   };
+  // An interrogative measure followed by a finite modal is not a possessive
+  // person name. This changes only the candidate beside the forest asset;
+  // independently detected people, ownership and identifiers remain in scope.
+  const isGenericForestModalQuestion = (index) => {
+    if (hasPrivateAssetReference || hasPersonOrOwnerPredicate
+      || !isForestMeasureModalFrame(privateScopeWords[index - 3], privateScopeWords[index - 2], privateScopeWords[index - 1])) return false;
+    // Unknown adjacent words after the asset can still be a lowercase name.
+    // Recognize a typed forest-state noun plus an infinitive, not arbitrary
+    // pairs; every unrecognized pair stays on the existing blocked path.
+    const tailWords = privateScopeWords.slice(index + 1);
+    return !tailWords.some((first, offset, tail) => {
+      const second = tail[offset + 1] || "";
+      if (!second || MODAL_CLAUSE_WORD.test(first) || MODAL_CLAUSE_WORD.test(second)
+        || !isSuspiciousIdentityFragment(first) || !isSuspiciousIdentityFragment(second)) return false;
+      return !((/^(?:seisund|seisundi|seisundit)$/u.test(first)
+        && /^\p{Ll}{3,}(?:da|ta|ma)$/u.test(second))
+        || (/^(?:küps|raieküps|sobiv|noor|vana|terve|kahjustat)(?:eks|aks)$/u.test(first)
+          && /^\p{Ll}{3,}(?:taks|daks|takse|dakse)$/u.test(second)));
+    });
+  };
   const precedingForestIdentityFirst = privateScopeWords[forestAssetIndex - 2] || "";
   const precedingForestIdentitySecond = privateScopeWords[forestAssetIndex - 1] || "";
   // An interrogative suitability predicate followed by an age adjective is
@@ -103,6 +125,7 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
     && !isGenericStandSuitability
     && !isGenericStandNeed(forestAssetIndex)
     && !isGenericStandDescription(forestAssetIndex)
+    && !isGenericForestModalQuestion(forestAssetIndex)
     && !isGenericConceptQuestion
     && isPotentialForestIdentityToken(precedingForestIdentityFirst)
     && isPotentialForestIdentityToken(precedingForestIdentitySecond)
@@ -207,7 +230,8 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
       && /^(?:tegur|tasand|põhimõt|pohimot)\p{L}*$/iu.test(first)
       && /^(?:mõjuta|mojuta|tuleks)\p{L}*$/iu.test(second)
       && !/\p{Lu}/u.test(first + second);
-    if (genericStand || genericConcept || isGenericStandNeed(index) || isGenericStandDescription(index)) return false;
+    if (genericStand || genericConcept || isGenericStandNeed(index) || isGenericStandDescription(index)
+      || isGenericForestModalQuestion(index)) return false;
     if (!isPotentialForestIdentityToken(first) || !isPotentialForestIdentityToken(second)
       || isEcologicalCommonNamePair(first, second)) return false;
     const following = privateScopeWords[index + 1] || "";

@@ -1,15 +1,17 @@
 import { createHash } from "node:crypto";
+import { statesAskedTime } from "./answer_coverage.mjs";
 import { EU_FOREST_GUIDANCE_SCOPE, reviewedEuForestDescriptions } from "./eu_forest_guide.mjs";
 import { comparisonSubjects } from "./comparison_query.mjs";
+import { queryNeedsFreshness } from "./corpus_query.mjs";
 import { REVIEWED_QUERY_WORD_FORMS } from "./query-word-forms.mjs";
 import { analyzeQueryIntent, stripAnswerStyleHints, supportsIntentConcept } from "./query_intent.mjs";
 import { classifyForestryGeographyScope } from "./municipalities.mjs";
-import { hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages } from "./search_evidence.mjs";
+import { answersAskedDuration, asksForDuration, asksForPreciseQuantity, hasCompleteSentenceEnding, passageDisclaimsEvidence, splitTextPassages } from "./search_evidence.mjs";
 import { FOREST_VOCABULARY_PATTERN, forestEvidenceIntent, normalize, queryTerms, STOP_WORDS, textHasQueryRoot } from "./search_query_terms.mjs";
 import { tokensShareStem } from "./llm_claim_grounding.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
 import { sourceWitnessKey } from "./source-identity.mjs";
-import { guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
+import { asksForBindingOrSiteDecision, guidanceEvidenceAppliesToClaim, guidanceEvidenceAppliesToQuery } from "./source_applicability.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 
 const QUESTION_START = /^(?:kas|kuidas|kui|kust|kus|miks|mis|mida|mille|millal|millist|millise\w*|mitu)\b/u;
@@ -25,6 +27,11 @@ const CRITERION_FRAME_WORD = /^(?:tingimus\w*|kriteerium\w*|tunnus\w*|jargi)$/u;
 const DEFINITION_BOUNDARY = /^(?:ei|pole|mitte|kui|juhul|et|kas|mis|mida|mille\w*)$/u;
 const DIMENSION = /^kui (lai|pikk|korg|sugav|vana|kaua|suur|palju)/u;
 const DETAIL_NUMBER = /\b\d+ +\p{L}/u;
+const RATE_QUESTION = /^kui (?:kiiresti|kiirelt|ruttu|aeglaselt) /u;
+const RATE_PROCESS_ENDING = /(?:mi(?:ne|st|se)|da|ta|takse|(?<=[aeiou])(?:b|vad|s|sid|nud))$/u;
+const RATE_ADVERB = /^(?:kiiresti|kiiremini|kiirelt|ruttu|rutem|aeglaselt|aeglasemalt|tasapisi)$/u;
+const RATE_CHANGE = /^(?:kiiren(?:eb|es|evad)|aeglustu(?:b|s|vad))$/u;
+const RATE_CAUSE = /^(?:kiirend|aeglust)(?:ab|avad|as|asid)$/u;
 const PROCESS_ENDING = /(?:misele|miseks|misel|misest|mise|mist|mine|nuks|nud|takse|ma|da)$/u;
 const CASE_ENDING = /(?:desse|tesse|dest|test|dega|tega|tele|dele|ide|id|ks|lt|st|le|ga|te|de|d|l|t|s|e)$/u;
 const BROAD_WORDS = new Set([
@@ -216,8 +223,42 @@ function dependencySubject(text) {
   return firstFactor >= 0 ? `${left} ${right.slice(0, firstFactor).join(" ")}`.trim() : "";
 }
 
+function answersAskedRate(asked, text) {
+  const terms = relationWords(asked.replace(RATE_QUESTION, ""));
+  const processes = terms.filter((word) => RATE_PROCESS_ENDING.test(word));
+  if (processes.length !== 1) return false;
+  const [process] = processes;
+  const stem = process.replace(RATE_PROCESS_ENDING, "");
+  const subjectWords = terms.filter((word) => word !== process);
+  const subject = subjectWords.join(" ");
+  if (stem.length < 4 || !subject) return false;
+  return splitTextPassages(text).some((passage) => !passage.includes("?") && !passageDisclaimsEvidence(passage)
+    && passage.split(/[,;:]|\s+(?:ja|ning|aga|kuid|kus|mis|et)\s+/iu).some((clause) => {
+      const statement = normalize(clause);
+      if (!` ${statement} `.includes(` ${subject} `)) return false;
+      const words = statement.split(" ");
+      return words.some((word, at) => {
+        if (word !== process && word.replace(RATE_PROCESS_ENDING, "") !== stem) return false;
+        const noun = processCase(word);
+        const next = words[at + 1] || "";
+        if (noun) {
+          // A change verb targets the partitive object, not a subject that
+          // causes something else to speed up or slow down.
+          const subjectStart = at - subjectWords.length;
+          if (subjectStart < 0 || words.slice(subjectStart, at).join(" ") !== subject) return false;
+          if (noun === "st") return RATE_CAUSE.test(words[subjectStart - 1] || "") || RATE_CAUSE.test(next);
+          if (noun !== "ne") return false;
+          if (RATE_CHANGE.test(next) || (next === "on" && /^(?:kiire|aeglane)$/u.test(words[at + 2] || ""))) return true;
+        } else if (words.some((candidate, index) => Math.abs(index - at) <= 3 && RATE_ADVERB.test(candidate)
+          && !words.slice(Math.min(index, at) + 1, Math.max(index, at)).some((between) => RATE_PROCESS_ENDING.test(between)))) return true;
+        return answersAskedDuration(`Kui kaua ${word}`, words.slice(at).join(" "));
+      });
+    }));
+}
+
 export function openAnswerRelationMatches(query, text) {
   const asked = stripAnswerStyleHints(normalize(query));
+  if (RATE_QUESTION.test(asked)) return answersAskedRate(asked, text);
   if (CONSIDERATION.test(asked) || asked.startsWith("millest soltub ")) {
     const target = CONSIDERATION.test(asked) ? factorTarget(asked) : asked.slice("millest soltub ".length);
     const topics = relationWords(target);
@@ -319,10 +360,33 @@ function generalReadingEligible(raw, asked, modelOnly = false) {
     && ["general", "definition"].includes(analyzeQueryIntent(withoutTrait).intent);
 }
 
+
 export function allowsGeneralReading(query) {
   const raw = String(query || "");
   const asked = stripAnswerStyleHints(normalize(raw.split(/(?<=[.!])\s+/u).at(-1)));
   return generalReadingEligible(raw, asked, true);
+}
+
+// Model context is not an extract or a citation. This permits descriptive
+// possibility across sentence orders, while ambiguous requests for a human
+// action remain on the existing permission or procedure paths.
+export function allowsGeneralModelReading(query) {
+  const raw = String(query || "").trim();
+  const text = stripAnswerStyleHints(normalize(raw));
+  if (!text || raw.length > 240 || /\d|§/u.test(raw) || !statesAskedTime(raw, "")
+    || queryNeedsFreshness(raw) || asksForPreciseQuantity(raw) || asksForDuration(raw)
+    || comparisonSubjects(raw).length
+    || !["national-default", "national-estonia"].includes(classifyForestryGeographyScope(raw).kind)
+    || asksForBindingOrSiteDecision(raw)
+    || /\b(?:minu|meie|sinu|teie|oma|kinnistu\w*|eraldise\w*|maatuk\w*|omanik\w*|kaitseala\w*|hoiuala\w*)\b/u.test(text)) return false;
+  const intent = analyzeQueryIntent(raw);
+  if (intent.topic === "forest_notice" || !["general", "definition", "criteria", "conditions"].includes(intent.intent)) return false;
+  const modal = /\b(?:voib|voivad|voiks)\b/u.test(text);
+  if (intent.intent === "conditions" && !modal) return false;
+  if (modal && (forestEvidenceIntent(raw)
+    || /\b(?:isik\w*|inimes\w*|asutus\w*|ettevot\w*|ametnik\w*|tootaja\w*)\b/u.test(text)
+    || /\b(?:voib|voiks)\b(?: [a-z]+){0,12} [a-z]{2,}(?:da|ta|ma|ia)\b/u.test(text))) return false;
+  return true;
 }
 
 // Operation words are not the subject. Specific modifiers must belong to the

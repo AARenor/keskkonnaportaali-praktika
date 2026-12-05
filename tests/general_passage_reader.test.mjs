@@ -195,6 +195,29 @@ async function runAnswerJob(query, sources, generateAnswer) {
   return events.at(-1).result;
 }
 
+const dryingRateQuestion = "Kui kiiresti saab metsamaa kuivada?";
+const unavailableModel = async () => ({ answer: null, acceptedClaims: [], attempt: { status: "degraded", reason: "unavailable" } });
+
+test("a drying rate question keeps relevant listings without citing a different process", async () => {
+  const catalogue = officialServiceCatalogueDocuments();
+  const report = catalogue.find(({ id }) => id === "forest-condition-review");
+  const sources = rankPublicSearchCandidates(dryingRateQuestion, catalogue, { filters }).slice(0, 12);
+  const result = await runAnswerJob(dryingRateQuestion, sources, unavailableModel);
+  assert.equal(result.answer.eyebrow, "Vastust ei leitud");
+  assert.deepEqual(result.answer.introCitations, []);
+  assert.deepEqual(result.answer.parts, []);
+  assert.ok(result.searchResults.items.some(({ url }) => url === report.url));
+});
+
+test("a drying rate question keeps a cited qualitative rate with its condition", async () => {
+  const support = "Metsamaa võib tuulise ilmaga kuivada kiiresti.";
+  const source = fetchedCopy(retainedArticle("forest-condition-review"), { content: support });
+  const result = await runAnswerJob(dryingRateQuestion, [source], unavailableModel);
+  assert.equal(result.answer.intro, support);
+  assert.deepEqual(result.answer.introCitations, [1]);
+  assert.equal(result.sources.find(({ citation }) => citation === 1)?.url, source.url);
+});
+
 test("a real job keeps the sourced explanation when the model keeps only its introductory sentence", async () => {
   const query = "Miks on kuuse-kooreürask oluline kuusekahjur?";
   const guide = fetchedCopy(retainedArticle("bark-beetle-guidance"));

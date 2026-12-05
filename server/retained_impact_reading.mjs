@@ -15,6 +15,7 @@ const SCOPE_REFERENCE = /\b(?:allpool|(?:all)?jargnev\w*|seos|moju|tulemus\w*|ja
 const SCOPE_LIMIT = /\b(?:ainult|uksnes|vaid|kehti(?:b|vad)?|piirdub|piirduvad)\b/u;
 const PAST_SCOPE = /^(?:eelmine|eelnev|varasem)\b/u;
 const PROSPECTIVE_SCOPE = /^(?:(?:all)?jargnev|allpool kirjeldatud) (?:seos|moju|tulemus|jareldus) kehtib (?:(?:ainult|uksnes|vaid) )?/u;
+const INLINE_LOCATIVE_PREFIX = /^(?:[a-z]+tud )?[a-z]+(?:des|tes) /u;
 
 function sameProperty(requested, actual) {
   // Compare whole normalized words, including the end of a compound. Joining
@@ -27,6 +28,16 @@ function sameProperty(requested, actual) {
   return atomicTokensShareInflection(left.replace(/[aeiou]dest$/u, ""), right.replace(/[aeiou]dest$/u, ""));
 }
 
+function effectNames(effect, relative) {
+  const boundary = effect.lastIndexOf(" ");
+  if (relative || boundary < 1 || !isImpactProcessNoun(effect.slice(boundary + 1))) return [effect];
+  const property = effect.slice(0, boundary);
+  const setting = INLINE_LOCATIVE_PREFIX.exec(property);
+  // The setting constrains the quoted claim but is not part of the name of
+  // the affected property. Only matching sees the shorter phrase.
+  return setting ? [effect, property, property.slice(setting[0].length)] : [effect, property];
+}
+
 function namesCause(relation, head, causeRoots) {
   const phrase = head.split(" ").filter((word) => queryTerms(word).some((root) => causeRoots.includes(root))).join(" ");
   if (!relation.relative) return sameProperty(phrase, relation.cause);
@@ -36,11 +47,7 @@ function namesCause(relation, head, causeRoots) {
 function missingCauseFacets(impact, relation, precedingScopes) {
   if (relation.effects.length !== 1) return null;
   const [effect] = relation.effects;
-  if (!sameProperty(impact.effect, effect)) {
-    const boundary = effect.lastIndexOf(" ");
-    if (relation.relative || boundary < 1 || !isImpactProcessNoun(effect.slice(boundary + 1))
-      || !sameProperty(impact.effect, effect.slice(0, boundary))) return null;
-  }
+  if (!effectNames(effect, relation.relative).some((name) => sameProperty(impact.effect, name))) return null;
   const factorCount = impact.conditionIndex ? impact.conditionIndex - 1 : impact.targets.length;
   const factors = impact.targets.slice(0, factorCount);
   const covered = new Set();
@@ -71,20 +78,19 @@ export function retainedImpactMissingFacets(impact, text, precedingScopes = []) 
   if (!namesCause(relation, impact.head, impact.causeRoots)) return null;
   const covered = new Set();
   for (const effect of relation.effects) {
-    const words = effect.split(" ");
-    const property = relation.relative ? effect : words.slice(0, -1).join(" ");
-    const matches = impact.targets.flatMap((target, index) => sameProperty(target, effect)
-      || (property && sameProperty(target, property)) ? [index] : []);
+    const names = effectNames(effect, relation.relative);
+    const matches = impact.targets.flatMap((target, index) => names.some((name) => sameProperty(target, name)) ? [index] : []);
     if (matches.length > 1) return null;
     if (matches.length) {
       covered.add(matches[0]);
-    } else if (relation.relative || words.length !== 2 || !impact.facets.some((roots) => (
-      roots.length === 1 && textHasQueryRoot(words[0], roots[0])
-    ))) {
+    } else {
       // Another nominal property of the same broad topic can be quoted
       // verbatim without counting it as the requested effect. An unbounded
       // clause (e.g. a second observation) cannot become part of this quote.
-      return null;
+      const words = effect.split(" ");
+      if (relation.relative || words.length !== 2 || !impact.facets.some((roots) => (
+        roots.length === 1 && textHasQueryRoot(words[0], roots[0])
+      ))) return null;
     }
   }
   return covered.size ? impact.facets.flatMap((_, index) => covered.has(index) ? [] : [index + 1]) : null;
