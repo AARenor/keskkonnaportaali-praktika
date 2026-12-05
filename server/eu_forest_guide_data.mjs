@@ -45,6 +45,12 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     tags: ['raie', 'pinnas', 'vooluveekogud', 'puhvertsoon'],
   },
   {
+    page: 23,
+    heading: 'Metsaga arvestavate ülestöötamistingimuste tagamine',
+    excerpt: 'Üks põhielement, mida tuleb struktuurilise mitmekesisuse tagamiseks säilitada, on elupaigapuud. Neil puudel on põlispuude füüsilised omadused, isegi kui need puud ei ole väga vanad. Näiteks on neile omane: i) suur ümbermõõt, ii) tüve järjestikuste iga-aastaste juurdekasvude järkjärguline kitsenemine, iii) puidu südamiku vananemine ja sellega seotud kõdunemine, iv) tühimike ja õõnsuste olemasolu ja v) muutused võra struktuuris ja/või kujus. Need ainulaadsed struktuurid pakuvad ainulaadseid mikroelupaiku, mis on metsade elurikkuse säilitamise põhielemendid. Spetsialistidest metsaliigid, mis on tõenäolisemalt suuremas väljasuremisohus kui generalistidest liigid, on sageli selliste vanade kasvustruktuuridega seotud. Generalistid elunevad laiades elupaiganiši vahemikes ning võivad kasutada erinevaid elupaigaressursse. Seevastu spetsialistid elunevad kitsastes elupaiganiššides ja kasutavad piiratud elupaigaressursse. Seega taluvad generalistid muutuvaid keskkonnatingimusi tõenäolisemalt paremini kui spetsialistid. Samal ajal on spetsialistid tõenäolisemalt suuremas väljasuremisohus. See tähendab, et spetsialistidest metsaliikide arvukus on Euroopas langemas.',
+    tags: ['elupaigapuud', 'õõnsused', 'mikroelupaigad', 'elurikkus'],
+  },
+  {
     page: 24,
     heading: 'Metsade mulla- ja veeökosüsteemide säilitamine ja taastamine',
     excerpt: 'Metsamuld on omaette ökosüsteem. Selles toimub aktiivne elutegevus ja see säilitab suures koguses süsinikku. Mulla seisund omab suurt tähtsust metsa seisundi ja selle seisukohast, milline on metsa roll elurikkuse soodustamisel ja kliimamuutuste leevendamisel. Metsamulla seisundit peab kaitsma nii palju kui võimalik, et ära hoida selle olulist ja püsivat halvenemist. Üks metsamulla seisundi oluline mõjur on seened. Seened toimivad sümbiontide, lagundajate ja patogeenidena, täites metsaökosüsteemides olulisi funktsioone.',
@@ -55,6 +61,12 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     heading: 'Lagupuidu säilitamise optimeerimine',
     excerpt: 'Metsas ei teki jäätmeid. Lagupuit omab metsaökosüsteemis olulist rolli, pakkudes looduslikku elupaika, toitaine- ja veevarusid ning mulla orgaanilise aine lähteainet mitme tuhande liigi jaoks.',
     tags: ['lagupuit', 'elupaigad', 'toitained', 'muld'],
+  },
+  {
+    page: 27,
+    heading: 'Lagupuidu säilitamise optimeerimine',
+    excerpt: 'Tegeliku mahu, tiheduse ja asukoha kindlaksmääramisel tuleks arvesse võtta tulekahjude ohjamist, ohutusaspekte (vaba aja veetmine) ja kahjurite puhangute tõrjet, lähtudes bioloogiaalastest teadmistest, majandamiseesmärkidest ja konkreetses puistus valitsevast olukorrast (metsatüüp, eluspuude rinnaspindala, puistu vanus, looduslikud häiringud ja liigiline kooslus). Kogu lagupuidu eemaldamist (näiteks sanitaarraie osana seoses äärmuslike sündmustega) tuleks käsitada viimase lahendusena. Selle põhjuseks on asjaolu, et see takistab elurikkuse parandamisel tehtavaid jõupingutusi, näiteks: i) häirib looduslikke protsesse ja looduslikku uuendust, ii) lihtsustab maastikule omast heterogeensust ning iii) suurendab vastuvõtlikkust edasistele looduslikele häiringutele. Sanitaarraiet ei tohiks kaaluda, kui kooreüraskitest, tormidest või üleujutustest tingitud häiringud on metsaökosüsteemi loomulik osa ning kui see põhjustaks ebaloomulike häilude teket, kus puudub biomass.',
+    tags: ['lagupuit', 'ohutus', 'kahjurid', 'elurikkus'],
   },
   {
     page: 28,
@@ -73,6 +85,12 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     heading: 'Sõraliste ohjamine keskkonna looduslikku taluvusvõimet arvestades',
     excerpt: 'Paljudes Euroopa metsades on sõraliste toitumisega seotud surve üsna suur, mis takistab looduslikku ja kunstlikku metsauuendust ning segapuistute püsivat ja kiiret uuendust. Sellise suure toitumissurve põhjuseks võib olla muu toidu piiratud kättesaadavus. Alustaimestiku soodustamine või säilitamine võib aidata vähendada toitumissurvet seemikutele ja istikutele.',
     tags: ['sõralised', 'metsauuendus', 'segapuistu'],
+  },
+  {
+    page: 31,
+    heading: 'Sõraliste ohjamine keskkonna looduslikku taluvusvõimet arvestades',
+    excerpt: 'Sõraliste populatsioonide reguleerimine. Seda varianti peab kohandama vastavalt sõraliste populatsiooni ja biotoopide seisundile ning kahju ulatusele. Tasakaalustatud jahipoliitika koos metsamajandamisalaste kaitsemeetmetega võimaldavad noortel puudel areneda ja samal ajal säilitada heas seisundis sõraliste populatsioonid. Õige tasakaalu leidmine nõuab kõigi asjaomaste sidusrühmade (nt reguleerivad asutused, metsaomanikud ja jahimehed) koostööd, et saada ülevaade asjaomaste sõraliste populatsioonide levikust. Sageli on vaja arvestada ja analüüsida laiemat maastikukonteksti, et mõista sõraliste poolt puistus tekitatud kahju allikaid ja selle põhjuseid.',
+    tags: ['sõralised', 'metsauuendus', 'jahindus', 'maastik'],
   },
   {
     page: 34,
