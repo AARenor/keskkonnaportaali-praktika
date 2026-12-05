@@ -132,3 +132,35 @@ test("a source-citation repair includes both requests in usage", async (t) => {
   assert.equal(result.usage_telemetry.requests, 2);
   assert.equal(result.usage_telemetry.total_tokens, 300);
 });
+
+test("a passage reading attempt falls back when the first provider refuses, but not on malformed output", async (t) => {
+  const text = "Lagupuit pakub looduslikku elupaika.";
+  const answer = providerResponse(JSON.stringify({ intro: text, intro_citations: [1], parts: [], quotes: [] }), usageB);
+  const refused = mockProvider(t, [undefined, answer]);
+  const { generateGroundedAnswer } = await import("../server/llm.mjs?provider_single_refusal");
+  const base = fixture([evidenceSource(1, text)]);
+  const draft = { ...base.draft, evidence: { ...base.draft.evidence, generalPassageReading: true } };
+  const result = await generateGroundedAnswer(base.query, draft, {
+    evidencePack: base.evidencePack,
+    singlePassageAttempt: true,
+    timeoutMs: 20_000,
+  });
+  assert.deepEqual(refused, ["fixture/primary", "fixture/fallback"]);
+  assert.notEqual(result.attempt.reason, "provider-error");
+  assert.equal(result.attempt.provider.endsWith("fixture/fallback"), true);
+});
+
+test("a passage reading attempt with malformed output stays a single attempt", async (t) => {
+  const text = "Lagupuit pakub looduslikku elupaika.";
+  const models = mockProvider(t, [providerResponse('{:"broken"}', usageA), providerResponse("{}", usageB)]);
+  const { generateGroundedAnswer } = await import("../server/llm.mjs?provider_single_malformed");
+  const base = fixture([evidenceSource(1, text)]);
+  const draft = { ...base.draft, evidence: { ...base.draft.evidence, generalPassageReading: true } };
+  const result = await generateGroundedAnswer(base.query, draft, {
+    evidencePack: base.evidencePack,
+    singlePassageAttempt: true,
+    timeoutMs: 20_000,
+  });
+  assert.deepEqual(models, ["fixture/primary"]);
+  assert.equal(result.answer, null);
+});

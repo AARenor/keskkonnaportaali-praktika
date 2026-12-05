@@ -315,7 +315,10 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       const chainIndex = modelChain.indexOf(selectedModel);
       const nextModel = chainIndex >= 0 ? modelChain[chainIndex + 1] : undefined;
       const retryBudgetMs = requestTimeoutMs - (Date.now() - attemptStartedAt) - 250;
-      const retryable = !singlePassageAttempt && Boolean(nextModel)
+      // A provider refusal (spent account, 429, 5xx) used no completion, so the
+      // single passage attempt may move to the next model. Malformed output
+      // never does: that stays one attempt.
+      const retryable = (!singlePassageAttempt || transientProviderFailure) && Boolean(nextModel)
         && retryDepth < modelChain.length
         && !options.signal?.aborted
         && retryBudgetMs >= 500

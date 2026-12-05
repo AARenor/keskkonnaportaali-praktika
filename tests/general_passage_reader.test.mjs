@@ -669,13 +669,13 @@ test("the new multi-source reading makes one actual provider dispatch for a reje
   assert.equal(result.answer.eyebrow, "Vastust ei leitud");
 });
 
-test("a provider failure cannot cause a second general-reading dispatch", async (t) => {
+test("a provider refusal walks the configured fallback chain once, with no repair loop", async (t) => {
   const requests = fakeProvider(t, [{ error: "offline fixture" }], "agents", 503);
   const { generateGroundedAnswer } = await import("../server/llm.mjs?general_passage_provider_failure");
   const { result, calls } = await run(question, [article, fetchedCopy(retainedArticle("bark-beetle-guidance"))],
     undefined, undefined, (modelQuery, draft, options) => generateGroundedAnswer(modelQuery, draft, options));
   assert.equal(calls, 1);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2, "primary then the one configured fallback, never more");
   assert.equal(result.answer.eyebrow, "Vastust ei leitud");
 });
 
