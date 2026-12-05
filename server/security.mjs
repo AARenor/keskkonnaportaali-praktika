@@ -22,6 +22,18 @@ function normalizedIpAddress(value) {
   return address;
 }
 
+// A visitor header naming a loopback, private, link-local or otherwise special
+// address cannot be a real Cloudflare client, so it never becomes a quota key.
+function isPublicAddress(value) {
+  try {
+    const parsed = ipaddr.parse(String(value || "").split("%", 1)[0]);
+    const range = parsed.range();
+    return ["unicast"].includes(range);
+  } catch {
+    return false;
+  }
+}
+
 export function createProxyTrust(value = "") {
   const configured = String(value || "").trim();
   if (!configured) return () => false;
@@ -153,6 +165,18 @@ export function requestFromTrustedProxy(request = {}, configuredCidrs = "") {
 }
 
 export function requestAuditAddress(request = {}, configuredCidrs = "") {
+  // Behind Cloudflare the forwarding chain ends at the edge address, so the
+  // rightmost untrusted hop is the same for every visitor behind that edge and
+  // per-visitor quotas collapse. Cloudflare sets CF-Connecting-IP itself at the
+  // edge, and this origin is not reachable around Cloudflare, so the header is
+  // authoritative once the request arrived through the trusted proxy. A private
+  // or malformed value still falls back to the forwarding chain.
+  if (requestFromTrustedProxy(request, configuredCidrs)) {
+    const visitor = normalizedIpAddress(
+      String(request.headers?.["cf-connecting-ip"] ?? "").split(",", 1)[0].trim(),
+    );
+    if (isIP(visitor) && isPublicAddress(visitor)) return visitor;
+  }
   try {
     const address = normalizedIpAddress(proxyaddr(request, createProxyTrust(configuredCidrs)));
     if (isIP(address)) return address;

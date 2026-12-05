@@ -7840,3 +7840,27 @@ test("both containers cap memory, CPU, processes and open files", async () => {
     assertContainerResourceLimits(composeServiceSection(compose, service), service);
   }
 });
+test("a visitor behind Cloudflare keeps its own rate-limit identity", () => {
+  const trusted = "172.19.0.6/32";
+  const request = (remoteAddress, headers) => ({ socket: { remoteAddress }, headers });
+  // Cloudflare sets the header at the edge, and the origin is not reachable
+  // around Cloudflare, so a public value from the trusted proxy is the visitor.
+  assert.equal(
+    requestAuditAddress(request("172.19.0.6", { "cf-connecting-ip": "8.8.8.8", "x-forwarded-for": "8.8.8.8, 172.71.1.1" }), trusted),
+    "8.8.8.8",
+  );
+  assert.equal(
+    requestRateLimitAddress(request("172.19.0.6", { "cf-connecting-ip": "2a00:1450:4001:80f::200e" }), trusted),
+    "2a00:1450:4001:80f::/64",
+  );
+  // A private or malformed value never becomes a quota key, and an untrusted
+  // peer cannot assert a visitor identity at all.
+  assert.equal(
+    requestAuditAddress(request("172.19.0.6", { "cf-connecting-ip": "10.1.2.3", "x-forwarded-for": "8.8.4.4" }), trusted),
+    "8.8.4.4",
+  );
+  assert.equal(
+    requestAuditAddress(request("198.51.100.9", { "cf-connecting-ip": "8.8.8.8" }), trusted),
+    "198.51.100.9",
+  );
+});

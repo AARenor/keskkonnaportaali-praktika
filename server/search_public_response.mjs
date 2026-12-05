@@ -1,12 +1,63 @@
 import { boundedChart, validPublicChart } from "./answer-chart.mjs";
 import { officialCitationUrlEligibility, publicSourceAllowed } from "./citation-policy.mjs";
 import { assertAnswerAddressesQuery } from "./llm_answer_validation.mjs";
-import { sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
+import { projectSourceCopy, sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 import { sourceEvidenceBinding } from "./source-identity.mjs";
 import { stablePublicResultId } from "./retrieval_listing.mjs";
 import { NO_ANSWER_EYEBROW } from "./search_response.mjs";
-import { forestEvidenceIntent, normalize } from "./search_query_terms.mjs";
+import { splitTextSentences } from "./search_evidence.mjs";
+import { forestEvidenceIntent, normalize, queryTerms, textHasQueryRoot } from "./search_query_terms.mjs";
 import { publicUsageTelemetry, searchUsageTelemetry } from "./search_usage_projection.mjs";
+
+// A no-answer card still owes the reader the one or two sentences its sources
+// actually contain about the question. The stored summary is a boilerplate
+// page head, so build a short window from the document's own text around the
+// query roots and project it with the snippet purpose, which the publisher
+// policy may release even when the model-evidence purpose is withheld. A
+// refused projection returns nothing and the source keeps only its link.
+//
+// This runs at publication, on the private source, and never writes back into
+// it: the evidence snapshot hash covers the summary, so rewriting it earlier
+// would detach the card from the proof that admits its citations.
+const SNIPPET_LIMIT_CHARS = 320;
+function querySnippet(document, query, now) {
+  const content = typeof document?.content === "string" ? document.content : "";
+  const roots = queryTerms(String(query || ""));
+  if (!content || !roots.length) return undefined;
+  const sentences = splitTextSentences(content.normalize("NFKC").replace(/\s+/gu, " ").trim())
+    .filter((sentence) => sentence.length >= 20);
+  if (!sentences.length) return undefined;
+  let best = null;
+  for (let start = 0; start < sentences.length; start += 1) {
+    const adjacent = [];
+    for (let index = start; index < Math.min(start + 2, sentences.length); index += 1) {
+      adjacent.push(sentences[index]);
+      const text = adjacent.join(" ");
+      if (text.length > SNIPPET_LIMIT_CHARS) break;
+      const matches = roots.filter((root) => textHasQueryRoot(text, root)).length;
+      if (!best || matches > best.matches || (matches === best.matches && adjacent.length > best.count)) {
+        best = { text, matches, count: adjacent.length };
+      }
+    }
+  }
+  // Sharing only a short generic root ("mets") is not a snippet about the
+  // question: require either a specific root of at least six characters or two
+  // different roots in the same window.
+  const specific = roots.filter((root) => root.length >= 6);
+  const named = Boolean(best) && (specific.some((root) => textHasQueryRoot(best.text, root))
+    || best.matches >= 2);
+  if (!best?.matches || !named || !content.includes(best.text)) return undefined;
+  const projected = projectSourceCopy({
+    ...document, summary: "", excerpt: "", answer: "", evidenceExcerpt: "", content: best.text,
+  }, {
+    purpose: "snippet",
+    now,
+    strict: true,
+    limit: SNIPPET_LIMIT_CHARS,
+  });
+  const text = projected?.permitted ? projected.fields?.content : "";
+  return text || undefined;
+}
 
 const CONDENSER_STOP_WORDS = new Set([
   "ehk", "ning", "oli", "olid", "on", "see", "seda", "kui", "mis", "et",
@@ -496,14 +547,19 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
   // on this clock.
   const publicSourceList = (list, { copiedText = true } = {}) => list.map((source, index) => {
     const publicKeys = [...PUBLIC_LINK_FIELDS];
+    let summary = source.summary;
     if (copiedText && sourceCurrentAtPublication(source)) {
       if (source.evidenceExcerpt && copyPermittedFor(source, "evidence")) publicKeys.push("evidenceExcerpt");
-      else if (source.summary && copyPermittedFor(source, "snippet")) publicKeys.push("summary");
+      else if (source.summary && copyPermittedFor(source, "snippet")) {
+        summary = querySnippet(source, response.query, copyClock) || source.summary;
+        publicKeys.push("summary");
+      }
     }
     return {
       ...Object.fromEntries(publicKeys
-        .filter((key) => source[key] !== undefined)
+        .filter((key) => key !== "summary" && source[key] !== undefined)
         .map((key) => [key, source[key]])),
+      ...(publicKeys.includes("summary") ? { summary } : {}),
       id: stablePublicResultId(source),
       citation: index + 1,
     };
