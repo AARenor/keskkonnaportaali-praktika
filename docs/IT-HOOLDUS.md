@@ -106,11 +106,15 @@ eraldi lokaalse stack'i leping ega määra selle tootmisrakenduse runtime'i.
 
 1. Määra Coolify selle rakenduse runtime-keskkonnas turvaliselt `LLM_API_KEY`
    gateway bearer'iga, `LLM_BASE_URL=https://terrapoint.arle.top/v1`,
-   `LLM_MODEL=openai-codex/gpt-6-luna`,
+   `LLM_MODEL=openai-codex/gpt-6.2-astra`,
    `LLM_ORCHESTRATION=direct`, `LLM_ENABLED=true`, `LLM_REASONING_EFFORT=low`
    ja mudelikõne taimer `LLM_TIMEOUT_MS`. Hoia olemasolevad concurrency-, tokeni-,
    eelarve-, proxy-, andmebaasi- ja privaatsuspiirid alles. Kontrolli
    `LLM_TIMEOUT_MS` väärtust runtime'ist, mitte sellest juhendist.
+   Astra on vastuse kvaliteedi tõttu põhimudel ja Luna esimene varumudel:
+   `LLM_MODEL_FALLBACKS=openai-codex/gpt-6-luna,mistral/deepseek-v4-1-flash-1017,opencode-go/hy4-flash-free`.
+   Lihtsa prooviküsimuse korral oli Astra umbes 2,5 korda aeglasem, seega
+   peab vastuse ajaeelarve jätma sellele piisavalt aega.
    Toetatud effort'id on `low` ja `medium`; `minimal` ja `none` peatavad
    käivituse. Väljundtokenite taotlust ei saadeta; eelarve reservatsioon
    kasutab fikseeritud hinnangut `AGENT_MANAGER_ANSWER_TOKENS`, mis ei ole

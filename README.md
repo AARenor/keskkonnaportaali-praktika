@@ -72,11 +72,14 @@ Tervisekontroll: `GET /api/health`.
 
 06.10.2026 seadistuse cutover kasutab olemasolevat autenditud Codex gateway'd:
 `LLM_BASE_URL=https://terrapoint.arle.top/v1`,
-`LLM_MODEL=openai-codex/gpt-6-luna`, `LLM_REASONING_EFFORT=low`,
+`LLM_MODEL=openai-codex/gpt-6.2-astra`, `LLM_REASONING_EFFORT=low`,
 `LLM_ORCHESTRATION=direct` ja mudelikõne taimer `LLM_TIMEOUT_MS`. Otsene
 mudelikõne hoiab alles viite- ja tõendikontrollid. Ajaeelarve on tahtlikult
 helde: kui mudel või allikate lugemine võtab kauem, ootab lugeja kauem, selle
 asemel et kaotada tõendatud vastus taimeri taha.
+Astra on vastuse kvaliteedi tõttu põhimudel ja Luna on esimene varumudel.
+Lihtsa prooviküsimuse korral oli Astra umbes 2,5 korda aeglasem, seega peab
+vastuse ajaeelarve jätma sellele piisavalt aega.
 
 Otsingul on kaks eraldi kella, mitte üks ühine taimer. Tulemuste loendi aken
 algab päringust ja seda juhib `SEARCH_DEADLINE_MS`; vastuse aken algab alles
@@ -95,8 +98,8 @@ jaoks määra `LLM_ENABLED=false`. OpenAI Codex sisselogimine jääb hosti OMP
 auth brokerisse ja gateway'sse: OAuth-i ei kopeerita rakendusse ega brauserisse.
 Mudel töötleb OpenAI teenuses piiratud avalikku küsimust ja valitud tõendeid;
 gateway nime jagamine Terrapointiga ei anna mudelile Terrapointi andmeid.
-Allika-, viite-, privaatsus- ja eelarvekontrollid jäävad samaks ning mudelitõrke
-korral säilib deterministlik allikapõhine vastus, mitte teine mudel.
+Allika-, viite-, privaatsus- ja eelarvekontrollid jäävad samaks. Mudelitõrke
+korral võib varumudel kasutada sama tõendipakki.
 
 Allikakeskne päringutee kasutab üht muutumatut `rawEvidencePack`-i: kuni
 10 allikat, 4000 märki allika kohta ja 36 000 märki kogu serialiseeritud pakile.

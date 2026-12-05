@@ -1,5 +1,5 @@
 export const LLM_GATEWAY_BASE_URL = "https://terrapoint.arle.top/v1";
-export const LLM_GATEWAY_MODEL = "openai-codex/gpt-6-luna";
+export const LLM_GATEWAY_MODEL = "openai-codex/gpt-6.2-astra";
 
 // A deployment can name the models it trusts, in order. The gateway exposes
 // several providers, so a spent account on the first model must not turn the

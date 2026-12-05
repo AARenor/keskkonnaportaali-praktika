@@ -237,7 +237,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       // A recoverable rejection is a wording problem, not a provider failure.
       // Retry once with a fixed directive and the remaining answer budget;
       // otherwise the reader waits for a long attempt that is discarded whole.
-      if (!singlePassageAttempt && !validated.answer && repairDepth < 1
+      if (!validated.answer && repairDepth < 1
         && isRepairableRejection(validated.rejectionReason, validated.rejectionDetail)) {
         const directive = repairDirectiveFor(validated.rejectionReason, validated.rejectionDetail);
         const repairBudgetMs = requestTimeoutMs - (Date.now() - attemptStartedAt) - 500;
