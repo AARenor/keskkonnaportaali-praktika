@@ -567,3 +567,32 @@ test("a spelled-out count in a law binds to the same digit and to no other", () 
   assert.equal(grounds(sentence(6, 5, 10)), false);
   assert.equal(grounds(sentence(5, 10, 10)), false);
 });
+
+test("the approved chat provider gets a chat-completions request and its reply is read", async () => {
+  const { buildLlmRequest } = await import("../server/llm_prompt.mjs");
+  const { extractLlmText } = await import("../server/llm_usage.mjs");
+  const args = {
+    selectedModel: "mistral-large-latest",
+    query: "Kui palju metsa on Eestis?",
+    evidence: [{ citation: 1, title: "SMI", content: "Metsamaa pindala oli 2 360,2 tuhat ha." }],
+  };
+  const chat = buildLlmRequest({ ...args, apiStyle: "chat" });
+  assert.equal(chat.endpoint, "/chat/completions");
+  assert.equal(chat.body.model, "mistral-large-latest");
+  assert.equal(chat.body.messages[0].role, "system");
+  assert.match(chat.body.messages[0].content, /JSON-objektiga/u);
+  assert.match(chat.body.messages[0].content, /intro_citations/u);
+  assert.equal(chat.body.response_format.type, "json_object");
+  assert.ok(chat.body.max_tokens >= 512);
+  const responses = buildLlmRequest(args);
+  assert.equal(responses.endpoint, "/responses");
+  assert.equal(responses.body.text.format.type, "json_schema");
+  assert.equal(
+    extractLlmText({ choices: [{ message: { content: "{\"intro\":\"x\"}" } }] }),
+    "{\"intro\":\"x\"}",
+  );
+  assert.equal(
+    extractLlmText({ choices: [{ message: { content: [{ type: "text", text: "{\"a\":1}" }] } }] }),
+    "{\"a\":1}",
+  );
+});

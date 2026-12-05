@@ -179,6 +179,7 @@ export function buildLlmRequest({
   reasoningEffort = process.env.LLM_REASONING_EFFORT,
   repairDirective = "",
   quoteAnchored = false,
+  apiStyle = "responses",
 }) {
   const queryInput = canonicalizePublicSearchQuery(query);
   if (!queryInput.ok) {
@@ -268,6 +269,30 @@ export function buildLlmRequest({
     ...(safeConversationContext ? { conversation_context: safeConversationContext } : {}),
   });
   if (Buffer.byteLength(user, "utf8") > MAX_PROMPT_INPUT_BYTES) throw contextLimitError();
+  const responseSchema = quoteAnchored ? QUOTE_ANCHORED_RESPONSE_SCHEMA : GROUNDED_RESPONSE_SCHEMA;
+  if (apiStyle === "chat") {
+    // A plain OpenAI-compatible chat provider (the approved fallback origin)
+    // has no Responses endpoint and no strict json_schema field. The same
+    // instructions and the same JSON contract are sent as one system message,
+    // and the reply is validated by the same server-side checks afterwards.
+    return {
+      apiStyle: "chat",
+      endpoint: "/chat/completions",
+      body: {
+        model: selectedModel,
+        messages: [
+          {
+            role: "system",
+            content: `${GROUNDED_SYSTEM_INSTRUCTIONS}\n\nVasta ainult ühe JSON-objektiga, mis vastab täpselt sellele skeemile: ${JSON.stringify(responseSchema)}`,
+          },
+          { role: "user", content: user },
+        ],
+        max_tokens: Math.max(512, Math.min(Number(process.env.LLM_MAX_TOKENS) || 3200, 8192)),
+        temperature: 0.2,
+        response_format: { type: "json_object" },
+      },
+    };
+  }
   return {
     apiStyle: "responses",
     endpoint: "/responses",
@@ -284,7 +309,7 @@ export function buildLlmRequest({
           type: "json_schema",
           name: "grounded_environment_answer",
           strict: true,
-          schema: quoteAnchored ? QUOTE_ANCHORED_RESPONSE_SCHEMA : GROUNDED_RESPONSE_SCHEMA,
+          schema: responseSchema,
         },
       },
       store: false,

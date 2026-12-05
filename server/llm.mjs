@@ -164,6 +164,9 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
       reasoningEffort: llmReasoningEffort,
       repairDirective: options.repairDirective || "",
       quoteAnchored: singlePassageAttempt,
+      // The approved gateway speaks the Responses API; the approved fallback
+      // origin speaks chat completions. Both are fixed in provider-policy.mjs.
+      apiStyle: baseUrl === LLM_GATEWAY_BASE_URL ? "responses" : "chat",
     });
     const orchestrated = !singlePassageAttempt && agentOrchestrationEnabled() && evidence.length > 1;
     const requestBody = JSON.stringify(request.body);

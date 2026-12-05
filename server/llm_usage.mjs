@@ -66,8 +66,15 @@ export function extractLlmBudgetUsage(payload) {
 }
 
 export function extractLlmText(payload) {
+  const chatContent = payload?.choices?.[0]?.message?.content;
+  const chatText = typeof chatContent === "string"
+    ? chatContent
+    : Array.isArray(chatContent)
+      ? chatContent.map((part) => String(part?.text || "")).join("")
+      : "";
   return payload?.output_text
     || payload?.output?.flatMap((item) => item?.content || []).find((item) => item?.type === "output_text")?.text
+    || chatText
     || "";
 }
 
