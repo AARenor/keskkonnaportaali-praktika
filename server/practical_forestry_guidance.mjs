@@ -72,11 +72,48 @@ function beetleGuidance(sources, explanation, spring) {
   return { claims: [risk, fallen].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets };
 }
 
-function inventoryGuidance(sources, needsProvider, now) {
+function priorInventoryVisibility(query) {
+  const followup = normalize(query).split(/\b(?:mida teha|kuidas toimida)\b/u).at(-1);
+  const words = followup.split(/\s+/u);
+  const timeWords = new Set(["varem", "enne", "kunagi", "eelnevalt"]);
+  for (let index = 0; index < words.length; index += 1) {
+    if (!timeWords.has(words[index])) continue;
+    const adjacentTime = timeWords.has(words[index - 1]);
+    const preceding = words[index - (adjacentTime ? 2 : 1)];
+    const precedingPrevious = words[index - (adjacentTime ? 3 : 2)];
+    const absentBefore = preceding === "pole" || preceding === "polnud"
+      || (["ole", "olnud"].includes(preceding) && precedingPrevious === "ei");
+    const absentAfter = ["pole", "polnud"].includes(words[index + 1])
+      || (words[index + 1] === "ei" && ["ole", "olnud"].includes(words[index + 2]));
+    if (absentBefore || absentAfter) return "never";
+    const nearby = words.slice(Math.max(0, index - 3), index + 5);
+    const asksWhether = words.slice(Math.max(0, index - 3), index).includes("kas");
+    if (!asksWhether && nearby.some((word) => /^(?:naht|nain|nagi|kuvat|olemas|oli|olnud)/u.test(word))) {
+      return "previous";
+    }
+  }
+  return "unknown";
+}
+
+function priorInventoryHelp(source, sentences) {
+  if (source.id !== "forest-inventory-previously-visible-data") return null;
+  const sentence = sentences.find((value) => {
+    const text = normalize(value);
+    return /\bkui\b/u.test(text) && /\bvarem\b/u.test(text) && /\bnaht\w*/u.test(text)
+      && /\binventeerimisandm\w*/u.test(text) && /\bei ole enam\b/u.test(text)
+      && /\bkeskkonnaagentuur\w*/u.test(text) && /\bkliendito\w*/u.test(text)
+      && value.includes("klienditugi@envir.ee");
+  });
+  return witnessed("previously-visible-inventory-help", source, [sentence]);
+}
+
+function inventoryGuidance(query, sources, needsProvider, now) {
   let lookup;
   let portal;
   let inventory;
   let license;
+  let priorHelp;
+  const visibility = needsProvider ? priorInventoryVisibility(query) : "unknown";
   for (const { source, sentences } of sources) {
     if (!lookup) lookup = witnessed("parcel-inventory-lookup", source, [sentences.find((sentence) => (
       /\bMetsaregistri avalikus vaates saab otsida maaüksust\b/iu.test(sentence)
@@ -85,6 +122,7 @@ function inventoryGuidance(sources, needsProvider, now) {
     if (!portal) portal = witnessed("parcel-inventory-lookup", source, [sentences.find((sentence) => (
       /\bMetsaregistri andmeid saab Metsaportaalis vaadata\b/iu.test(sentence)
     ))]);
+    if (needsProvider && visibility !== "never" && !priorHelp) priorHelp = priorInventoryHelp(source, sentences);
     if (!needsProvider || !currentForestLawSectionMatches(source, { now })) continue;
     if (!inventory) inventory = witnessed("parcel-inventory-scope", source, [sentences.find((sentence) => (
       /^(?:\(\d+\) )?Metsa korraldamine koosneb järgmistest toimingutest \(edaspidi metsakorraldustööd\): \d+\) metsa inventeerimine(?:;|\.)/iu.test(sentence)
@@ -104,14 +142,17 @@ function inventoryGuidance(sources, needsProvider, now) {
     label: "kuidas registris konkreetset maaüksust otsida",
     requiredGroups: [["Metsaregister", "Metsaregistri", "Metsaportaal"], ["maaüksus", "katastritunnus"], ["otsi", "otsing"]],
   });
-  // The law's definitions and licence requirement do not tell the owner
-  // what to do when their record is missing.
-  if (needsProvider) missingFacets.push({
-    label: "kellelt puuduva inventuuri tegemist tellida",
+  // The FAQ gives a conditional route only for records seen before. For a
+  // first-time absence the visible source does not establish a remedy.
+  if (needsProvider && !(priorHelp && visibility === "previous")) missingFacets.push({
+    label: visibility === "never"
+      ? "mida teha, kui inventeerimisandmeid pole varem olnud"
+      : priorHelp ? "kas inventeerimisandmed olid varem Metsaportaalis nähtavad"
+        : "mida teha, kui inventeerimisandmed puuduvad",
     requiredGroups: [["puudu", "ei ole", "pole"], ["inventuuri", "inventeerimise"], ["tegevusloaga"]],
     actionWords: ["telli", "tellige", "tellida", "tellima", "poordu", "poorduge", "poorduda"],
   });
-  return { claims: [lookup || portal, inventory, inventory && license].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets };
+  return { claims: [lookup || portal, priorHelp, inventory, inventory && license].filter(Boolean), missing: missingFacets.map(({ label }) => label), missingFacets };
 }
 
 export function practicalForestryGuidance(query, visibleDocuments = [], { now = Date.now() } = {}) {
@@ -126,12 +167,13 @@ export function practicalForestryGuidance(query, visibleDocuments = [], { now = 
   const needsProvider = inventory && Number.isInteger(intent.lawEvidenceGroupStart);
   const sources = [];
   for (const source of visibleDocuments) {
+    const inventoryHelp = needsProvider && source?.id === "forest-inventory-previously-visible-data";
     if (source?.sourceTier !== "official" || !sourceCanSupportPublicCitation(source, { now }).eligible
-      || (!intent.serviceDocumentIds.includes(source.id) && !(needsProvider && source._lawSection))) continue;
+      || (!intent.serviceDocumentIds.includes(source.id) && !inventoryHelp && !(needsProvider && source._lawSection))) continue;
     const sentences = permittedSentences(source, now);
     if (sentences.length) sources.push({ source, sentences });
   }
   return beetle
     ? beetleGuidance(sources, /\bmiks\b/u.test(text), /\bkevad\w*\b/u.test(text))
-    : inventoryGuidance(sources, needsProvider, now);
+    : inventoryGuidance(query, sources, needsProvider, now);
 }

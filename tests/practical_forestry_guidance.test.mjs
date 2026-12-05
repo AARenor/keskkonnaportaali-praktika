@@ -48,7 +48,9 @@ test("an inventory lookup is partial without active law, even when a heading and
   };
   const result = practicalForestryGuidance(PARCEL_QUERY, [...sources, unverified]);
   assert.deepEqual(result.claims.map(({ text }) => text), [REGISTRY]);
-  assert.deepEqual(result.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
+  assert.equal(result.missing.length, 1);
+  assert.match(result.missing[0], /inventeerimisandm/iu);
+  assert.doesNotMatch(result.missing[0], /tell/iu);
 });
 
 test("current visible law supplies the licence but not a next step when inventory data is absent", async () => {
@@ -77,11 +79,15 @@ test("current visible law supplies the licence but not a next step when inventor
     ].includes(id));
     const guidance = practicalForestryGuidance(PARCEL_QUERY, sources, { now });
     assert.deepEqual(guidance.claims.map(({ text }) => text), [REGISTRY, INVENTORY, LICENSE]);
-    assert.deepEqual(guidance.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
+    assert.equal(guidance.missing.length, 1);
+    assert.match(guidance.missing[0], /inventeerimisandm/iu);
+    assert.doesNotMatch(guidance.missing[0], /tell/iu);
     const methodOnly = sources.filter(({ id }) => id !== "law-metsaseadus-para11");
     const insufficient = practicalForestryGuidance(PARCEL_QUERY, methodOnly, { now });
     assert.deepEqual(insufficient.claims.map(({ text }) => text), [REGISTRY]);
-    assert.deepEqual(insufficient.missing, ["kellelt puuduva inventuuri tegemist tellida"]);
+    assert.equal(insufficient.missing.length, 1);
+    assert.match(insufficient.missing[0], /inventeerimisandm/iu);
+    assert.doesNotMatch(insufficient.missing[0], /tell/iu);
     const mismatched = sources.map((source) => source.id === "law-metsaseadus-para12"
       ? { ...source, content: `${source.content} Muudetud ärakiri.` }
       : source);
@@ -109,7 +115,8 @@ test("current visible law supplies the licence but not a next step when inventor
     });
     const baseline = await answerWith(sources, () => assert.fail("law definitions are not an action"));
     assert.equal(baseline.answer.eyebrow, "Osaline vastus");
-    assert.match(baseline.clarification, /puuduva inventuuri/u);
+    assert.match(baseline.clarification, /inventeerimisandm/iu);
+    assert.doesNotMatch(baseline.clarification, /tell/iu);
     const enriched = await answerWith([...sources, supplement], async (question, draft, { evidencePack }) => {
       const citation = draft.sources.find(({ id }) => id === supplement.id)?.citation;
       const result = validateGroundedAnswer({

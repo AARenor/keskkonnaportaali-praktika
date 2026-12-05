@@ -734,7 +734,8 @@ function practicalInventoryIntent(query, text, hasParcelScope) {
     || !/\b(?:kust|kus|kuidas)\s+(?:(?:ma|saab|saan)\s+)?(?:vaa[dt]\w*|naen|naha|kontroll\w*|lei\w*|otsi\w*)\b/u.test(subject)) return null;
   const needsNextStep = followup && /\b(?:teha|toimi\w*|tell\w*|korrald\w*|uuenda\w*)\b/u.test(followup)
     && (/\b(?:inventeeri\w*|inventuur\w*|takseer\w*)\b/u.test(followup)
-      || (/\bandm\w*\b/u.test(followup) && /\b(?:pole|puudu\w*|ei ole|ei leia|aegun\w*)\b/u.test(followup)));
+      || (/\b(?:andm\w*|neid|need|nende)\b/u.test(followup)
+        && /\b(?:pole|puudu\w*|ei ole|ei leia|ei nae|ei paista|kadun\w*|aegun\w*)\b/u.test(followup)));
   if (followup && !needsNextStep) return null;
   const intent = resolved("property-forest-data");
   if (needsNextStep) {

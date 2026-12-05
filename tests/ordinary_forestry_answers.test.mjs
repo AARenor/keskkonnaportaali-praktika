@@ -399,7 +399,8 @@ test("a registry link is a cited partial, not an invented parcel lookup or missi
   assert.equal(response.sources[0].url, registry.url);
   assert.equal(response.sources[0].evidenceExcerpt, registryNavigation);
   assert.match(response.clarification, /kuidas registris konkreetset maaüksust otsida/u);
-  assert.match(response.clarification, /kellelt puuduva inventuuri tegemist tellida/u);
+  assert.match(response.clarification, /inventeerimisandm/iu);
+  assert.doesNotMatch(response.clarification, /tell/iu);
 });
 
 test("a route-only item cannot become model evidence", async () => {

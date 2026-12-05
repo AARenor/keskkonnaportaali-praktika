@@ -79,6 +79,83 @@ test("a source about previously visible data cannot prove what to do when data n
   assert.equal(generic.answer, null, "a missing antecedent must not become an unconditional recommendation");
 });
 
+function visibleInventoryResults(query) {
+  const documents = officialServiceCatalogueDocuments();
+  const ranked = rankPublicSearchCandidates(query, documents, { intentDocuments: documents });
+  const items = ranked.slice(0, 12);
+  return { total: ranked.length, items, evidenceCandidates: items };
+}
+
+async function readInventoryAnswer(query, listing) {
+  return searchEnvironmentLive(query, {
+    deadlineAt: Date.now() + 10_000,
+    searchResults: listing,
+    useCache: false,
+    recordSearch: async () => ({ status: "disabled" }),
+    generateAnswer: async () => ({
+      answer: null, acceptedClaims: [], attempt: { status: "degraded", reason: "unavailable" },
+    }),
+  });
+}
+
+function renderedText(result) {
+  return [result.answer.intro, ...(result.answer.parts || []).map((part) => part.text), result.answer.note, result.clarification]
+    .filter(Boolean).join(" ");
+}
+
+function citedFaq(result) {
+  const cited = new Set([...(result.answer.introCitations || []), ...(result.answer.parts || []).flatMap((part) => part.citations)]);
+  return result.sources.find((source) => source.id === faqId && source.url === faqUrl && cited.has(source.citation));
+}
+
+test("an unspecified missing inventory shows the conditional support route and asks about prior visibility", async () => {
+  const query = "Sain metsatüki päranduseks. Kust vaatan, kas selle kohta on kehtivad metsa inventeerimisandmed, ja mida teha, kui andmeid pole?";
+  const listing = visibleInventoryResults(query);
+  assert.ok(listing.items.some((item) => item.id === faqId), "the cited FAQ must actually be on the visible page");
+  const result = await readInventoryAnswer(query, listing);
+  const text = renderedText(result);
+  assert.match(text, /Metsaregistri avalikus vaates[\s\S]*otsida maaüksust/iu);
+  assert.match(text, /varem[\s\S]*nähtud[\s\S]*klienditugi@envir\.ee/iu);
+  assert.match(result.clarification || "", /varem[\s\S]*nähtav/iu);
+  assert.ok(citedFaq(result));
+  assert.doesNotMatch(text, /(?:peab|tuleb)\s+(?:uue?\s+)?inventuur\w*\s+tell/iu);
+});
+
+test("an alternate question about records that disappeared gets the scoped support route", async () => {
+  const query = "Kust leian metsatüki inventeerimisandmed ja kuidas toimida, kui varem nähtud andmed on kadunud?";
+  const listing = visibleInventoryResults(query);
+  assert.ok(listing.items.some((item) => item.id === faqId));
+  const result = await readInventoryAnswer(query, listing);
+  const text = renderedText(result);
+  assert.match(text, /Metsaregistri avalikus vaates[\s\S]*otsida maaüksust/iu);
+  assert.match(text, /varem[\s\S]*nähtud[\s\S]*klienditugi@envir\.ee/iu);
+  assert.ok(citedFaq(result));
+  assert.doesNotMatch(text, /(?:peab|tuleb)\s+(?:uue?\s+)?inventuur\w*\s+tell/iu);
+  assert.doesNotMatch(result.clarification || "", /kas[\s\S]*varem[\s\S]*nähtav/iu);
+});
+
+test("a never-seen record does not inherit advice limited to formerly visible data", async () => {
+  const query = "Kust vaatan oma metsa inventeerimisandmeid ja mida teha, kui neid pole kunagi varem olnud?";
+  const listing = visibleInventoryResults(query);
+  const result = await readInventoryAnswer(query, listing);
+  const text = renderedText(result);
+  assert.match(text, /Metsaregistri avalikus vaates[\s\S]*otsida maaüksust/iu);
+  assert.doesNotMatch(text, /klienditugi@envir\.ee/iu);
+  assert.equal(citedFaq(result), undefined);
+  assert.match(result.clarification || "", /andmeid[\s\S]*varem[\s\S]*olnud/iu);
+  assert.doesNotMatch(text, /(?:peab|tuleb)\s+(?:uue?\s+)?inventuur\w*\s+tell/iu);
+});
+
+test("a nonvisible or withheld FAQ is not used as evidence for the next step", async () => {
+  const query = "Sain metsatüki päranduseks. Kust vaatan, kas selle kohta on kehtivad metsa inventeerimisandmed, ja mida teha, kui andmeid pole?";
+  const listing = visibleInventoryResults(query);
+  const items = listing.items.filter((item) => item.id !== faqId);
+  const result = await readInventoryAnswer(query, { ...listing, items, evidenceCandidates: items });
+  assert.equal(citedFaq(result), undefined);
+  assert.doesNotMatch(renderedText(result), /klienditugi@envir\.ee/iu);
+  assert.ok(result.clarification);
+});
+
 test("no longer is not a comparison but more than remains one", () => {
   const noncomparisons = [
     ["Miks kuusk ei kasva enam soo ääres?", "Kuuse kasv soo ääres on peatunud."],

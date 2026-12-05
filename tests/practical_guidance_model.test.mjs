@@ -152,7 +152,8 @@ test("registry definitions cannot clear a request for what to do when a record i
   const registry = officialServiceCatalogueDocuments().find(({ id }) => id === "forest-register-workflow");
   const baseline = await runGuidanceJob([registry], () => assert.fail("lookup does not prove a remedy"), question);
   assert.equal(baseline.answer.eyebrow, "Osaline vastus");
-  assert.match(baseline.clarification, /puuduva inventuuri tegemist/u);
+  assert.match(baseline.clarification, /inventeerimisandm/iu);
+  assert.doesNotMatch(baseline.clarification, /tell/iu);
   const action = "Kui metsa inventeerimisandmed puuduvad, telli inventuur metsakorraldustööde tegevusloaga ettevõtjalt.";
   const source = complementarySource("all", action);
   const completed = await runGuidanceJob([registry, source], async (query, draft, { evidencePack }) => {
@@ -199,7 +200,8 @@ test("a negative instruction cannot tell the owner where to order missing invent
     }, draft, query, evidencePack));
   }, question);
   assert.ok(result.answer.parts.some(({ text }) => text === notAnAction));
-  assert.match(result.clarification, /puuduva inventuuri tegemist/u);
+  assert.match(result.clarification, /inventeerimisandm/iu);
+  assert.doesNotMatch(result.clarification, /tell/iu);
 });
 
 test("missing, withdrawn or refused completion leaves the same visible deterministic partial", async () => {
