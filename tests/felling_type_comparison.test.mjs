@@ -13,6 +13,7 @@ const renewalTypes = "uuendusraie, mille hulka kuuluvad lage- ja turberaie";
 // Metsaseadus § 28(4) point 2, including the two stand diameter qualifiers.
 const thinningType = "hooldusraie, mille hulka kuuluvad valgustusraie kuni 8-sentimeetrilise keskmise rinnasdiameetriga puistus, harvendusraie 8-sentimeetrilise ja suurema keskmise rinnasdiameetriga puistus ning sanitaarraie";
 const renewalPurpose = "Uuendusraiet tehakse, et võimaldada metsa uuendamist või uuenemist.";
+const lightingPurpose = "puude valgus- ja toitetingimuste parandamiseks ning metsa liigilise koosseisu kujundamiseks (valgustusraie)";
 const thinningPurpose = "metsa väärtuse tõstmiseks, metsa tiheduse ja koosseisu reguleerimiseks ning lähitulevikus väljalangevate puude puidu kasutamise võimaldamiseks (harvendusraie)";
 const clearcutActivity = "Lageraie korral raiutakse raielangilt ühe aasta jooksul raie algusest arvates kõik puud, välja arvatud: 1) seemnepuud ja elujõuline järelkasv; 3) säilikpuud.";
 const xml = `<?xml version="1.0"?><oigusakt>
@@ -23,7 +24,7 @@ const xml = `<?xml version="1.0"?><oigusakt>
 <punkt><kuvatavNr>3)</kuvatavNr><tavatekst>valikraie.</tavatekst></punkt></loige>
 <loige><kuvatavNr>(6)</kuvatavNr><tavatekst>${renewalPurpose}</tavatekst></loige>
 <loige><kuvatavNr>(7)</kuvatavNr><tavatekst>Hooldusraiet tehakse:</tavatekst>
-<punkt><kuvatavNr>1)</kuvatavNr><tavatekst>puude valgus- ja toitetingimuste parandamiseks (valgustusraie);</tavatekst></punkt>
+<punkt><kuvatavNr>1)</kuvatavNr><tavatekst>${lightingPurpose};</tavatekst></punkt>
 <punkt><kuvatavNr>2)</kuvatavNr><tavatekst>${thinningPurpose};</tavatekst></punkt>
 <punkt><kuvatavNr>3)</kuvatavNr><tavatekst>metsa sanitaarse seisundi parandamiseks (sanitaarraie).</tavatekst></punkt></loige></paragrahv>
 <paragrahv id="para29"><kuvatavNr>§ 29.</kuvatavNr><paragrahvPealkiri>Lageraie</paragrahvPealkiri>
@@ -188,6 +189,69 @@ test("a second suitability question gets the conditional rule and an honest miss
   citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
   const draft = await createPortalDraft(query, { deadlineAt: Date.now(), searchResults: { total: 1, items: [raied] } });
   assert.equal(draft.evidence.missingFacets?.[0]?.label, "sobiv raieviis");
+});
+
+const lightFitsPurpose = /Kui eesmärk on .*valgustingimusi, vastab sellele eesmärgile valgustusraie/iu;
+const densityFitsPurpose = /Kui eesmärk on .*tihedust, vastab sellele eesmärgile harvendusraie/iu;
+const comparisonAndFit = "Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib noore puistu hooldamiseks?";
+
+test("stand care purpose is applied to a light problem without deciding what may be cut", async () => {
+  for (const query of [
+    "Väikesed kuused kipuvad kaskede vahele varju jääma. Mis vahe on valgustusraiel ja harvendusraiel ning kumb käib noore metsa hooldamise kohta?",
+    `Tihedalt kasvavad puud varjutavad noori mände. ${comparisonAndFit}`,
+    "Mis vahe on valgustusraiel ja harvendusraiel ning kumb sobib puude valgusolude parandamiseks?",
+  ]) {
+    const response = await search(query, [raied]);
+    citedWitness(response, lightFitsPurpose, raied, lightingPurpose);
+    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+    citedWitness(response, /harvendusraiet.*tiheduse ja koosseisu/iu, raied, thinningPurpose);
+    assert.equal(response.answer.eyebrow, "Osaline vastus", query);
+    assert.match(response.clarification, /keskmist rinnasdiameetrit/iu, query);
+    assert.match(response.clarification, /Täpselt 8 cm on mõlema kirjelduse piir/iu, query);
+    assert.match(response.clarification, /ei kinnita.*raie lubatavust/iu, query);
+  }
+});
+
+test("stand care purpose follows a stated density objective rather than the trees involved", async () => {
+  const response = await search(`Kased varjutavad kuuski. Minu eesmärk on vähendada puistu tihedust. ${comparisonAndFit}`, [raied]);
+  citedWitness(response, densityFitsPurpose, raied, thinningPurpose);
+  citedWitness(response, /valgustusraiet.*valgus/iu, raied, lightingPurpose);
+  assert.doesNotMatch(claims(response).map(({ text }) => text).join(" "), lightFitsPurpose);
+  assert.match(response.clarification, /keskmist rinnasdiameetrit/iu);
+});
+
+test("stand care purpose is not inferred from age, shared goals, negated shade or conflicting measurement", async () => {
+  for (const background of [
+    "Puistu on noor ning seal kasvavad kuused ja kased.",
+    "Eesmärk on kujundada puistu liigilist koosseisu.",
+    "Lehtpuud varjutavad maad, kuid mitte noori okaspuid.",
+    "Soovin parandada valgusolusid ja vähendada puistu tihedust.",
+    "Puistu keskmine rinnasdiameeter on 12 cm. Kased varjutavad kuuski.",
+  ]) {
+    const response = await search(`${background} ${comparisonAndFit}`, [raied]);
+    const text = claims(response).map((claim) => claim.text).join(" ");
+    assert.doesNotMatch(text, lightFitsPurpose, background);
+    assert.doesNotMatch(text, densityFitsPurpose, background);
+    citedWitness(response, /8.sentimeetrilise/iu, raied, thinningType);
+  }
+});
+
+test("stand care purpose needs both visible purpose witnesses and a request about applicability", async () => {
+  const background = "Lehtpuud varjutavad noori okaspuid.";
+  for (const [missing, retained] of [[lightingPurpose, thinningPurpose], [thinningPurpose, lightingPurpose]]) {
+    const partial = { ...raied, content: raied.content.replace(missing, "") };
+    const response = await search(`${background} ${comparisonAndFit}`, [partial]);
+    assert.equal(response.answer.eyebrow, "Osaline vastus");
+    assert.doesNotMatch(claims(response).map(({ text }) => text).join(" "), lightFitsPurpose);
+    const cited = response.sources.find((source) => source.url === raied.url);
+    assert.ok(cited?.evidenceExcerpt.includes(retained));
+    assert.ok(!cited.evidenceExcerpt.includes(missing));
+  }
+  const closed = "Mis vahe on valgustusraiel ja harvendusraiel?";
+  const backgroundAnswer = await search(`${background} ${closed}`, [raied]);
+  const closedAnswer = await search(closed, [raied]);
+  assert.deepEqual(claims(backgroundAnswer), claims(closedAnswer));
+  assert.equal(backgroundAnswer.clarification, null);
 });
 
 test("a stated stand diameter is applied conditionally when the question order is reversed", async () => {

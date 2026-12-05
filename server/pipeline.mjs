@@ -804,6 +804,7 @@ function contextualFellingComparison(query) {
   return parts.length > 1 ? {
     subjects,
     secondary: otherQuestions[0]?.question || "",
+    background: parts.filter((_, partIndex) => partIndex !== index && partIndex !== otherQuestions[0]?.index),
     secondaryFirst: otherQuestions.length > 0 && otherQuestions[0].index < index,
   } : null;
 }
@@ -811,7 +812,8 @@ function contextualFellingComparison(query) {
 function isFellingSuitabilityQuestion(question) {
   const text = normalize(question);
   return /\b(?:kumb\w*|milline|millist)\b/u.test(text)
-    && /\b(?:sob\w*|valida|valiks\w*|eelist\w*|kasut\w*)\b/u.test(text);
+    && (/\b(?:sob\w*|valida|valiks\w*|eelist\w*|kasut\w*)\b/u.test(text)
+      || (/\bkaib\b/u.test(text) && /\bhoold\w*\b/u.test(text) && /\b(?:mets|puistu)\w*\b/u.test(text)));
 }
 
 function measuredStandDiameter(query) {
@@ -821,30 +823,64 @@ function measuredStandDiameter(query) {
   return Number.isFinite(value) && value > 0 ? { value, text: matches[0][1] } : null;
 }
 
-function fellingApplicability(query, secondary, claims, supportedKinds) {
+function fellingApplicability(query, contextual, claims, supportedKinds) {
+  const secondary = normalize(contextual?.secondary || "");
   if (!isFellingSuitabilityQuestion(secondary)
     || /\b(?:kaitseal\w*|hoiuala\w*|sihtkaitse\w*|piirang\w*|loodusreservaat\w*|lubat\w*|tohib|urask\w*|metsapoleng\w*)\b/u.test(normalize(query))
-    || !["maintenance-boundary", "lighting-purpose", "thinning-purpose"].every((kind) => supportedKinds.has(kind))) return "";
+    || !["maintenance-boundary", "lighting-purpose", "thinning-purpose"].every((kind) => supportedKinds.has(kind))) return null;
   const boundary = claims.find((claim) => claim.kind === "maintenance-boundary")?.text || "";
   const limits = /valgustusraie\b[^;]*\bkuni\s+(\d{1,3})-sentimeetrilise[^;]*;\s*harvendusraie\b[^;]*\b(\d{1,3})-sentimeetrilise\s+ja\s+suurema/iu.exec(boundary);
-  if (!limits) return "";
+  if (!limits) return null;
   const lighting = Number(limits[1]);
   const thinning = Number(limits[2]);
   const diameter = measuredStandDiameter(query);
+
+  // Match a stated objective (or a clear lack of light) against the purposes
+  // already witnessed for both practices. Stand age or species cannot select one.
+  const background = contextual.background.map(normalize);
+  const objectives = background.filter((text) => /\b(?:eesmark\w*|eesmaerg\w*|soovin|sooviksin|tahan|tahaksin)\b/u.test(text));
+  if (/\b(?:et|parandamiseks|vahendamiseks|muutmiseks|reguleerimiseks|kujundamiseks)\b/u.test(secondary)) objectives.push(secondary);
+  const goals = objectives.length ? objectives : background;
+  let purposeClaim = null;
+  if (!goals.some((text) => /\b(?:ei|pole|mitte|ega|voi|kas|kui)\b/u.test(text))) {
+    const wantsLight = goals.some((text) =>
+      /\b(?:varjut(?:ab|avad)|varju jaa(?:b|vad|ma|nud)|jaa(?:b|vad|ma|nud)(?: \w+){0,3} varju)\b/u.test(text)
+      || (objectives.length && (/\b(?:rohkem|enam) valgust\b/u.test(text)
+        || (/\bvalgus(?:tingimus|olu)\w*\b/u.test(text) && /\bparanda\w*\b/u.test(text)))));
+    const wantsDensity = objectives.some((text) => /\btihedus\w*\b/u.test(text)
+      && /\b(?:vahenda\w*|reguleeri\w*|muut\w*)\b/u.test(text));
+    if (wantsLight !== wantsDensity) {
+      const witnessed = wantsLight
+        ? /\b(?:valgus ja toitetingimus\w*|valgus(?:tingimus|olu)\w*) parandamiseks\b/u
+        : /\btihedus\w*(?: ja koosseis\w*)? reguleerimiseks\b/u;
+      const [match, other] = claims.filter(({ kind, text }) =>
+        (kind === "lighting-purpose" || kind === "thinning-purpose") && witnessed.test(normalize(text)));
+      const isLighting = match?.kind === "lighting-purpose";
+      if (match && !other && (!diameter || (isLighting ? diameter.value <= lighting : diameter.value >= thinning))) {
+        const type = isLighting ? "valgustusraie" : "harvendusraie";
+        const objective = wantsLight ? "parandada puude valgustingimusi" : "reguleerida puistu tihedust";
+        purposeClaim = { ...match, text: `Kui eesmärk on ${objective}, vastab sellele eesmärgile ${type}. ${match.text}` };
+      }
+    }
+  }
+
   const caveat = "Võrdle ka raie eesmärki ja muid tingimusi; see ei kinnita konkreetse raie lubatavust.";
   if (diameter) {
     const matchesLighting = diameter.value <= lighting;
     const matchesThinning = diameter.value >= thinning;
     if (matchesLighting && matchesThinning) {
-      return `Kui puistu keskmine rinnasdiameeter on ${diameter.text} cm, on see mõlema raieliigi kirjelduse piiril. ${caveat}`;
+      return { purposeClaim, clarification: `Kui puistu keskmine rinnasdiameeter on ${diameter.text} cm, on see mõlema raieliigi kirjelduse piiril. ${caveat}` };
     }
     if (matchesLighting !== matchesThinning) {
       const type = matchesLighting ? "valgustusraie" : "harvendusraie";
-      return `Kui puistu keskmine rinnasdiameeter on ${diameter.text} cm, jääb see ${type} kirjeldatud suurusvahemikku. ${caveat}`;
+      return { purposeClaim, clarification: `Kui puistu keskmine rinnasdiameeter on ${diameter.text} cm, jääb see ${type} kirjeldatud suurusvahemikku. ${caveat}` };
     }
   }
   const overlap = lighting === thinning ? ` Täpselt ${lighting} cm on mõlema kirjelduse piir.` : "";
-  return `Konkreetse puistu sobivuse hindamiseks mõõda puistu keskmist rinnasdiameetrit ja võrdle raie eesmärki. Valgustusraie kirjeldus on kuni ${lighting} cm; harvendusraie kirjeldus on alates ${thinning} cm.${overlap} ${caveat}`;
+  return {
+    purposeClaim,
+    clarification: `Konkreetse puistu sobivuse hindamiseks mõõda puistu keskmist rinnasdiameetrit ja võrdle raie eesmärki. Valgustusraie kirjeldus on kuni ${lighting} cm; harvendusraie kirjeldus on alates ${thinning} cm.${overlap} ${caveat}`,
+  };
 }
 
 function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, { contextual = null } = {}) {
@@ -901,8 +937,9 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
   });
   if (!claims.length) return draft;
   const supportedKinds = new Set(claims.map(({ kind }) => kind));
+  const applicability = secondary && fellingApplicability(query, contextual, claims, supportedKinds);
   const contextGap = secondary
-    ? fellingApplicability(query, secondary, claims, supportedKinds)
+    ? applicability?.clarification
       || (suitability && !/\b(?:kaitseal\w*|hoiuala\w*|sihtkaitse\w*|piirang\w*|lubat\w*|tohib)\b/u.test(normalize(query))
         ? "Konkreetse puistu sobivust ei saa ainult nende mõistete võrdluse põhjal otsustada."
         : componentGap)
@@ -911,6 +948,10 @@ function composeFellingTypeComparison(query, retrievalQuery, subjects, listing, 
   const displayedClaims = supportedKinds.has("maintenance-boundary")
     ? claims.filter(({ kind }) => kind !== "lighting-family" && kind !== "thinning-family")
     : claims;
+  const purpose = applicability?.purposeClaim;
+  if (purpose && claimHasVisibleWitness(purpose.text, pack.roleWitnesses[purpose.kind].passages, purpose.text, query)) {
+    displayedClaims[displayedClaims.findIndex((claim) => claim.kind === purpose.kind)] = purpose;
+  }
   const [intro, ...parts] = displayedClaims;
   const result = attachEvidenceExcerpts({
     ...draft,
