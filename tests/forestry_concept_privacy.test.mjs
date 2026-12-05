@@ -42,6 +42,20 @@ test("generic private forest class is not a named holding", () => {
   }
 });
 
+test("stand care comparisons remain public without exposing named forest management", () => {
+  for (const query of [
+    "Väikesed kuused kipuvad kaskede vahele varju jääma. Mis vahe on valgustusraiel ja harvendusraiel ning kumb käib noore metsa hooldamise kohta?",
+    "Kuidas erinevad valgustusraie ja harvendusraie ning kumb käib vana metsa hooldamise kohta?",
+  ]) {
+    assert.equal(containsPrivatePersonLookup(query), false, query);
+    assert.notEqual(assessSearchQuery(query).reason, "personal-data-lookup", query);
+    assert.equal(minimizePublicProviderQuery(query), query, query);
+    const privateQuery = `${query} Kes korraldab jaan tamme metsa hooldamist?`;
+    assert.equal(containsPrivatePersonLookup(privateQuery), true, privateQuery);
+    assert.equal(minimizePublicProviderQuery(privateQuery), "", privateQuery);
+  }
+});
+
 test("management concepts cannot release a named forest, address or parcel", () => {
   for (const query of [
     "Millised tegurid mõjutavad jaan tamme metsa majandamise majanduslikku elujõulisust?",

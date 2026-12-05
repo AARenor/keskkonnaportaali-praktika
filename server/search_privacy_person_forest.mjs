@@ -50,7 +50,8 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
   // not a two-token possessor ("kumb sobib noorele puistule"). Suppress only
   // this local pair; every other name and private lookup remains in the text.
   const isGenericStandSuitability = /^(?:kumb|milline|millised)$/iu.test(privateScopeWords[forestAssetIndex - 3] || "")
-    && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(precedingForestIdentityFirst)
+    && (/^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(precedingForestIdentityFirst)
+      || /^(?:käib|kaib)$/u.test(precedingForestIdentityFirst))
     && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(precedingForestIdentitySecond);
   // An interrogative concept noun followed by its finite predicate is not a
   // two-word possessor. Limit this to the grammatical pair immediately before
@@ -156,7 +157,8 @@ export function classifyPrivacyPersonForestRules(text, identityText, hasNamedIde
     if (/^(?:era|perekonna|isiklik|naabri|naaber)$/iu.test(first)
       || /^(?:era|perekonna|isiklik|naabri|naaber)$/iu.test(second)) return false;
     const genericStand = /^(?:kumb|milline|millised)$/iu.test(before)
-      && /^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(first)
+      && (/^(?:sobib|sobiks|sobivad|sobiksid)$/iu.test(first)
+        || /^(?:käib|kaib)$/u.test(first))
       && /^(?:noore|vana|keskealise|noorele|vanale|keskealisele)$/iu.test(second);
     const genericConcept = /^(?:milline|millised|milliseid|mis)$/iu.test(before)
       && /^(?:tegur|tasand|põhimõt|pohimot)\p{L}*$/iu.test(first)
