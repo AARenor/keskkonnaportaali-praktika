@@ -6,11 +6,11 @@ import {
   reviewedNavigationCitationSource,
 } from "./search_catalogue.mjs";
 import { ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS } from "./forestry-public.mjs";
-import { asksForImpact, assessEvidence, scoreDocument } from "./search_evidence.mjs";
+import { asksForImpact, assessEvidence, scoreDocument, splitTextSentences } from "./search_evidence.mjs";
 import { forestNavigationRequest, isActionScopedForestNavigationSource, specificQuestionMismatch, wasteFacilitiesNavigationContext } from "./search_navigation_policy.mjs";
 import { isForestRelatedQuery, assessSearchQuery, isPlainDefinitionQuery } from "./search_query_assessment.mjs";
 import { officialCitationUrlEligibility } from "./citation-policy.mjs";
-import { sourceCanSupportPublicCitation } from "./source-registry.mjs";
+import { projectSourceCopy, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import {
   ENGLISH_PERSONAL_LOOKUP_PATTERNS,
@@ -27,6 +27,7 @@ import {
   isBroadTopicDataOverviewQuery,
   normalize,
   queryTerms,
+  textHasQueryRoot,
 } from "./search_query_terms.mjs";
 import { ambiguousBroadDomainGuidanceIds, directDirectoryDocumentIds } from "./search_selectors.mjs";
 import { NO_ANSWER_INTRO } from "./no_answer_message.mjs";
@@ -39,6 +40,54 @@ export { NO_ANSWER_INTRO };
 
 
 
+
+const SNIPPET_LIMIT_CHARS = 320;
+
+// A no-answer card still owes the reader the one or two sentences its sources
+// actually contain about the question. The stored summary is a boilerplate
+// page head, so build a short window from the document's own text around the
+// query roots and project it with the snippet purpose, which the publisher
+// policy may release even when the model-evidence purpose is withheld. A
+// refused projection returns nothing and the source keeps only its link.
+function querySnippet(document, query, now) {
+  const content = typeof document?.content === "string" ? document.content : "";
+  const roots = queryTerms(query);
+  if (!content || !roots.length) return undefined;
+  const sentences = splitTextSentences(content.normalize("NFKC").replace(/\s+/gu, " ").trim())
+    .filter((sentence) => sentence.length >= 20);
+  if (!sentences.length) return undefined;
+  let best = null;
+  for (let start = 0; start < sentences.length; start += 1) {
+    const adjacent = [];
+    for (let index = start; index < Math.min(start + 2, sentences.length); index += 1) {
+      adjacent.push(sentences[index]);
+      const text = adjacent.join(" ");
+      if (text.length > SNIPPET_LIMIT_CHARS) break;
+      const matches = roots.filter((root) => textHasQueryRoot(text, root)).length;
+      if (!best || matches > best.matches || (matches === best.matches && adjacent.length > best.count)) {
+        best = { text, matches, count: adjacent.length };
+      }
+    }
+  }
+  // Sharing only a short generic root ("mets") is not a snippet about the
+  // question: require either a specific root of at least six characters or two
+  // different roots in the same window.
+  const specific = roots.filter((root) => root.length >= 6);
+  const named = Boolean(best) && (specific.some((root) => textHasQueryRoot(best.text, root))
+    || best.matches >= 2);
+  if (!best?.matches || !named || !content.includes(best.text)) return undefined;
+  const projected = projectSourceCopy({
+    ...document, summary: "", excerpt: "", answer: "", evidenceExcerpt: "",
+  }, {
+    purpose: "snippet",
+    now,
+    strict: true,
+    limit: SNIPPET_LIMIT_CHARS,
+    selector: () => best.text,
+  });
+  const text = projected?.permitted ? projected.fields?.content : "";
+  return text || undefined;
+}
 
 export function composeNoAnswerResponse(query) {
   return composeSearchResponse(query, [], { answerable: false, hasRelevantResults: false, total: 0, related: [] });
@@ -81,6 +130,7 @@ export function composeSearchResponse(query, rankedDocuments, options = {}) {
     },
     sources: chosen.map(({ score: _score, semanticScore: _semanticScore, combinedScore: _combinedScore, tags, ...source }) => ({
       ...source,
+      ...(directEvidence ? {} : { summary: querySnippet(source, cleanQuery, Date.now()) || source.summary }),
       tags: (tags || []).slice(0, 5),
     })),
     related: options.related || relatedQueries(cleanQuery, chosen),
