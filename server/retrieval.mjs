@@ -23,11 +23,93 @@ import {
   LISTING_WINDOW_MAX_PAGES,
   pageListingWindow,
 } from "./listing_window.mjs";
+import { CORPUS_PROVENANCE, withUnprovenCorpusProvenance } from "./retrieval_deduplication.mjs";
 import { rankPublicSearchCandidates } from "./retrieval_ranking.mjs";
 import { currentListingEvidencePlan, retainOverviewPlan } from "./retrieval_evidence.mjs";
 import { resultMatchesFilters, mergedFacets, officialDocument, shouldUseLiveDiscovery, parseBoundedSearchInteger } from "./retrieval_listing.mjs";
 
 const retrievalListingWindows = createListingWindowCache();
+const retainedListingBindings = new WeakMap();
+
+function bindRetainedListing(listing, window) {
+  const windowId = listing.windowId;
+  const marker = retrievalListingWindows.windowMarker(windowId, window);
+  if (!marker) return false;
+  retainedListingBindings.set(listing, Object.freeze({ windowId, marker }));
+  return true;
+}
+
+function retainedWindowProbe(windowId, marker) {
+  return () => retrievalListingWindows.hasWindowMarker(windowId, marker);
+}
+
+export function searchListingRetentionProbe(listing) {
+  if (!listing || typeof listing !== "object") return null;
+  const binding = retainedListingBindings.get(listing);
+  if (!binding || binding.windowId !== listing.windowId) return null;
+  const probe = retainedWindowProbe(binding.windowId, binding.marker);
+  return probe() ? probe : null;
+}
+
+function taggedCorpusCandidates(local, fanout) {
+  const origins = new WeakMap();
+  const groups = [
+    { window: local?._corpusWindow, items: local?.rankedWindow },
+    ...(Array.isArray(fanout?.corpusWindows) ? fanout.corpusWindows : []),
+  ];
+  for (const { window, items } of groups) {
+    if (!Array.isArray(window?.ids) || !Array.isArray(window?.indexAllowed)
+      || window.ids.length !== window.indexAllowed.length || !Array.isArray(items)) continue;
+    const byId = new Map(items.filter((item) => item && typeof item === "object").map((item) => [String(item.id), item]));
+    for (let index = 0; index < window.ids.length; index += 1) {
+      const id = String(window.ids[index]);
+      const item = byId.get(`corpus-${id}`) || byId.get(id);
+      if (!id || !item || typeof window.indexAllowed[index] !== "boolean") continue;
+      const known = origins.get(item) || [];
+      if (!known.some((origin) => origin.id === id && origin.indexAllowed === window.indexAllowed[index])) {
+        known.push({ id, indexAllowed: window.indexAllowed[index], item });
+      }
+      origins.set(item, known);
+    }
+  }
+  const tag = (item) => {
+    const known = item && typeof item === "object" ? origins.get(item) : null;
+    return known?.length ? { ...item, [CORPUS_PROVENANCE]: known } : withUnprovenCorpusProvenance(item);
+  };
+  const localItems = local?.rankedWindow || local?.items || [];
+  return {
+    local: Array.isArray(localItems) ? localItems.map(tag) : [],
+    fanout: Array.isArray(fanout?.documents) ? fanout.documents.map(tag) : [],
+  };
+}
+
+function retainedCorpusDependencies(ranked, local, fanout) {
+  const permissions = new Map();
+  const items = [];
+  const seenItems = new Set();
+  let expiresAt = Infinity;
+  for (const candidate of ranked) {
+    for (const origin of candidate?.[CORPUS_PROVENANCE] || []) {
+      if (typeof origin?.id !== "string" || !origin.item || typeof origin.indexAllowed !== "boolean") continue;
+      permissions.set(origin.id, Boolean(permissions.get(origin.id) || origin.indexAllowed));
+      if (!seenItems.has(origin.item)) {
+        seenItems.add(origin.item);
+        items.push(origin.item);
+      }
+      const availableUntil = origin.item._corpusAvailableUntil;
+      if (Number.isFinite(availableUntil)) expiresAt = Math.min(expiresAt, availableUntil);
+      const unavailableAfter = Date.parse(origin.item._sourcePolicy?.directives?.unavailableAfter || "");
+      if (Number.isFinite(unavailableAfter)) expiresAt = Math.min(expiresAt, unavailableAfter);
+    }
+  }
+  const hasCorpusWindow = Boolean(local?._corpusWindow)
+    || (Array.isArray(fanout?.corpusWindows) && fanout.corpusWindows.length > 0);
+  return {
+    window: hasCorpusWindow ? { ids: [...permissions.keys()], indexAllowed: [...permissions.values()] } : null,
+    items,
+    expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined,
+  };
+}
 
 function remaining(deadlineAt, reserve = 0) {
   return Number.isFinite(deadlineAt) ? Math.max(0, deadlineAt - Date.now() - reserve) : 2_500;
@@ -185,6 +267,11 @@ export async function prepareRankedSearchResults(query, {
       currentListingEvidencePlan(cached.listing, candidateQuery, cached.rankedPrefix, appliedFilters.sort),
       appliedFilters.sort,
     );
+    if (!bindRetainedListing(listing, cached)) {
+      return expiredListingWindow({
+        page: safePage, pageSize: safePageSize, filters: appliedFilters, queryRevision: cached.queryRevision,
+      });
+    }
     return listing;
   }
   const fanoutEnabled = process.env.AI_MODE_FANOUT_ENABLED !== "false";
@@ -221,9 +308,8 @@ export async function prepareRankedSearchResults(query, {
       fanoutResult,
     ]);
     throwIfRetrievalClosed(signal, deadlineAt);
-    const localCandidates = local?.rankedWindow || local?.items || [];
-    const fanoutCandidates = Array.isArray(fanout.documents) ? fanout.documents : [];
-    const reviewedCandidates = [...localCandidates, ...fanoutCandidates];
+    const tagged = taggedCorpusCandidates(local, fanout);
+    const reviewedCandidates = [...tagged.local, ...tagged.fanout];
     const ranked = reviewedCandidates.length
       ? rankPublicSearchCandidates(candidateQuery, [...reviewedCandidates, ...directory], {
           sort: appliedFilters.sort,
@@ -283,7 +369,8 @@ export async function prepareRankedSearchResults(query, {
   const fanout = fanoutSettled.status === "fulfilled"
     ? fanoutSettled.value
     : { subqueries: [], documents: [] };
-  const fanoutCandidates = Array.isArray(fanout.documents) ? fanout.documents : [];
+  const tagged = taggedCorpusCandidates(local, fanout);
+  const fanoutCandidates = tagged.fanout;
   const live = officialResults
     .filter((result) => result.status === "fulfilled")
     .flatMap((result) => result.value.documents || [])
@@ -294,8 +381,7 @@ export async function prepareRankedSearchResults(query, {
   enqueueOfficialDiscoveryDocuments(filteredLive, { signal, clientKey });
   // Match and deduplicate the complete candidate set before applying the
   // visible window. The same set supplies both counts and filter facets.
-  const localCandidates = (local.rankedWindow || local.items || [])
-    .filter((document) => resultMatchesFilters(document, appliedFilters));
+  const localCandidates = tagged.local.filter((document) => resultMatchesFilters(document, appliedFilters));
   const ranked = (reviewedRankedPrefix || rankPublicSearchCandidates(candidateQuery, [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], {
     sort: appliedFilters.sort,
     filters: appliedFilters,
@@ -345,25 +431,27 @@ export async function prepareRankedSearchResults(query, {
   };
   const plan = currentListingEvidencePlan(reviewedRankedPrefix, retainedPlanQuery, selected, appliedFilters.sort);
   retainOverviewPlan(listing, retainedPlanQuery, plan, appliedFilters.sort);
+  const dependencies = retainedCorpusDependencies(rankedPrefix, local, fanout);
   if (windowId && listing.queryRevision) {
+    const retainedWindow = {
+      windowId,
+      queryRevision: listing.queryRevision,
+      pageSize: safePageSize,
+      total,
+      corpusWindow: dependencies.window,
+      corpusItems: dependencies.items,
+      corpusStatus: local.status,
+      totalRelation,
+      rankedPrefix,
+      listing,
+    };
     const storedWindow = retrievalListingWindows.setWindow({
       query: windowQuery,
       filters: appliedFilters,
       revision: listing.queryRevision,
       includeContent: true,
-    }, {
-      windowId,
-      queryRevision: listing.queryRevision,
-      pageSize: safePageSize,
-      total,
-      corpusWindow: local._corpusWindow || null,
-      corpusItems: local.rankedWindow || [],
-      corpusStatus: local.status,
-      totalRelation,
-      rankedPrefix,
-      listing,
-    }, { expectedGeneration: retrievalWindowGeneration });
-    if (!storedWindow) {
+    }, retainedWindow, { expectedGeneration: retrievalWindowGeneration, expiresAt: dependencies.expiresAt });
+    if (!storedWindow || !bindRetainedListing(listing, retainedWindow)) {
       listing.windowId = null;
       listing.pageCount = Math.min(1, pageWindow.pageCount);
       listing.hasMore = false;

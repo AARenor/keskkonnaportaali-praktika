@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
+import { corpusListingWindows, invalidateAfterHydrationAttempt } from "../server/corpus_listing_state.mjs";
 import { publicSearchItem } from "../server/corpus_runtime.mjs";
 import { streamListingThenAnswer } from "../server/http-stream.mjs";
 import {
@@ -13,6 +14,7 @@ import {
 import { answerDeadline, progressiveListingBudgetMs, searchDeadline } from "../server/request-budget.mjs";
 import { createSearchJobRun } from "../server/search_job_runner.mjs";
 import { createSearchJobStore } from "../server/search_jobs.mjs";
+import { withUnprovenCorpusProvenance } from "../server/retrieval_deduplication.mjs";
 import { evidenceDocumentsFromListing, projectSearchListingCopy, publicSearchListing } from "../server/retrieval_listing.mjs";
 import { publicResponse } from "../server/search_public_response.mjs";
 import { minimizePublicProviderQuery } from "../server/search_query_privacy.mjs";
@@ -395,6 +397,7 @@ function storeHarness({
   answerSearch,
   answerFollowUp,
   listing,
+  listingRetentionProbe = (value) => value.windowId ? () => true : null,
   kind = "search",
   listingWindow,
   fallbackAnswer,
@@ -412,6 +415,7 @@ function storeHarness({
     clientKey: "client-1",
     acquireSlot: async () => () => undefined,
     listing: listing ?? (async () => ({ ...LISTING })),
+    listingRetentionProbe,
     answerSearch: async (options) => {
       emitted.push(options);
       return answerSearch ? answerSearch(options) : { ...FINAL_ANSWER };
@@ -1177,7 +1181,7 @@ test("the job rechecks a query-selected citation using the minimized owner conte
   }
 });
 
-test("a ranked evidence candidate remains usable when its citation is independently admitted", async () => {
+test("a ranked candidate without a retained window cannot support a public answer", async () => {
   const clock = { now: EXPIRY_T0 };
   const cited = currentJobSource();
   const visible = {
@@ -1185,7 +1189,7 @@ test("a ranked evidence candidate remains usable when its citation is independen
     evidencePolicy: "route-only",
     _answerEvidenceEligible: false,
   };
-  const { store, run } = storeHarness({
+  const { store, run, emitted } = storeHarness({
     now: () => clock.now,
     listing: async () => ({ total: 1, items: [visible], evidenceCandidates: [visible, cited] }),
     answerSearch: async () => currentJobAnswer(cited, clock.now),
@@ -1194,10 +1198,12 @@ test("a ranked evidence candidate remains usable when its citation is independen
   try {
     store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
     const response = await settleJob(store, id, key);
+    assert.equal(response.state, "complete");
+    assert.deepEqual(emitted[0].searchResults.evidenceCandidates, [visible]);
     const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
-    assert.equal(answer.answer.intro, "Metsa uuendamist kirjeldab praegune ametlik allikas.");
-    assert.deepEqual(answer.answer.introCitations, [1]);
-    assert.equal(answer.sources[0].url, cited.url);
+    assert.equal(answer.answer.eyebrow, "Vastust ei leitud");
+    assert.deepEqual(answer.answer.introCitations, []);
+    assert.deepEqual(answer.sources, []);
   } finally {
     await store.close();
   }
@@ -1224,6 +1230,262 @@ test("a cited retained second page source carries its true frozen listing locati
     assert.equal(source.listingRank, 2);
     assert.equal(source.listingPage, 2);
     assert.equal(source.listingWindowId, "synthetic-window");
+  } finally {
+    await store.close();
+  }
+});
+
+function twoPageAnswer(first, second, now) {
+  return publicResponse({
+    query: "mets",
+    answer: {
+      eyebrow: "Allikapõhine kokkuvõte",
+      title: "Mets",
+      intro: MATURITY_TEXT,
+      introCitations: [1],
+      parts: [{ title: "Metsa uuendamine", text: second.summary, citations: [2] }],
+      note: "Üksikasjad pärinevad mõlemast allikast.",
+    },
+    sources: [
+      { ...first, citation: 1, evidenceExcerpt: first.summary },
+      { ...second, citation: 2, evidenceExcerpt: second.summary },
+    ],
+  }, { now, copyNow: now });
+}
+
+for (const loseWindowDuringAnswer of [false, true]) {
+  test(`a retained citation is scoped to its exact window ${loseWindowDuringAnswer ? "at final emission" : "at late poll"}`, async () => {
+    const clock = { now: EXPIRY_T0 };
+    const first = storedJobSource({ now: clock.now });
+    const second = currentJobSource();
+    const listing = {
+      total: 2, page: 1, pageSize: 1, pageCount: 2, windowId: "synthetic-window",
+      queryRevision: "same-revision", items: [first], evidenceCandidates: [first, second],
+    };
+    let retained = true;
+    let projections = 0;
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      listing: async () => listing,
+      listingRetentionProbe: (value) => value === listing ? () => retained : null,
+      answerSearch: async ({ searchResults, onDraft }) => {
+        assert.equal(searchResults, listing, "the usable window must keep its exact source order");
+        const answer = twoPageAnswer(first, second, clock.now);
+        onDraft(answer);
+        if (loseWindowDuringAnswer) retained = false;
+        return answer;
+      },
+      publishListing: (value) => {
+        const published = publicSearchListing(value, { now: clock.now });
+        // A final event can present safe link metadata differently from the
+        // draft. That cannot erase an independent citation position.
+        if (++projections === 3) published.items[0].title = "Metsa korraldamise juhend";
+        return published;
+      },
+    });
+    const { id, key } = jobId(`job-window-${loseWindowDuringAnswer}`);
+    const assertVisibleOnly = ({ result }) => {
+      assert.equal(result.answer.intro, MATURITY_TEXT);
+      assert.deepEqual(result.answer.introCitations, [1]);
+      assert.deepEqual(result.answer.parts, []);
+      assert.equal(result.answer.note, "");
+      assert.deepEqual(result.sources.map(({ url, listingPage }) => [url, listingPage]), [[first.url, undefined]]);
+      assert.doesNotMatch(JSON.stringify(result), /_sourcePolicy|snapshotHash/u);
+    };
+    try {
+      store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+      const response = await settleJob(store, id, key);
+      assert.equal(response.state, "complete");
+      const [ordinary, draft, final] = response.events;
+      assert.equal(ordinary.event.searchResults.items[0].url, first.url);
+      if (loseWindowDuringAnswer) {
+        assertVisibleOnly(final.event);
+      } else {
+        for (const { event } of [draft, final]) {
+          assert.deepEqual(event.result.sources.map(({ listingRank, listingPage }) => [listingRank, listingPage]), [[1, 1], [2, 2]]);
+          assert.equal(event.result.sources[1].listingWindowId, ordinary.event.searchResults.windowId);
+          assert.deepEqual(event.result.answer.parts[0].citations, [2]);
+        }
+      }
+
+      retained = false;
+      const replay = store.poll({ id, key, after: ordinary.seq }).body;
+      assert.deepEqual(replay.events.map(({ seq }) => seq), [draft.seq, final.seq]);
+      for (const { event } of replay.events) assertVisibleOnly(event);
+    } finally {
+      await store.close();
+    }
+  });
+}
+
+test("unproven off-page corpus provenance cannot remove independent citations", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const first = storedJobSource({ now: clock.now });
+  const uncertain = withUnprovenCorpusProvenance(storedJobSource({
+    now: clock.now, id: "18468",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/kasvukoht",
+    title: "Metsakasvukoht",
+    summary: "Kasvukohatüüp kirjeldab seda, millistes tingimustes mets kasvab.",
+  }));
+  const third = currentJobSource();
+  const ranked = [first, uncertain, third];
+  const card = publicResponse({
+    query: "mets",
+    answer: {
+      eyebrow: "Allikapõhine kokkuvõte",
+      title: "Mets",
+      intro: first.summary,
+      introCitations: [1],
+      parts: [
+        { title: "Kasvukoht", text: uncertain.summary, citations: [2] },
+        { title: "Uuendamine", text: third.summary, citations: [3] },
+      ],
+      note: "",
+    },
+    sources: ranked.map((source, index) => ({ ...source, citation: index + 1, evidenceExcerpt: source.summary })),
+  }, { now: clock.now, copyNow: clock.now });
+
+  for (const [page, expected] of [[1, [1, 3]], [2, [1, 2, 3]]]) {
+    let retained = true;
+    const listing = {
+      total: 3, page, pageSize: 1, pageCount: 3, windowId: "mixed-provenance",
+      queryRevision: "same-revision", items: [ranked[page - 1]], evidenceCandidates: ranked,
+    };
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      scope: { page, pageSize: 1 },
+      listing: async () => listing,
+      listingRetentionProbe: (value) => value === listing ? () => retained : null,
+      answerSearch: async () => card,
+    });
+    const { id, key } = jobId(`job-mixed-provenance-page-${page}`);
+    try {
+      store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+      const { events: [ordinary, final] } = await settleJob(store, id, key);
+      assert.deepEqual(final.event.result.sources.map((source) => source.citation), expected);
+      assert.deepEqual(final.event.result.sources.map((source) => source.listingRank), expected);
+      assert.deepEqual(final.event.result.answer.parts.flatMap((part) => part.citations), expected.slice(1));
+
+      retained = false;
+      const { result } = store.poll({ id, key, after: ordinary.seq }).body.events[0].event;
+      assert.deepEqual(result.sources.map((source) => source.citation), [page]);
+      assert.equal(result.sources[0].listingRank, undefined);
+      assert.deepEqual(result.answer.introCitations, page === 1 ? [1] : []);
+      assert.deepEqual(result.answer.parts.flatMap((part) => part.citations), page === 1 ? [] : [2]);
+    } finally {
+      await store.close();
+    }
+  }
+});
+
+test("a finished job replays its derived-page citation without the derived view", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const first = storedJobSource({ now: clock.now });
+  const second = currentJobSource();
+  let derived = {
+    total: 2, page: 2, pageSize: 1, pageCount: 2, windowId: "derived-window",
+    queryRevision: "safe-revision", items: [first], evidenceCandidates: [second, first],
+  };
+  const marker = Object.freeze({});
+  let retainedMarker = marker;
+  const isMarkerRetained = (candidate) => retainedMarker === candidate;
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { page: 2, pageSize: 1 },
+    listing: async () => derived,
+    listingRetentionProbe: (value) => value === derived ? isMarkerRetained.bind(null, marker) : null,
+    answerSearch: async () => twoPageAnswer(first, second, clock.now),
+  });
+  const { id, key } = jobId("job-derived-page-marker");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const [ordinary, final] = response.events;
+    assert.deepEqual(final.event.result.sources.map((source) => source.listingRank), [2, 1]);
+
+    derived = null;
+    const pollAnswer = () => store.poll({ id, key, after: ordinary.seq }).body.events[0].event.result;
+    assert.deepEqual(pollAnswer().answer.parts[0]?.citations, [2]);
+
+    retainedMarker = Object.freeze({});
+    const afterEviction = pollAnswer();
+    assert.equal(afterEviction.answer.intro, MATURITY_TEXT);
+    assert.deepEqual(afterEviction.answer.introCitations, [1]);
+    assert.deepEqual(afterEviction.answer.parts, []);
+    assert.deepEqual(afterEviction.sources.map((source) => source.url), [first.url]);
+  } finally {
+    await store.close();
+  }
+});
+
+for (const [label, invalidation] of [
+  ["confirmed", { rowCount: 1, possiblyRevoked: true }],
+  ["ambiguous", { rowCount: 1 }],
+]) {
+  test(`a ${label} policy epoch change withdraws already stored first-page text`, async () => {
+    const clock = { now: EXPIRY_T0 };
+    const source = storedJobSource({ now: clock.now });
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      listing: async () => ({ total: 1, items: [source] }),
+      answerSearch: async ({ onDraft }) => {
+        const answer = maturityAnswer(source, clock.now);
+        onDraft(answer);
+        return answer;
+      },
+    });
+    const { id, key } = jobId(`job-first-page-policy-${label}`);
+    try {
+      store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+      const before = await settleJob(store, id, key);
+      assert.deepEqual(before.events.map(({ event }) => event.type), ["results", "draft", "answer"]);
+      assert.equal(before.events[0].event.searchResults.items[0].summary, MATURITY_TEXT);
+      for (const { event } of before.events.slice(1)) assert.deepEqual(event.result.answer.introCitations, [1]);
+
+      invalidateAfterHydrationAttempt({ rowCount: 1, possiblyRevoked: false });
+      assert.deepEqual(store.poll({ id, key, after: 0 }).body.events, before.events);
+      corpusListingWindows.clear();
+      assert.deepEqual(store.poll({ id, key, after: 0 }).body.events, before.events);
+
+      invalidateAfterHydrationAttempt(invalidation);
+      const after = store.poll({ id, key, after: 0 }).body;
+      assert.deepEqual(after.events.map(({ seq }) => seq), before.events.map(({ seq }) => seq));
+      assert.equal(after.events[0].event.searchResults.items[0].url, MATURITY_URL);
+      assert.equal(after.events[0].event.searchResults.items[0].summary, "");
+      for (const { event } of after.events.slice(1)) {
+        assert.equal(event.result.answer.eyebrow, "Allikas ei ole enam avaldatav");
+        assert.deepEqual(event.result.answer.introCitations, []);
+        assert.equal(event.result.sources[0].url, MATURITY_URL);
+      }
+      assert.doesNotMatch(JSON.stringify(after), /Raieküps mets on puistu/u);
+    } finally {
+      await store.close();
+    }
+  });
+}
+
+test("a policy epoch change during retrieval cannot supply answer evidence", async () => {
+  const clock = { now: EXPIRY_T0 };
+  const source = storedJobSource({ now: clock.now });
+  const { store, run, emitted } = storeHarness({
+    now: () => clock.now,
+    listing: async () => {
+      invalidateAfterHydrationAttempt({ rowCount: 1, possiblyRevoked: true });
+      return { total: 1, items: [source], evidenceCandidates: [source] };
+    },
+    answerSearch: async () => maturityAnswer(source, clock.now),
+  });
+  const { id, key } = jobId("job-policy-during-retrieval");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    assert.deepEqual(emitted[0].searchResults.items, []);
+    assert.deepEqual(emitted[0].searchResults.evidenceCandidates, []);
+    const [ordinary, final] = response.events.map(({ event }) => event);
+    assert.equal(ordinary.searchResults.items[0].url, MATURITY_URL);
+    assert.equal(ordinary.searchResults.items[0].summary, "");
+    assert.deepEqual(final.result.answer.introCitations, []);
+    assert.doesNotMatch(JSON.stringify(response), /Raieküps mets on puistu/u);
   } finally {
     await store.close();
   }
@@ -1258,7 +1520,7 @@ test("a supplementary first page does not hide a proven official second page loc
   }
 });
 
-test("locations are withheld for a mismatched prefix or a fourth page", async () => {
+test("a mismatched prefix or a fourth page cannot support a public citation", async () => {
   const clock = { now: EXPIRY_T0 };
   const cited = currentJobSource();
   const first = storedJobSource({ now: clock.now });
@@ -1279,10 +1541,9 @@ test("locations are withheld for a mismatched prefix or a fourth page", async ()
     try {
       store.start({ id, key, kind: "search", payload: { q: "mets" }, clientKey: "client-1", run });
       const response = await settleJob(store, id, key);
-      const source = response.events.find((entry) => entry.event.type === "answer").event.result.sources[0];
-      assert.equal(source.listingRank, undefined);
-      assert.equal(source.listingPage, undefined);
-      assert.equal(source.listingWindowId, undefined);
+      const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+      assert.deepEqual(answer.answer.introCitations, []);
+      assert.deepEqual(answer.sources, []);
     } finally {
       await store.close();
     }
@@ -1999,6 +2260,141 @@ test("a listing whose events cannot fit beside their replacement keeps every lin
       /expiresAt|expiry|fallback|unavailable|_sourcePolicy|_contentHash/u,
       "no expiry metadata or witness may reach the reader",
     );
+  } finally {
+    await store.close();
+  }
+});
+
+test("uncited no-answer sources use their own snippet permission, not expired citation freshness", async () => {
+  const clock = { now: Date.now() };
+  const stale = storedJobSource({
+    now: clock.now - 8 * 24 * 60 * 60 * 1_000,
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/noorte-puude-hooldus",
+    summary: "Metsa hoolduse kohta on avaldatud üldine ametlik selgitus.",
+  });
+  const current = storedJobSource({
+    now: clock.now,
+    id: "18468",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/uuenemise-tingimused",
+    summary: "Metsa uuenemise kohta on avaldatud teine ametlik selgitus.",
+  });
+  const forbidden = storedJobSource({
+    now: clock.now,
+    id: "18469",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/piiratud-juhis",
+    summary: "PIIRATUD_LOODUS_ALLIKAS",
+    headerInstances: ["nosnippet"],
+  });
+  assert.equal(sourceCanSupportPublicCitation(stale, { now: clock.now }).eligible, false);
+  assert.equal(projectSearchListingCopy(stale, clock.now).permitted, true);
+  assert.equal(projectSearchListingCopy(forbidden, clock.now).permitted, false);
+  const query = "Kelle poole pöörduda metsakasvatuse nõu küsimiseks?";
+  const message = "Meil ei ole sellele küsimusele vastust. Meie allikatest ei leidnud me selget ja usaldusväärset vastust.";
+  const card = publicResponse({
+    query,
+    answer: { eyebrow: "Vastust ei leitud", title: query, intro: message, introCitations: [], parts: [], note: "" },
+    sources: [stale, current, forbidden].map((source, index) => ({ ...source, citation: index + 1 })),
+  }, { now: clock.now, copyNow: clock.now });
+  assert.equal(card.answer.eyebrow, "Vastust ei leitud");
+  assert.equal(card.sources.filter((source) => source.summary).length, 2);
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: query, retrievalQuery: query },
+    listing: async () => ({ total: 3, items: [stale, current, forbidden] }),
+    answerSearch: async () => card,
+  });
+  const { id, key } = jobId("job-uncited-no-answer-pages");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: query }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.eyebrow, "Vastust ei leitud");
+    assert.equal(answer.answer.intro, message);
+    assert.deepEqual(answer.answer.introCitations, []);
+    assert.equal(answer.sources.filter((source) => source.summary).length, 2);
+    assert.ok(answer.searchResults.items[0].summary, "the publisher still permits the old page snippet");
+    assert.ok(answer.searchResults.items[1].summary, "a current independent snippet stays visible");
+    assert.equal(answer.searchResults.items[2].summary, "", "a nosnippet source stays restricted");
+    assert.doesNotMatch(JSON.stringify(response), /PIIRATUD_LOODUS_ALLIKAS/u);
+  } finally {
+    await store.close();
+  }
+});
+
+test("uncited no-answer expiry stays truthful while an expired cited claim is withdrawn", async () => {
+  for (const cited of [false, true]) {
+    const clock = { now: Date.now() };
+    const expiresAt = Math.ceil(clock.now / 1_000) * 1_000 + 10_000;
+    const source = storedJobSource({ now: clock.now, headerInstances: [`unavailable_after: ${new Date(expiresAt).toISOString()}`] });
+    const query = "Kust leian ametliku metsanduse juhise?";
+    const message = "Meil ei ole sellele küsimusele vastust. Meie allikatest ei leidnud me selget ja usaldusväärset vastust.";
+    const card = cited ? maturityAnswer(source, clock.now) : publicResponse({
+      query,
+      answer: { eyebrow: "Vastust ei leitud", title: query, intro: message, introCitations: [], parts: [], note: "" },
+      sources: [{ ...source, citation: 1 }],
+    }, { now: clock.now, copyNow: clock.now });
+    const { store, run } = storeHarness({
+      now: () => clock.now,
+      scope: { question: query, retrievalQuery: query },
+      listing: async () => ({ total: 1, items: [source] }),
+      answerSearch: async () => card,
+    });
+    const { id, key } = jobId(`job-uncited-expiry-${cited ? "cited" : "no-answer"}`);
+    try {
+      store.start({ id, key, kind: "search", payload: { q: query }, clientKey: "client-1", run });
+      const fresh = await settleJob(store, id, key);
+      assert.equal(fresh.events.find((entry) => entry.event.type === "answer").event.result.answer.eyebrow,
+        cited ? "Allikapõhine kokkuvõte" : "Vastust ei leitud");
+      clock.now = expiresAt;
+      const replay = store.poll({ id, key, after: 0 }).body;
+      const answer = replay.events.find((entry) => entry.event.type === "answer").event.result;
+      assert.equal(answer.answer.eyebrow, cited ? "Allikas ei ole enam avaldatav" : "Vastust ei leitud");
+      assert.deepEqual(answer.answer.introCitations, []);
+      assert.equal(answer.sources[0].summary, undefined);
+      assert.equal(answer.searchResults.items[0].summary, "");
+      assert.doesNotMatch(JSON.stringify(replay), /_sourcePolicy|source_policy|_contentHash/u);
+    } finally {
+      await store.close();
+    }
+  }
+});
+
+test("uncited no-answer fixes retain an independently cited answer and refuse missing rights", async () => {
+  const clock = { now: Date.now() };
+  const current = storedJobSource({ now: clock.now });
+  const stale = storedJobSource({
+    now: clock.now - 8 * 24 * 60 * 60 * 1_000,
+    id: "18468",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/noorte-puude-hooldus",
+    summary: "Metsa hoolduse kohta on avaldatud üldine ametlik selgitus.",
+  });
+  const forbidden = storedJobSource({
+    now: clock.now,
+    id: "18469",
+    url: "https://www.keskkonnaportaal.ee/et/teemad/mets/piiratud-juhis",
+    summary: "PIIRATUD_LOODUS_ALLIKAS",
+    headerInstances: ["nosnippet"],
+  });
+  const denied = maturityAnswer(forbidden, clock.now);
+  assert.deepEqual(denied.answer.introCitations, []);
+  assert.doesNotMatch(JSON.stringify(denied), /PIIRATUD_LOODUS_ALLIKAS|küpsusvanuseni/u);
+  const { store, run } = storeHarness({
+    now: () => clock.now,
+    scope: { question: MATURITY_QUERY, retrievalQuery: MATURITY_QUERY },
+    listing: async () => ({ total: 3, items: [current, stale, forbidden] }),
+    answerSearch: async () => maturityAnswer(current, clock.now),
+  });
+  const { id, key } = jobId("job-uncited-valid-alternative");
+  try {
+    store.start({ id, key, kind: "search", payload: { q: MATURITY_QUERY }, clientKey: "client-1", run });
+    const response = await settleJob(store, id, key);
+    const answer = response.events.find((entry) => entry.event.type === "answer").event.result;
+    assert.equal(answer.answer.intro, MATURITY_TEXT);
+    assert.deepEqual(answer.answer.introCitations, [1]);
+    assert.equal(answer.sources[0].url, current.url);
+    assert.ok(answer.searchResults.items[1].summary, "an independently permitted stale-page snippet remains visible");
+    assert.equal(answer.searchResults.items[2].summary, "", "a source with no snippet rights remains links-only");
+    assert.doesNotMatch(JSON.stringify(response), /PIIRATUD_LOODUS_ALLIKAS|_sourcePolicy|source_policy/u);
   } finally {
     await store.close();
   }

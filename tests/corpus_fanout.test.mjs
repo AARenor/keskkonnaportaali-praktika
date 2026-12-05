@@ -92,6 +92,35 @@ test("searchCorpusFanout deduplicates documents from overlapping ranked windows"
   assert.equal(new Set(result.documents.map((document) => document.url)).size, 2);
 });
 
+test("fanout retains each original corpus window before deduplication including shared primary", async () => {
+  const first = { id: "corpus-1", url: "https://example.ee/mets", title: "Mets" };
+  const second = { id: "corpus-2", url: "https://example.ee/raie", title: "Raie" };
+  const primaryItems = [first];
+  const secondItems = [first, second];
+  const primaryWindow = { ids: ["1"] };
+  const secondWindow = { ids: ["1", "2"] };
+  const result = await searchCorpusFanout("metsa ülevaade", {
+    primarySearch: {
+      query: "metsa ülevaade",
+      options: primaryOptions(),
+      result: Promise.resolve({
+        status: "ready", totalRelation: "eq", appliedFilters: {},
+        _corpusWindow: primaryWindow, rankedWindow: primaryItems,
+      }),
+    },
+    searchCorpusImpl: async (subquery) => subquery === "eesti metsamaa pindala smi"
+      ? { status: "ready", _corpusWindow: secondWindow, rankedWindow: secondItems }
+      : { status: "ready", items: [second] },
+  });
+  assert.deepEqual(result.documents, [first, second]);
+  assert.deepEqual(result.corpusWindows, [
+    { window: primaryWindow, items: primaryItems },
+    { window: secondWindow, items: secondItems },
+  ]);
+  assert.strictEqual(result.corpusWindows[0].items, primaryItems);
+  assert.strictEqual(result.corpusWindows[1].items, secondItems);
+});
+
 test("fanout reuses a complete primary window only for the identical subquery", async () => {
   const primaryDocument = { id: "primary", url: "https://example.ee/mets", title: "Mets" };
   const otherDocument = { id: "other", url: "https://example.ee/raie", title: "Raie" };

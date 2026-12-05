@@ -45,7 +45,7 @@ import {
   parsePublicSearchFilters,
   publicSearchListing,
 } from "./retrieval_listing.mjs";
-import { prepareRankedSearchResults } from "./retrieval.mjs";
+import { prepareRankedSearchResults, searchListingRetentionProbe } from "./retrieval.mjs";
 import {
   assessSameOriginBrowserRequest,
   assessSameOriginJsonRequest,
@@ -1209,6 +1209,7 @@ function jobRunFor(kind, parsed, clientKey) {
       parsed.retrievalQuery,
       { page, pageSize, filters, deadlineAt, signal, clientKey },
     ),
+    listingRetentionProbe: searchListingRetentionProbe,
     answerSearch: (options) => searchEnvironmentLive(parsed.question, options),
     answerFollowUp: (options) => composeFollowUpResult({
       question: parsed.question,

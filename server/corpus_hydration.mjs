@@ -14,7 +14,8 @@ import {
 } from "./corpus_document_parsing.mjs";
 import { sourceResourceKey, SOURCE_IDENTITY_VERSION } from "./source-identity.mjs";
 import { observeSourcePolicy } from "./source_policy.mjs";
-import { corpusListingWindows } from "./corpus_listing_state.mjs";
+import { sourcePermissionChange } from "./source_policy_transition.mjs";
+import { corpusListingWindows, invalidateAfterHydrationAttempt } from "./corpus_listing_state.mjs";
 import {
   APPROVED_PAGE_REFRESH_DAYS,
   CORPUS_MAX_BYTES,
@@ -31,6 +32,44 @@ import {
   MAX_FETCH_BYTES,
   portalRobotsRedirectGate,
 } from "./corpus_fetch.mjs";
+
+async function priorHydrationPolicy(client, url) {
+  const result = await client.query(`
+    SELECT document.source_key, document.metadata, document.body_index_allowed,
+           document.is_available, (document.content <> '' OR document.summary <> '') AS has_copy,
+           ${corpusPolicyWitnessSql("document")} AS policy_valid
+    FROM practice_corpus_documents AS document
+    WHERE document.canonical_url = $1
+    FOR UPDATE
+  `, [url]);
+  return result.rows[0] || null;
+}
+
+
+function invalidateAfterHydrationChange(change, forcePager = false) {
+  if (change === "policy") corpusListingWindows.clear({ sourcePolicyChanged: true });
+  else if (forcePager || change === "pager") corpusListingWindows.clear();
+  else corpusListingWindows.clearFreshness();
+}
+
+async function persistHydrationRestriction(client, url, sql, parameters) {
+  const outcome = await withCorpusCapacityTransaction(client, async () => {
+    const previous = await priorHydrationPolicy(client, url);
+    if (!previous) return { changed: false, change: "none" };
+    const result = await client.query(sql, parameters);
+    return {
+      changed: result.rowCount > 0,
+      change: sourcePermissionChange(previous, null, false),
+    };
+  });
+  if (outcome.changed) invalidateAfterHydrationChange(outcome.change, true);
+  return outcome.changed;
+}
+
+// The denial and its retry marker commit together. Do not mark the same
+// attempt again, which could mistake the new denied policy for an old copy.
+const HYDRATION_RESTRICTION_STORED = Symbol("hydration-restriction-stored");
+
 
 export async function persistHydratedCorpusDocument(
   client,
@@ -53,8 +92,13 @@ export async function persistHydratedCorpusDocument(
   try {
     await client.query("SET LOCAL statement_timeout = '10000ms'");
     await client.query("SELECT pg_advisory_xact_lock(hashtext('practice-corpus-retention-capacity'))");
+    const previous = await priorHydrationPolicy(client, url);
+    if (!previous) {
+      await client.query("COMMIT");
+      return false;
+    }
     const updated = await client.query(`
-      UPDATE practice_corpus_documents
+      UPDATE practice_corpus_documents AS document
       SET title = CASE WHEN $2 <> '' THEN $2 ELSE title END,
           source_key = 'official-page-hydration',
           summary = LEFT($3, 500),
@@ -79,7 +123,8 @@ export async function persistHydratedCorpusDocument(
           last_seen_run = COALESCE($6::BIGINT, last_seen_run),
           is_available = TRUE
       WHERE canonical_url = $1
-      RETURNING id
+      RETURNING document.id, document.metadata->'source_policy' AS next_policy,
+                ${corpusPolicyWitnessSql("document")} AS next_policy_valid
     `, [url, title, content, contentHash, JSON.stringify({
       ...(typeof metadata === "string" ? JSON.parse(metadata) : metadata),
       sourceResourceKey: sourceResourceKey(url),
@@ -99,8 +144,11 @@ export async function persistHydratedCorpusDocument(
       await client.query("ROLLBACK");
       return false;
     }
+    const change = sourcePermissionChange(
+      previous, updated.rows[0].next_policy, updated.rows[0].next_policy_valid,
+    );
     await client.query("COMMIT");
-    corpusListingWindows.clearFreshness();
+    invalidateAfterHydrationChange(change);
     return true;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -110,13 +158,45 @@ export async function persistHydratedCorpusDocument(
 
 export async function recordCorpusHydrationAttempt(client, urls = [], metadata = {}, options = {}) {
   const candidates = [...new Set(urls.map((url) => String(url || "")).filter(Boolean))];
-  if (!candidates.length) return { rowCount: 0 };
-  return withCorpusCapacityTransaction(client, () => client.query(`
-    UPDATE practice_corpus_documents
-    SET fetched_at = NOW(),
-        metadata = metadata || jsonb_build_object('hydration_attempted_at', NOW()) || $2::JSONB
-    WHERE canonical_url = ANY($1::TEXT[])
+  if (!candidates.length) return { rowCount: 0, possiblyRevoked: false };
+  // Classify and lock the old row in the same transaction as the attempt.
+  // Unwitnessed legacy text is never admitted evidence; a policy, unknown
+  // metadata, a stored permission or a reviewed seed must fail closed.
+  const result = await withCorpusCapacityTransaction(client, () => client.query(`
+    WITH affected AS MATERIALIZED (
+      SELECT id,
+             (source_key = 'reviewed-catalogue-source'
+               OR body_index_allowed IS TRUE
+               OR jsonb_typeof(metadata) IS DISTINCT FROM 'object'
+               OR metadata ? 'source_policy'
+               OR jsonb_typeof($2::JSONB) IS DISTINCT FROM 'object'
+               OR ($2::JSONB - 'pdf_status') <> '{}'::JSONB) AS possibly_revoked
+      FROM practice_corpus_documents
+      WHERE canonical_url = ANY($1::TEXT[])
+      FOR UPDATE
+    ), updated AS (
+      UPDATE practice_corpus_documents AS document
+      SET fetched_at = NOW(),
+          metadata = document.metadata || jsonb_build_object('hydration_attempted_at', NOW()) || $2::JSONB
+      FROM affected
+      WHERE document.id = affected.id
+      RETURNING affected.possibly_revoked
+    )
+    SELECT COUNT(*)::INTEGER AS row_count,
+           COALESCE(BOOL_OR(possibly_revoked), FALSE) AS possibly_revoked
+    FROM updated
   `, [candidates, JSON.stringify(metadata)]), options);
+  if (typeof result === "symbol" && options.lockMode === "try") {
+    return { rowCount: 0, possiblyRevoked: false };
+  }
+  const row = result?.rows?.[0];
+  if (!row || !Number.isInteger(row.row_count) || typeof row.possibly_revoked !== "boolean") {
+    throw new Error("Invalid corpus hydration attempt result");
+  }
+  return {
+    rowCount: row.row_count,
+    possiblyRevoked: row.possibly_revoked,
+  };
 }
 
 export function corpusHydrationCandidates(urls = []) {
@@ -604,11 +684,11 @@ export async function hydratePdfUrls(client, urls, runId, {
         addCorpusFailure(errorCategories, pdfFailureCategory(result.status));
         // A failed or refused read is an attempt, so the older body keeps its
         // bytes but loses the match with its policy and stops being evidence.
-        await recordCorpusHydrationAttempt(client, [url], { pdf_status: result.status });
-        corpusListingWindows.clear();
+        const attempt = await recordCorpusHydrationAttempt(client, [url], { pdf_status: result.status });
+        invalidateAfterHydrationAttempt(attempt);
       } else if (result.policy?.directives?.noindex) {
         skipped += 1;
-        await withCorpusCapacityTransaction(client, () => client.query(`
+        await persistHydrationRestriction(client, url, `
           UPDATE practice_corpus_documents
           SET content = '', content_hash = $2, is_available = FALSE,
               fetched_at = $4::TIMESTAMPTZ,
@@ -623,8 +703,7 @@ export async function hydratePdfUrls(client, urls, runId, {
             source_policy: result.policy,
           }),
           result.document.observedAt,
-        ]));
-        corpusListingWindows.clear();
+        ]);
       } else {
         const stored = await persistHydratedCorpusDocument(client, {
           url,
@@ -703,7 +782,7 @@ export async function hydrateUrls(client, urls, runId, { limit = 0, concurrency 
         headerInstances: response.robotsTags,
       });
       if (policy.directives.noindex) {
-        await serializeDatabaseMutation(() => withCorpusCapacityTransaction(client, () => client.query(`
+        const stored = await serializeDatabaseMutation(() => persistHydrationRestriction(client, url, `
           UPDATE practice_corpus_documents
           SET content = '', content_hash = $2, is_available = FALSE, fetched_at = $4::TIMESTAMPTZ,
               metadata = metadata || $3::JSONB
@@ -711,16 +790,15 @@ export async function hydrateUrls(client, urls, runId, { limit = 0, concurrency 
         `, [
           url,
           hash(JSON.stringify([url, "robots-noindex"])),
-          JSON.stringify({ robots_noindex: true, source_policy: policy }),
+          JSON.stringify({ robots_noindex: true, hydration_attempted_at: observedAt, source_policy: policy }),
           observedAt,
-        ])));
-        corpusListingWindows.clear();
-        return false;
+        ]));
+        return stored ? HYDRATION_RESTRICTION_STORED : false;
       }
       if (!policy.use.retainBody) {
         // noarchive: the page stays discoverable, but no copy of its body is
         // kept, so there is nothing here that could be quoted later.
-        await serializeDatabaseMutation(() => withCorpusCapacityTransaction(client, () => client.query(`
+        const stored = await serializeDatabaseMutation(() => persistHydrationRestriction(client, url, `
           UPDATE practice_corpus_documents
           SET content = '', summary = '', content_hash = $2, is_available = TRUE,
               fetched_at = $4::TIMESTAMPTZ,
@@ -729,11 +807,10 @@ export async function hydrateUrls(client, urls, runId, { limit = 0, concurrency 
         `, [
           url,
           hash(JSON.stringify([url, "no-retained-body"])),
-          JSON.stringify({ hydrated: true, retained: false, source_policy: policy }),
+          JSON.stringify({ hydrated: true, retained: false, hydration_attempted_at: observedAt, source_policy: policy }),
           observedAt,
-        ])));
-        corpusListingWindows.clear();
-        return false;
+        ]));
+        return stored ? HYDRATION_RESTRICTION_STORED : false;
       }
       if (extracted.content.length < 80) return false;
       return serializeDatabaseMutation(() => persistHydratedCorpusDocument(client, {
@@ -754,8 +831,8 @@ export async function hydrateUrls(client, urls, runId, { limit = 0, concurrency 
         runId,
       }));
     }));
-    hydrated += results.filter((result) => result.status === "fulfilled" && result.value).length;
-    skipped += results.filter((result) => result.status === "fulfilled" && !result.value).length;
+    hydrated += results.filter((result) => result.status === "fulfilled" && result.value === true).length;
+    skipped += results.filter((result) => result.status === "fulfilled" && result.value !== true).length;
     errors += results.filter((result) => result.status === "rejected").length;
     for (const result of results) {
       if (result.status === "rejected") {
@@ -763,11 +840,12 @@ export async function hydrateUrls(client, urls, runId, { limit = 0, concurrency 
       }
     }
     const notHydrated = results.flatMap((result, index) => (
-      result.status === "fulfilled" && result.value ? [] : [batch[index]]
+      result.status === "fulfilled" && (result.value === true || result.value === HYDRATION_RESTRICTION_STORED)
+        ? [] : [batch[index]]
     ));
     if (notHydrated.length) {
-      await recordCorpusHydrationAttempt(client, notHydrated);
-      corpusListingWindows.clear();
+      const attempt = await recordCorpusHydrationAttempt(client, notHydrated);
+      invalidateAfterHydrationAttempt(attempt);
     }
     onProgress?.({ stage: "hydrate", completed: Math.min(offset + batch.length, candidates.length), total: candidates.length, hydrated, skipped, errors });
     if (offset + concurrency < candidates.length && delayMs > 0) {

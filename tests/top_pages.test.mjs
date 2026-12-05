@@ -5,6 +5,10 @@ import { parseSearchPagination } from "../server/search_route_input.mjs";
 import { publicSearchListing } from "../server/retrieval_listing.mjs";
 import { ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS } from "../server/forestry-public.mjs";
 import { buildLlmRequest, MAX_PROMPT_EVIDENCE_CHARS } from "../server/llm_prompt.mjs";
+import { corpusListingWindows } from "../server/corpus_listing_state.mjs";
+import {
+  deduplicateResults, hasUnprovenCorpusProvenance, withUnprovenCorpusProvenance,
+} from "../server/retrieval_deduplication.mjs";
 
 const marker = "top_pages_fixture";
 const virtualModules = new Set([
@@ -31,21 +35,27 @@ registerHooks({
         shortCircuit: true,
         source: `
           import { resultMatchesFilters } from ${JSON.stringify(new URL("../server/retrieval_listing.mjs", import.meta.url).href)};
+          import { invalidateAfterHydrationAttempt } from ${JSON.stringify(new URL("../server/corpus_listing_state.mjs", import.meta.url).href)};
           export async function searchCorpus(query, options = {}) {
             globalThis.__topPageCalls.push({ query, options });
+            if (globalThis.__topPageAttemptResult) invalidateAfterHydrationAttempt(globalThis.__topPageAttemptResult);
             const documents = globalThis.__topPageDocuments.filter((document) => resultMatchesFilters(document, options.filters));
             return {
               status: "ready", mode: "local-index", total: documents.length, totalRelation: "eq", truncated: false,
               items: documents, rankedWindow: documents, facets: { sources: [], categories: [], years: [] },
-              queryRevision: "fixture-revision", _corpusWindow: { ids: documents.map((document) => document.id) },
+              queryRevision: "fixture-revision",
+              _corpusWindow: { ids: documents.map((document) => document.id), indexAllowed: documents.map(() => true) },
             };
           }
-          export async function validateRetainedCorpusWindow() { return true; }
+          export async function validateRetainedCorpusWindow(window, filters, options) {
+            globalThis.__topPageValidations.push({ window, items: options.items });
+            return true;
+          }
         `,
       };
     }
     if (base.endsWith("/server/corpus_fanout.mjs")) {
-      return { format: "module", shortCircuit: true, source: "export function buildCorpusFanoutQueries() { return []; } export async function searchCorpusFanout() { return { subqueries: [], documents: [], statuses: [] }; }" };
+      return { format: "module", shortCircuit: true, source: "export function buildCorpusFanoutQueries() { return []; } export async function searchCorpusFanout() { return globalThis.__topPageFanout || { subqueries: [], documents: [], statuses: [] }; }" };
     }
     if (base.endsWith("/server/integrations.mjs")) {
       return { format: "module", shortCircuit: true, source: "export async function searchOfficialSites() { return { documents: [] }; }" };
@@ -60,7 +70,7 @@ registerHooks({
   },
 });
 
-const { prepareRankedSearchResults } = await import(new URL(`../server/retrieval.mjs?${marker}`, import.meta.url));
+const { prepareRankedSearchResults, searchListingRetentionProbe } = await import(new URL(`../server/retrieval.mjs?${marker}`, import.meta.url));
 
 function document(id, overrides = {}) {
   return {
@@ -79,11 +89,101 @@ function document(id, overrides = {}) {
 function setDocuments(documents) {
   globalThis.__topPageDocuments = documents;
   globalThis.__topPageCalls = [];
+  delete globalThis.__topPageAttemptResult;
+  delete globalThis.__topPageFanout;
+  globalThis.__topPageValidations = [];
 }
 
 function opts(overrides = {}) {
   return { pageSize: 12, filters: { source: "official", category: "Juhend" }, ...overrides };
 }
+
+function isSearchListingRetained(listing) {
+  return searchListingRetentionProbe(listing)?.() === true;
+}
+
+test("deduplication keeps an unproven contributor private and visible to the proof guard", () => {
+  const first = document("one", { title: "Mets" });
+  const unknown = withUnprovenCorpusProvenance({ ...first, id: "another" });
+  const [merged] = deduplicateResults([first, unknown]);
+  assert.equal(hasUnprovenCorpusProvenance(merged), true);
+  assert.equal(hasUnprovenCorpusProvenance(first), false);
+  assert.doesNotMatch(JSON.stringify(merged), /unproven|provenance/iu);
+});
+
+test("later pages revalidate only retained contributors, including duplicate aliases", async () => {
+  const firstDoc = document("top-a", { title: "Mets", _cataloguePriority: 30 });
+  const alias = document("top-alias", { title: "Mets", url: firstDoc.url, _cataloguePriority: 30 });
+  setDocuments([
+    firstDoc,
+    alias,
+    document("top-b", { title: "Mets", _cataloguePriority: 20 }),
+    document("top-c", { title: "Mets", _cataloguePriority: 10 }),
+    document("tail-d", { title: "Mets" }),
+    document("tail-e", { title: "Mets" }),
+  ]);
+  const first = await prepareRankedSearchResults("mets", opts({ pageSize: 1 }));
+  assert.equal(first.pageCount, 3);
+  assert.deepEqual(first.evidenceCandidates.map((item) => item.id), ["top-a", "top-b", "top-c"]);
+  await prepareRankedSearchResults("mets", opts({ page: 2, pageSize: 1, windowId: first.windowId }));
+  const [validation] = globalThis.__topPageValidations;
+  assert.deepEqual(validation.window.ids, ["top-a", "top-alias", "top-b", "top-c"]);
+  assert.deepEqual(validation.items.map((item) => item.id), ["top-a", "top-alias", "top-b", "top-c"]);
+});
+
+test("known fanout origins are validated and unknown origins are marked unproven", async () => {
+  const original = process.env.AI_MODE_FANOUT_ENABLED;
+  process.env.AI_MODE_FANOUT_ENABLED = "true";
+  try {
+    setDocuments([document("local", { title: "Mets" })]);
+    const known = document("fanout-known", { title: "Mets" });
+    const unknown = document("fanout-unknown", { title: "Mets" });
+    globalThis.__topPageFanout = {
+      subqueries: ["fixture"], documents: [known, unknown], statuses: [{ status: "ready" }],
+      corpusWindows: [{ window: { ids: [known.id], indexAllowed: [true] }, items: [known] }],
+    };
+    const first = await prepareRankedSearchResults("mets", opts({ pageSize: 1 }));
+    assert.equal(first.pageCount, 3);
+    assert.equal(hasUnprovenCorpusProvenance(first.evidenceCandidates.find((item) => item.id === known.id)), false);
+    assert.equal(hasUnprovenCorpusProvenance(first.evidenceCandidates.find((item) => item.id === unknown.id)), true);
+    await prepareRankedSearchResults("mets", opts({ page: 2, pageSize: 1, windowId: first.windowId }));
+    assert.deepEqual([...globalThis.__topPageValidations[0].window.ids].sort(), [known.id, "local"].sort());
+  } finally {
+    if (original === undefined) delete process.env.AI_MODE_FANOUT_ENABLED;
+    else process.env.AI_MODE_FANOUT_ENABLED = original;
+    delete globalThis.__topPageFanout;
+  }
+});
+
+test("only retained contributor deadlines bound page fetch and replay together", async () => {
+  const now = Date.now();
+  setDocuments([
+    document("top-a", { title: "Mets", _cataloguePriority: 30, _corpusAvailableUntil: now + 60_000 }),
+    document("top-b", { title: "Mets", _cataloguePriority: 20 }),
+    document("top-c", { title: "Mets", _cataloguePriority: 10 }),
+    document("tail", { title: "Mets", _corpusAvailableUntil: now - 1 }),
+  ]);
+  const first = await prepareRankedSearchResults("mets", opts({ pageSize: 1 }));
+  assert.deepEqual(first.evidenceCandidates.map((item) => item.id), ["top-a", "top-b", "top-c"]);
+  const probe = searchListingRetentionProbe(first);
+  assert.equal(typeof probe, "function", "an expired unshown candidate does not remove a valid window");
+  assert.equal(probe(), true);
+  const second = await prepareRankedSearchResults("mets", opts({ page: 2, pageSize: 1, windowId: first.windowId }));
+  assert.equal(second.page, 2);
+  assert.equal(second.windowExpired, undefined);
+
+  setDocuments([
+    document("top-a", { title: "Mets", _cataloguePriority: 30, _corpusAvailableUntil: now - 1 }),
+    document("top-b", { title: "Mets", _cataloguePriority: 20 }),
+    document("top-c", { title: "Mets", _cataloguePriority: 10 }),
+    document("tail", { title: "Mets" }),
+  ]);
+  const expired = await prepareRankedSearchResults("mets", opts({ pageSize: 1 }));
+  assert.equal(expired.evidenceCandidates[0].id, "top-a");
+  assert.equal(expired.windowId, null, "an expired retained contributor cannot produce a page window");
+  assert.equal(expired.pageCount, 1);
+  assert.equal(searchListingRetentionProbe(expired), null);
+});
 
 test("four pages of candidates are matched, filtered and ranked before limiting the visible window", async () => {
   const documents = Array.from({ length: 48 }, (_, index) => document(`weak-${String(index).padStart(2, "0")}`));
@@ -200,6 +300,59 @@ test("page-size and filter changes cannot reuse a retained window", async () => 
   }));
   assert.equal(changedFilters.windowExpired, true);
   assert.equal(globalThis.__topPageCalls.length, 1);
+});
+
+test("retained-window probes bind original and later pages without holding a view or trusting copied metadata", async () => {
+  setDocuments(Array.from({ length: 10 }, (_, index) => document(`retained-${index}`)));
+  const first = await prepareRankedSearchResults("mets", opts({ pageSize: 1 }));
+  let second = await prepareRankedSearchResults("mets", opts({ page: 2, pageSize: 1, windowId: first.windowId }));
+  let third = await prepareRankedSearchResults("mets", opts({ page: 3, pageSize: 1, windowId: first.windowId }));
+  const firstProbe = searchListingRetentionProbe(first);
+  const secondProbe = searchListingRetentionProbe(second);
+  const thirdProbe = searchListingRetentionProbe(third);
+  assert.equal(firstProbe(), true);
+  assert.equal(secondProbe(), true);
+  assert.equal(thirdProbe(), true);
+  assert.equal(searchListingRetentionProbe({ ...first }), null);
+  second = null;
+  third = null;
+  corpusListingWindows.clearFreshness();
+  assert.equal(secondProbe(), true);
+  assert.equal(thirdProbe(), true);
+  corpusListingWindows.clear();
+  assert.equal(firstProbe(), false);
+  assert.equal(secondProbe(), false);
+  assert.equal(thirdProbe(), false);
+  assert.equal(searchListingRetentionProbe(first), null);
+});
+
+test("nonrevoking attempts during retrieval keep all three bound pages", async () => {
+  setDocuments(Array.from({ length: 48 }, (_, index) => document(`benign-${index}`)));
+  globalThis.__topPageAttemptResult = { rowCount: 1, possiblyRevoked: false };
+  const first = await prepareRankedSearchResults("mets", opts());
+  assert.equal(first.pageCount, 3);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.items.length, 12);
+  assert.equal(first.evidenceCandidates.length, 36);
+  assert.equal(isSearchListingRetained(first), true);
+  const third = await prepareRankedSearchResults("mets", opts({ page: 3, windowId: first.windowId }));
+  assert.equal(third.page, 3);
+  assert.equal(third.items.length, 12);
+  assert.equal(third.hasMore, false);
+  assert.equal(isSearchListingRetained(third), true);
+  assert.equal(globalThis.__topPageCalls.length, 1);
+  delete globalThis.__topPageAttemptResult;
+});
+
+test("a real revocation during retrieval never rebases a stale window", async () => {
+  setDocuments(Array.from({ length: 48 }, (_, index) => document(`revoked-${index}`)));
+  globalThis.__topPageAttemptResult = { rowCount: 1, possiblyRevoked: true };
+  const first = await prepareRankedSearchResults("mets", opts());
+  assert.equal(first.pageCount, 1);
+  assert.equal(first.hasMore, false);
+  assert.equal(first.windowId, null);
+  assert.equal(isSearchListingRetained(first), false);
+  delete globalThis.__topPageAttemptResult;
 });
 
 test("page three uses its bound window and page four is rejected", () => {

@@ -105,6 +105,9 @@ function formatPublished(row) {
 
 export function publicSearchItem(row, includeContent = false) {
   const isFederatedDiscovery = row.source_key === "official-live-search";
+  const lastSeenMs = isFederatedDiscovery && row.last_seen_at
+    ? new Date(row.last_seen_at).getTime() : Number.NaN;
+  const availableUntil = lastSeenMs + OFFICIAL_DISCOVERY_RETENTION_HOURS * 3_600_000;
   const hydrationMetadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
     ? row.metadata
     : {};
@@ -243,6 +246,9 @@ export function publicSearchItem(row, includeContent = false) {
     topics: row.topics || [],
     sourceTier: row.source_tier,
     _publishedAt: row.published_at ? new Date(row.published_at).toISOString().slice(0, 10) : null,
+    ...(isFederatedDiscovery
+      ? { _corpusAvailableUntil: Number.isFinite(availableUntil) ? availableUntil : 0 }
+      : {}),
     _relevance: Number(row.relevance || 0),
     ...(sourcePolicyView ? { _sourcePolicy: sourcePolicyView, _sourcePolicyBinding: policyBinding } : {}),
     ...(pdfIndex ? { _pdfIndex: pdfIndex } : {}),
@@ -380,7 +386,7 @@ async function loadCorpusWindowRows(ids, filters, excludedUrls, queryOptions) {
   if (!ids.length) return [];
   const result = await databaseQuery(`
     SELECT id, source_key, canonical_url, title, summary, content, organization, category,
-           published_at, published_label, topics, source_tier, content_hash, fetched_at, metadata,
+           published_at, published_label, topics, source_tier, content_hash, fetched_at, last_seen_at, metadata,
            ${corpusIndexPolicySql("document")} AS index_allowed
     FROM practice_corpus_documents AS document
     WHERE id = ANY($1::BIGINT[])
@@ -418,36 +424,44 @@ export async function validateRetainedCorpusWindow(window, filters, { signal, de
     const rows = await loadCorpusWindowRows(window.ids, normalizeSearchFilters(filters), [], { signal, deadlineAt });
     throwIfCorpusSearchClosed(signal, deadlineAt);
     const permissions = new Map(window.ids.map((id, index) => [String(id), Boolean(window.indexAllowed[index])]));
-    const originals = new Map(items.map((item) => [item.id, item]));
+    const originals = new Map();
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const list = originals.get(item.id) || [];
+      list.push(item);
+      originals.set(item.id, list);
+    }
     const valid = rows.length === window.ids.length && rows.every((row) => {
       if (permissions.get(String(row.id)) && !row.index_allowed) return false;
-      const original = originals.get(`corpus-${row.id}`);
-      if (!original) return true;
-      if (original.retrieval === REVIEWED_CATALOGUE_SOURCE_KEY || original.retrieval === "reviewed-catalogue-route") {
-        const reviewed = verifiedReviewedSeed(row, row.metadata);
-        return Boolean(reviewed && original._contentHash === reviewed.content_hash
-          && original.evidencePolicy === reviewed.metadata.evidence_policy
-          && (original.retrieval === "reviewed-catalogue-route"
-            || (original._evidenceStatusAt === reviewed.metadata.reviewed_at
-              && original.locator === reviewedSeedLocator(reviewed))));
-      }
-      const currentPolicy = row.metadata?.source_policy;
-      if (!original._sourcePolicy && !currentPolicy) return true;
-      return [["summary", "snippet"], ["content", "evidence"]].every(([field, purpose]) => {
-        if (!original[field]) return true;
-        if (original._sourcePolicy) {
-          const oldProjection = projectSourceText({
-            url: original.url, _sourcePolicy: original._sourcePolicy, [field]: original[field],
-          }, { purpose, limit: field === "summary" ? 500 : 15_000 });
-          if (!oldProjection.permitted || oldProjection.text !== original[field]) return false;
+      const copies = originals.get(`corpus-${row.id}`) || [];
+      if (!copies.length) return false;
+      return copies.every((original) => {
+        if (original.retrieval === REVIEWED_CATALOGUE_SOURCE_KEY || original.retrieval === "reviewed-catalogue-route") {
+          const reviewed = verifiedReviewedSeed(row, row.metadata);
+          return Boolean(reviewed && original._contentHash === reviewed.content_hash
+            && original.evidencePolicy === reviewed.metadata.evidence_policy
+            && (original.retrieval === "reviewed-catalogue-route"
+              || (original._evidenceStatusAt === reviewed.metadata.reviewed_at
+                && original.locator === reviewedSeedLocator(reviewed))));
         }
-        const currentProjection = projectSourceText({
-          url: original.url, _sourcePolicy: currentPolicy, [field]: original[field],
-        }, { purpose, limit: field === "summary" ? 500 : 15_000 });
-        return currentProjection.permitted && currentProjection.text === original[field];
+        const currentPolicy = row.metadata?.source_policy;
+        if (!original._sourcePolicy && !currentPolicy) return true;
+        return [["summary", "snippet"], ["content", "evidence"]].every(([field, purpose]) => {
+          if (!original[field]) return true;
+          if (original._sourcePolicy) {
+            const oldProjection = projectSourceText({
+              url: original.url, _sourcePolicy: original._sourcePolicy, [field]: original[field],
+            }, { purpose, limit: field === "summary" ? 500 : 15_000 });
+            if (!oldProjection.permitted || oldProjection.text !== original[field]) return false;
+          }
+          const currentProjection = projectSourceText({
+            url: original.url, _sourcePolicy: currentPolicy, [field]: original[field],
+          }, { purpose, limit: field === "summary" ? 500 : 15_000 });
+          return currentProjection.permitted && currentProjection.text === original[field];
+        });
       });
     });
-    if (!valid) corpusListingWindows.clear();
+    if (!valid) corpusListingWindows.clear({ sourcePolicyChanged: true });
     return valid;
   } catch (error) {
     if (signal?.aborted || (Number.isFinite(deadlineAt) && Date.now() >= deadlineAt)
@@ -540,7 +554,7 @@ async function snapshotResults(query, page, pageSize, includeContent, queryOptio
   }
   const rows = await databaseQuery(`
     SELECT id, source_key, canonical_url, title, summary, content, organization, category,
-           published_at, published_label, topics, source_tier, content_hash, fetched_at, metadata
+           published_at, published_label, topics, source_tier, content_hash, fetched_at, last_seen_at, metadata
     FROM practice_corpus_documents
     WHERE canonical_url = ANY($1::TEXT[]) AND is_available = TRUE
       AND COALESCE(metadata->>'robots_noindex', 'false') <> 'true'
@@ -731,7 +745,10 @@ export async function searchCorpus(query, {
       }
       // Permissions can change by write or by clock expiry. Rebuild sibling
       // windows too, so retrieval cannot reuse an older full source object.
-      cacheGeneration = corpusListingWindows.clear();
+      const sourcePolicyChanged = loadedRows.length !== requestedIds.length || loadedRows.some((row) => (
+        indexAllowedById.get(String(row.id)) === true && !row.index_allowed
+      ));
+      cacheGeneration = corpusListingWindows.clear({ sourcePolicyChanged });
       cacheFreshness = corpusListingWindows.freshness();
       queryRevision = await currentCorpusQueryRevision(queryOptions, cacheGeneration, candidateLimit);
       cacheKey = makeCacheKey(queryRevision);

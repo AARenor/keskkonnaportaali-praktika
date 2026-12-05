@@ -322,6 +322,75 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
       await assertCapacityMatchesAggregate(admin, CORPUS_CAPACITY_VERSION);
     });
 
+    await t.test("successful hydration advances publication only on a real or uncertain restriction", async () => {
+      const { corpusListingWindows } = await import("../server/corpus_listing_state.mjs");
+      const { searchSourcePolicyEpoch } = await import("../server/listing_window.mjs");
+      const base = Date.now();
+      const later = (days) => new Date(base + days * 86_400_000).toISOString();
+      const policyFor = (url, content, observedAt, { directive = "", expiry = null, indexBody } = {}) => {
+        const digest = createHash("sha256").update(content).digest("hex");
+        const html = `<html><head>${directive ? `<meta name="robots" content="${directive}">` : ""}</head><body>${content}</body></html>`;
+        const policy = observeSourcePolicy({
+          requestedUrl: url, observedAt, contentKind: "fetched-html", bodyHash: digest,
+          artifactHash: digest, robotsObservation: { status: "allowed", origin: FIXTURE_ORIGIN, checkedAt: observedAt },
+          html, headerInstances: [],
+        });
+        return {
+          ...policy,
+          directives: { ...policy.directives, unavailableAfter: expiry },
+          use: { ...policy.use, ...(indexBody === undefined ? {} : { indexBody }) },
+        };
+      };
+      const cases = [
+        { name: "same", prior: {}, next: {}, policyChange: false, pagerChange: false },
+        { name: "nosnippet", prior: {}, next: { directive: "nosnippet" }, policyChange: true, pagerChange: true },
+        { name: "zero", prior: {}, next: { directive: "max-snippet:0" }, policyChange: true, pagerChange: true },
+        { name: "cap-narrow", prior: { directive: "max-snippet:100" }, next: { directive: "max-snippet:50" }, policyChange: true, pagerChange: true },
+        { name: "cap-widen", prior: { directive: "max-snippet:50" }, next: { directive: "max-snippet:100" }, policyChange: false, pagerChange: false },
+        { name: "expiry-earlier", prior: { expiry: later(3) }, next: { expiry: later(1) }, policyChange: true, pagerChange: true },
+        { name: "expiry-later", prior: { expiry: later(1) }, next: { expiry: later(3) }, policyChange: false, pagerChange: false },
+        { name: "expired-prior", prior: { expiry: later(-1) }, next: { directive: "nosnippet" }, policyChange: false, pagerChange: false },
+        { name: "already-unpublishable", prior: { directive: "nosnippet" }, next: { directive: "max-snippet:0" }, policyChange: false, pagerChange: false },
+        { name: "index-only", prior: { directive: "nosnippet" }, next: { directive: "nosnippet", indexBody: false }, policyChange: false, pagerChange: true },
+        { name: "legacy", prior: null, next: { directive: "nosnippet" }, policyChange: false, pagerChange: false },
+        { name: "malformed", prior: "malformed", next: { directive: "nosnippet" }, policyChange: true, pagerChange: true },
+        { name: "reviewed-restricted", prior: "reviewed", next: { directive: "nosnippet" }, policyChange: true, pagerChange: true },
+        { name: "reviewed-permissive", prior: "reviewed", next: {}, policyChange: false, pagerChange: false },
+        { name: "missing-new-policy", prior: {}, next: null, policyChange: true, pagerChange: true },
+        { name: "rolled-back", prior: {}, next: { directive: "nosnippet" }, policyChange: false, pagerChange: false, rollback: true },
+      ];
+      for (const [index, fixture] of cases.entries()) {
+        const url = `${FIXTURE_ORIGIN}/et/policy-transition-${fixture.name}`;
+        const oldAt = new Date(base - 60_000 - index * 1_000).toISOString();
+        const newAt = new Date(base - index * 10).toISOString();
+        const oldContent = `Eelmine lubatud allika tekst ${fixture.name}.`;
+        const newContent = `Uus allika tekst ${fixture.name}.`;
+        const oldPolicy = fixture.prior && !["malformed", "reviewed"].includes(fixture.prior)
+          ? policyFor(url, oldContent, oldAt, fixture.prior) : null;
+        const oldMetadata = oldPolicy
+          ? { sourceResourceKey: oldPolicy.resourceKey, source_policy: oldPolicy }
+          : fixture.prior === "malformed" ? { source_policy: { version: "invalid" } } : {};
+        await insertDocument(admin, {
+          externalId: `policy-transition-${fixture.name}`, url, content: oldContent,
+          sourceKey: fixture.prior === "reviewed" ? REVIEWED_CATALOGUE_SOURCE_KEY : "official-page-hydration",
+          fetchedAt: oldAt, metadata: oldMetadata,
+        });
+        const newPolicy = fixture.next === null ? null : policyFor(url, newContent, newAt, fixture.next);
+        const beforePolicy = searchSourcePolicyEpoch();
+        const beforePager = corpusListingWindows.generation();
+        const persisted = await persistHydratedCorpusDocument(admin, {
+          url, title: "", content: newContent,
+          contentHash: createHash("sha256").update(newContent).digest("hex"),
+          metadata: { hydrated: true, source_kind: "official-page-hydration", source_policy: newPolicy },
+          fetchedAt: newAt, runId: 8,
+        }, { maximumBytes: fixture.rollback ? 0 : 1_000_000_000 });
+        assert.equal(persisted, !fixture.rollback, fixture.name);
+        assert.equal(searchSourcePolicyEpoch(), beforePolicy + Number(fixture.policyChange), fixture.name);
+        assert.equal(corpusListingWindows.generation(), beforePager + Number(fixture.pagerChange), fixture.name);
+      }
+      await assertCapacityMatchesAggregate(admin, CORPUS_CAPACITY_VERSION);
+    });
+
     await t.test("repeated upserts read the singleton instead of aggregating the corpus", async () => {
       const recorder = recordQueries(admin);
       const documents = [
@@ -334,6 +403,120 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
       assert.ok(recorder.statements.filter((sql) => /FROM\s+practice_corpus_capacity/iu.test(sql)).length >= 2);
       await assertCapacityMatchesAggregate(admin, CORPUS_CAPACITY_VERSION);
     });
+
+    await t.test("ordinary upserts preserve the policy epoch unless a prior copy loses its witness", async () => {
+      const { searchSourcePolicyEpoch } = await import("../server/listing_window.mjs");
+      const bare = { sourceKey: "official-sitemap", url: `${FIXTURE_ORIGIN}/et/upsert-unwitnessed`, title: "Mets", content: "Mets." };
+      let before = searchSourcePolicyEpoch();
+      await upsertDocuments(admin, [bare], 9);
+      await upsertDocuments(admin, [bare], 9);
+      assert.equal(searchSourcePolicyEpoch(), before);
+
+      const url = `${FIXTURE_ORIGIN}/et/upsert-policy-withdrawal`;
+      const content = "Ametlik metsateave.";
+      const digest = createHash("sha256").update(content).digest("hex");
+      const observedAt = new Date(Date.now() - 60_000).toISOString();
+      const policy = observeSourcePolicy({
+        requestedUrl: url, observedAt, contentKind: "fetched-html", bodyHash: digest, artifactHash: digest,
+        robotsObservation: { status: "allowed", origin: FIXTURE_ORIGIN, checkedAt: observedAt },
+        html: `<html><body>${content}</body></html>`, headerInstances: [],
+      });
+      await insertDocument(admin, {
+        externalId: "upsert-policy-withdrawal", url, content, contentHash: digest, fetchedAt: observedAt,
+        metadata: { sourceResourceKey: policy.resourceKey, source_policy: policy },
+      });
+      before = searchSourcePolicyEpoch();
+      await upsertDocuments(admin, [{
+        sourceKey: "official-page-hydration", url, title: "Mets",
+        content: "", quality: 1, metadata: { robots_noindex: true },
+      }], 9);
+      assert.equal(searchSourcePolicyEpoch(), before + 1);
+    });
+    await t.test("hydration attempts classify the previous copy conservatively", async () => {
+      const observedAt = new Date(Date.now() - 60_000).toISOString();
+      const allowedUrl = `${FIXTURE_ORIGIN}/et/attempt-allowed`;
+      const allowedBody = "Kehtiv lubatud allika tekst.";
+      const allowedHash = createHash("sha256").update(allowedBody).digest("hex");
+      const allowedPolicy = observeSourcePolicy({
+        requestedUrl: allowedUrl,
+        observedAt,
+        contentKind: "fetched-html",
+        bodyHash: allowedHash,
+        artifactHash: allowedHash,
+        robotsObservation: { status: "allowed", origin: FIXTURE_ORIGIN, checkedAt: observedAt },
+        html: "<html><body>Kehtiv lubatud allika tekst.</body></html>",
+        headerInstances: [],
+      });
+      assert.equal(allowedPolicy.use.indexBody, true);
+      await insertDocument(admin, {
+        externalId: "attempt-allowed",
+        url: allowedUrl,
+        content: allowedBody,
+        fetchedAt: observedAt,
+        metadata: { sourceResourceKey: allowedPolicy.resourceKey, source_policy: allowedPolicy },
+      });
+      const flag = await admin.query(
+        "SELECT body_index_allowed FROM practice_corpus_documents WHERE canonical_url = $1", [allowedUrl],
+      );
+      assert.equal(flag.rows[0].body_index_allowed, true);
+
+      const legacyUrl = await insertDocument(admin, {
+        externalId: "attempt-legacy", path: "/et/attempt-legacy", metadata: {},
+      });
+      const malformedPolicyUrl = await insertDocument(admin, {
+        externalId: "attempt-malformed-policy", path: "/et/attempt-malformed-policy",
+        metadata: { source_policy: null }, content: "",
+      });
+      const malformedMetadataUrl = await insertDocument(admin, {
+        externalId: "attempt-malformed-metadata", path: "/et/attempt-malformed-metadata",
+        metadata: [], content: "",
+      });
+      const reviewedUrl = await insertDocument(admin, {
+        externalId: "attempt-reviewed", path: "/et/attempt-reviewed",
+        sourceKey: REVIEWED_CATALOGUE_SOURCE_KEY, content: "",
+      });
+      const markerOnlyUrl = await insertDocument(admin, {
+        externalId: "attempt-marker-only", path: "/et/attempt-marker-only", metadata: {},
+      });
+      const changedMetadataUrl = await insertDocument(admin, {
+        externalId: "attempt-changed-metadata", path: "/et/attempt-changed-metadata", metadata: {},
+      });
+      const busyUrl = await insertDocument(admin, {
+        externalId: "attempt-busy", path: "/et/attempt-busy", metadata: {},
+      });
+      const missingUrl = `${FIXTURE_ORIGIN}/et/attempt-missing`;
+
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, []), { rowCount: 0, possiblyRevoked: false });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [missingUrl]), { rowCount: 0, possiblyRevoked: false });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [legacyUrl, legacyUrl]), { rowCount: 1, possiblyRevoked: false });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [markerOnlyUrl], { pdf_status: "fetch-failed" }), { rowCount: 1, possiblyRevoked: false });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [changedMetadataUrl], { robots_noindex: true }), { rowCount: 1, possiblyRevoked: true });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [allowedUrl]), { rowCount: 1, possiblyRevoked: true });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [malformedPolicyUrl]), { rowCount: 1, possiblyRevoked: true });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [malformedMetadataUrl]), { rowCount: 1, possiblyRevoked: true });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [reviewedUrl]), { rowCount: 1, possiblyRevoked: true });
+      assert.deepEqual(await recordCorpusHydrationAttempt(admin, [legacyUrl, reviewedUrl]), { rowCount: 2, possiblyRevoked: true });
+      const holder = new Client({ connectionString: databaseUrl });
+      await holder.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(hashtext('practice-corpus-retention-capacity'))");
+        assert.deepEqual(
+          await recordCorpusHydrationAttempt(admin, [busyUrl], {}, { lockMode: "try" }),
+          { rowCount: 0, possiblyRevoked: false },
+        );
+        const untouched = await admin.query(
+          "SELECT metadata ? 'hydration_attempted_at' AS attempted FROM practice_corpus_documents WHERE canonical_url = $1",
+          [busyUrl],
+        );
+        assert.equal(untouched.rows[0].attempted, false);
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await holder.end();
+      }
+      await assertCapacityMatchesAggregate(admin, CORPUS_CAPACITY_VERSION);
+    });
+
 
     await t.test("a hydration marker racing an upsert queues on the capacity lock", async () => {
       assert.equal(typeof recordCorpusHydrationAttempt, "function");
@@ -459,7 +642,13 @@ test("corpus capacity stays exact and hydration selection uses a bounded indexed
         metadata: publisherMetadata,
         fetchedAt,
       });
+      const { searchSourcePolicyEpoch } = await import("../server/listing_window.mjs");
+      const oldEpoch = searchSourcePolicyEpoch();
       await seedReviewedCatalogueDocuments(admin, null);
+      assert.equal(searchSourcePolicyEpoch(), oldEpoch + 1, "replacing an old reviewed snapshot withdraws its proof");
+      const renewedEpoch = searchSourcePolicyEpoch();
+      await seedReviewedCatalogueDocuments(admin, null);
+      assert.equal(searchSourcePolicyEpoch(), renewedEpoch, "unchanged reviewed seeds do not withdraw copies");
       const preserved = await admin.query(`
         SELECT source_key, metadata, content, content_hash, fetched_at
         FROM practice_corpus_documents

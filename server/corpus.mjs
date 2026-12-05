@@ -261,7 +261,7 @@ export async function syncPortalCorpus({
             AND is_available = TRUE
         `, [runId]));
         details.unavailableMarked = retired.rowCount;
-        if (retired.rowCount) corpusListingWindows.clear();
+        if (retired.rowCount) corpusListingWindows.clear({ sourcePolicyChanged: true });
       }
 
       // Retire pages that a successfully crawled official sitemap no longer
@@ -283,11 +283,13 @@ export async function syncPortalCorpus({
             AND is_available = TRUE
         `, [runId, hostPatterns]));
         details.unavailableMarked += retiredOfficial.rowCount;
-        if (retiredOfficial.rowCount) corpusListingWindows.clear();
+        if (retiredOfficial.rowCount) corpusListingWindows.clear({ sourcePolicyChanged: true });
       }
 
       details.retention = await enforceCorpusRetention(client);
-      corpusListingWindows.clear();
+      corpusListingWindows.clear({
+        sourcePolicyChanged: Boolean(details.retention.unavailableDeleted || details.retention.overflowDeleted),
+      });
 
       await client.query(`
         UPDATE practice_corpus_runs

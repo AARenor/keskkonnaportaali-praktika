@@ -1044,6 +1044,21 @@ test("copied text matches and ranks only under a current allowing index policy",
     assert.equal(legalPages.total, 2);
     assert.equal(legalPages.pageCount, 2);
     assert.equal(legalPages.rankedWindow.length, 2);
+
+    const liveSeenAt = new Date(Date.now() - 3_600_000).toISOString();
+    await admin.query(`
+      INSERT INTO practice_corpus_documents
+        (external_id, source_key, canonical_url, title, source_tier, content_hash, last_seen_at)
+      VALUES ('live-availability', 'official-live-search', '${ORIGIN}/et/live-availability',
+              'liveavailabilitytoken', 'official', md5('live-availability'), $1::TIMESTAMPTZ)
+    `, [liveSeenAt]);
+    const liveOptions = { pageSize: 12, preferSnapshot: false, returnRankedWindow: true };
+    const liveFirst = await corpusRuntime.searchCorpus("liveavailabilitytoken", liveOptions);
+    const liveCached = await corpusRuntime.searchCorpus("liveavailabilitytoken", liveOptions);
+    const liveDeadline = Date.parse(liveSeenAt) + corpusStorage.OFFICIAL_DISCOVERY_RETENTION_HOURS * 3_600_000;
+    assert.equal(liveFirst.rankedWindow[0]._corpusAvailableUntil, liveDeadline);
+    assert.equal(liveCached.rankedWindow[0]._corpusAvailableUntil, liveDeadline);
+    assert.equal(Object.hasOwn(publicSearchListing(liveFirst).items[0], "_corpusAvailableUntil"), false);
     const emptyListing = await corpusRuntime.searchCorpus("   ", { preferSnapshot: false });
     assert.equal(emptyListing.total, 0);
     assert.deepEqual(emptyListing.items, []);
@@ -1096,6 +1111,18 @@ test("copied text matches and ranks only under a current allowing index policy",
     assert.equal(await corpusRuntime.validateRetainedCorpusWindow(
       longListing._corpusWindow, {}, { items: longListing.rankedWindow },
     ), true);
+    const conflictingItem = {
+      ...longItem,
+      _sourcePolicy: {
+        ...longItem._sourcePolicy,
+        use: { ...longItem._sourcePolicy.use, displaySnippet: false, answerEvidence: false },
+      },
+    };
+    for (const items of [[longItem, conflictingItem], [conflictingItem, longItem]]) {
+      assert.equal(await corpusRuntime.validateRetainedCorpusWindow(
+        longListing._corpusWindow, {}, { items },
+      ), false, "each same-id original must retain permission regardless of ordering");
+    }
 
     // A fallback-only listing must survive a genuine failed corpus read and
     // recovery, while a listing retaining corpus text still needs permission.

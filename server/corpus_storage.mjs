@@ -7,6 +7,7 @@ import {
   SOURCE_ROBOTS_STATUSES,
 } from "./source_policy.mjs";
 import { corpusListingWindows } from "./corpus_listing_state.mjs";
+import { sourcePermissionChange } from "./source_policy_transition.mjs";
 
 export const OFFICIAL_DISCOVERY_RETENTION_HOURS = Math.max(
   24,
@@ -890,6 +891,7 @@ export async function upsertDocuments(
   const documents = deduplicateCorpusDocuments(rawDocuments);
   let indexed = 0;
   let capacityDropped = 0;
+  let sourcePolicyChanged = false;
   for (let offset = 0; offset < documents.length; offset += 250) {
     throwIfCorpusAborted(signal);
     const batch = documents.slice(offset, offset + 250);
@@ -903,10 +905,13 @@ export async function upsertDocuments(
       await client.query({ text: CORPUS_CAPACITY_LOCK_SQL, query_timeout: 15_000 });
       const capacity = await readCorpusCapacity(client);
       const existingResult = await client.query(`
-        SELECT canonical_url,
+        SELECT canonical_url, source_key, metadata, body_index_allowed, is_available,
+               (content <> '' OR summary <> '') AS has_copy,
+               ${corpusPolicyWitnessSql("document")} AS policy_valid,
                pg_column_size(document)::BIGINT AS existing_bytes
         FROM practice_corpus_documents AS document
         WHERE canonical_url = ANY($1::TEXT[])
+        FOR UPDATE
       `, [batch.map((document) => document.url)]);
       throwIfCorpusAborted(signal);
       const admission = planCorpusDocumentAdmission(
@@ -1079,7 +1084,9 @@ export async function upsertDocuments(
         last_seen_run = EXCLUDED.last_seen_run,
         is_available = TRUE
       ${discoveryOnly ? "WHERE current.source_key = 'official-live-search'" : ""}
-      RETURNING id
+      RETURNING current.id, current.canonical_url, current.metadata->'source_policy' AS next_policy,
+                COALESCE(current.metadata->>'robots_noindex', 'false') = 'true' AS next_noindex,
+                ${corpusPolicyWitnessSql("current")} AS next_policy_valid
     `, [JSON.stringify(admittedBatch.map((document) => ({
       external_id: document.externalId,
       source_key: document.sourceKey,
@@ -1101,16 +1108,27 @@ export async function upsertDocuments(
     }))), runId]);
       throwIfCorpusAborted(signal);
       indexed += result.rowCount;
+      const previousByUrl = new Map(existingResult.rows.map((row) => [row.canonical_url, row]));
+      const batchPolicyChanged = result.rows.some((row) => (
+        sourcePermissionChange(
+          previousByUrl.get(row.canonical_url),
+          row.next_noindex ? null : row.next_policy,
+          !row.next_noindex && row.next_policy_valid,
+        ) === "policy"
+      ));
+      sourcePolicyChanged ||= batchPolicyChanged;
       if (ownsTransaction) {
         await client.query("COMMIT");
-        if (result.rowCount || admission.livenessOnlyUrls.length) corpusListingWindows.clear();
+        if (result.rowCount || admission.livenessOnlyUrls.length) {
+          corpusListingWindows.clear({ sourcePolicyChanged: batchPolicyChanged });
+        }
       }
     } catch (error) {
       if (ownsTransaction) await client.query("ROLLBACK").catch(() => undefined);
       throw error;
     }
   }
-  return { indexed, capacityDropped };
+  return { indexed, capacityDropped, sourcePolicyChanged };
 }
 // Bounded, restartable index migration. One statement selects and rewrites a
 // small batch, so two workers never take the same row (SKIP LOCKED) and no long

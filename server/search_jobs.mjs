@@ -413,27 +413,49 @@ export function createSearchJobStore({
   }
 
   /**
-   * A copied field carries a source permission that can expire, and the public
-   * event has already lost the witness that would prove it. The producer
-   * therefore supplies the instant and a safe replacement at emit time, and the
-   * store serves the replacement from then on. Anything the store cannot honour
-   * is refused here, so an expired copy is never replayed later.
+   * A copied field can expire or lose permission after the public event has
+   * dropped its source witness. The producer gives the store the deadline,
+   * the policy check, or both, and one safe replacement for either failure.
    */
   function copyWindow(type, options) {
-    if (options === undefined || options === null) return { expiresAt: null, fallback: null, bytes: 0 };
+    if (options === undefined || options === null) return { expiresAt: null, isCopyPolicyCurrent: null, fallback: null, bytes: 0 };
     if (typeof options !== "object" || Array.isArray(options)) {
       throw jobError("JOB_EVENT_INVALID", "Sündmuse aken peab olema objekt.");
     }
-    const { expiresAt, fallback } = options;
-    if (expiresAt === undefined && fallback === undefined) return { expiresAt: null, fallback: null, bytes: 0 };
-    if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
-      throw jobError("JOB_EVENT_INVALID", "Sündmuse aken peab olema lõplik arv.");
+    const { expiresAt, isCopyPolicyCurrent, fallback } = options;
+    if (expiresAt === undefined && isCopyPolicyCurrent === undefined && fallback === undefined) {
+      return { expiresAt: null, isCopyPolicyCurrent: null, fallback: null, bytes: 0 };
+    }
+    if ((expiresAt !== undefined && !Number.isFinite(expiresAt))
+      || (expiresAt === undefined && isCopyPolicyCurrent === undefined)) {
+      throw jobError("JOB_EVENT_INVALID", "Sündmuse aknal peab olema tähtaeg või avaldamisloa kontroll.");
+    }
+    if (isCopyPolicyCurrent !== undefined && typeof isCopyPolicyCurrent !== "function") {
+      throw jobError("JOB_EVENT_INVALID", "Avaldamisloa kontroll peab olema funktsioon.");
     }
     if (fallback === undefined) {
       throw jobError("JOB_EVENT_INVALID", "Sündmusel puudub ohutu asendus.");
     }
     const built = publicEvent(type, fallback);
-    return { expiresAt, fallback: built.event, bytes: built.bytes };
+    return { expiresAt: expiresAt ?? null, isCopyPolicyCurrent: isCopyPolicyCurrent ?? null, fallback: built.event, bytes: built.bytes };
+  }
+
+  function witnessWindow(type, options) {
+    const window = options?.witnessWindow;
+    if (window === undefined) return null;
+    if (typeof window?.available !== "function" || window.fallback === undefined) {
+      throw jobError("JOB_EVENT_INVALID", "Allikaviite aknal puudub ohutu asendus.");
+    }
+    const built = publicEvent(type, window.fallback);
+    return { available: window.available, fallback: built.event, bytes: built.bytes };
+  }
+
+  function isAvailable(check) {
+    try {
+      return check() === true;
+    } catch {
+      return false;
+    }
   }
 
   function emitFor(record) {
@@ -449,24 +471,27 @@ export function createSearchJobStore({
       }
       const built = publicEvent(type, data);
       const bound = copyWindow(type, options);
+      const ranked = witnessWindow(type, options);
       const fits = (bytes) => record.eventBytes + bytes <= limits.jobBytes
         && totalBytesUsed + bytes <= limits.totalBytes;
-      const pairBytes = built.bytes + bound.bytes;
+      const retainedBytes = built.bytes + bound.bytes + (ranked?.bytes ?? 0);
+      const safeFallback = bound.fallback ?? ranked?.fallback ?? null;
+      const fallbackBytes = bound.fallback === null ? ranked?.bytes ?? 0 : bound.bytes;
       let entry;
       let bytes;
-      if (fits(pairBytes)) {
-        // The window and the replacement live beside the event, never inside it,
-        // and both payloads are charged to the same byte budgets.
-        entry = { seq: record.nextSeq, event: built.event, expiresAt: bound.expiresAt, fallback: bound.fallback };
-        bytes = pairBytes;
-      } else if (bound.fallback !== null && fits(bound.bytes)) {
-        // The pair does not fit but the safe replacement does, so the event is
-        // stored as the replacement itself with no window at all. The reader
-        // keeps every link, the copied text is never retained, the sequence
-        // number is unchanged and there is nothing left to expire, which is
-        // strictly better than failing the job and serving no links.
-        entry = { seq: record.nextSeq, event: bound.fallback, expiresAt: null, fallback: null };
-        bytes = bound.bytes;
+      if (fits(retainedBytes)) {
+        // The windows and both replacements are private and budgeted.
+        entry = {
+          seq: record.nextSeq, event: built.event, expiresAt: bound.expiresAt,
+          isCopyPolicyCurrent: bound.isCopyPolicyCurrent, fallback: bound.fallback, ranked,
+        };
+        bytes = retainedBytes;
+      } else if (safeFallback !== null && fits(fallbackBytes)) {
+        // Prefer the copy-safe replacement when either bound could apply.
+        entry = {
+          seq: record.nextSeq, event: safeFallback, expiresAt: null, isCopyPolicyCurrent: null, fallback: null, ranked: null,
+        };
+        bytes = fallbackBytes;
       } else {
         terminate(record, JOB_STATES.FAILED);
         throw jobError("JOB_BYTES", "Töö vastus ületas lubatud mahu.");
@@ -489,14 +514,13 @@ export function createSearchJobStore({
       retry_after_ms: terminal ? 0 : limits.retryAfterMs,
       events: record.events
         .filter((entry) => entry.seq > after)
-        // An elapsed copy window serves the producer's safe replacement at the
-        // same sequence number: the original is never replayed past its window,
-        // the sequence stays dense, and the bound itself never reaches the body.
-        .map((entry) => {
-          if (entry.expiresAt === null || current < entry.expiresAt) return { seq: entry.seq, event: entry.event };
-          // copyWindow refuses a window without a replacement, so this branch
-          // can never fall back to the original.
-          return { seq: entry.seq, event: entry.fallback };
+        .map(({ seq, event, expiresAt, isCopyPolicyCurrent, fallback, ranked }) => {
+          // Source permission wins even if the ranking is still retained.
+          if ((expiresAt !== null && current >= expiresAt) || (isCopyPolicyCurrent && !isAvailable(isCopyPolicyCurrent))) {
+            return { seq, event: fallback };
+          }
+          if (ranked && !isAvailable(ranked.available)) return { seq, event: ranked.fallback };
+          return { seq, event };
         }),
     };
   }

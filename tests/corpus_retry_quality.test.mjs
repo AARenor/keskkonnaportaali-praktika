@@ -1445,6 +1445,43 @@ test("the corpus backlog refreshes bodies before the seven day evidence window c
     assert.equal(afterQueue.get(noindexUrl).is_available, false);
     assert.equal(afterQueue.get(pdfUrl).metadata.hydration_attempted_at, undefined, "the PDF is left to its own worker");
 
+    // A denied refresh must revoke prior publishable copy once. A previously
+    // unwitnessed body remains unpublishable without advancing the copy epoch.
+    const { searchSourcePolicyEpoch } = await import("../server/listing_window.mjs");
+    for (const [label, directive, priorAllowed] of [
+      ["noindex-allowed", "noindex", true],
+      ["noarchive-allowed", "noarchive", true],
+      ["noarchive-unwitnessed", "noarchive", false],
+    ]) {
+      const url = `${FIXTURE_ORIGIN}/et/mets/transition-${label}`;
+      const oldAt = new Date(Date.now() - DAY_MS).toISOString();
+      const previousPolicy = priorAllowed ? bodyWitness(url, PREVIOUS_BODY, oldAt) : null;
+      await insertRow(admin, {
+        externalId: `fixture-transition-${label}`, url, title: "Metsateave",
+        content: PREVIOUS_BODY, contentHash: sha256(PREVIOUS_BODY), fetchedAt: oldAt,
+        metadata: previousPolicy
+          ? { hydrated: true, source_kind: "official-page-hydration", sourceResourceKey: sourceResourceKey(url), source_policy: previousPolicy }
+          : {},
+      });
+      transport.responses.set(url, {
+        status: 200, contentType: "text/html; charset=utf-8",
+        body: `<html><head><meta name="robots" content="${directive}"></head><body><main><p>${PREVIOUS_BODY}</p></main></body></html>`,
+      });
+      const beforePolicy = searchSourcePolicyEpoch();
+      const transition = await corpusHydration.hydrateUrls(admin, [url], null, {
+        limit: 1, concurrency: 1, delayMs: 0, preselected: true,
+      });
+      assert.equal(transition.hydrated, 0, label);
+      assert.equal(transition.skipped, 1, label);
+      assert.equal(transition.errors, 0, label);
+      assert.equal(searchSourcePolicyEpoch(), beforePolicy + Number(priorAllowed), label);
+      const stored = await admin.query(
+        "SELECT content, fetched_at, metadata FROM practice_corpus_documents WHERE canonical_url = $1", [url],
+      );
+      assert.equal(stored.rows[0].content, "", label);
+      assert.equal(stored.rows[0].metadata.hydration_attempted_at, stored.rows[0].fetched_at.toISOString(), label);
+    }
+
   } finally {
     if (admin) await admin.end().catch(() => undefined);
     transport?.restore();

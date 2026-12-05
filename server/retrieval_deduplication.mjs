@@ -3,6 +3,27 @@ import { isReviewedEuForestGuideCitation } from "./citation-policy.mjs";
 import { FOREST_BALANCE_EUROSTAT_API_URL, validatedForestBalanceProjection } from "./indicators.mjs";
 import { normalize } from "./search_query_terms.mjs";
 import { sourceEvidenceEligibility } from "./source-registry.mjs";
+
+// Symbols stay inside the ranked objects and are never projected to JSON.
+// Each entry refers to an actual private corpus row, not a public result ID.
+export const CORPUS_PROVENANCE = Symbol("corpus-provenance");
+const UNKNOWN_CORPUS_PROVENANCE = Object.freeze({});
+
+export function withUnprovenCorpusProvenance(document) {
+  return { ...document, [CORPUS_PROVENANCE]: [UNKNOWN_CORPUS_PROVENANCE] };
+}
+
+export function hasUnprovenCorpusProvenance(document) {
+  return document?.[CORPUS_PROVENANCE]?.includes(UNKNOWN_CORPUS_PROVENANCE) === true;
+}
+
+function mergedCorpusProvenance(left, right) {
+  const first = left?.[CORPUS_PROVENANCE] || [];
+  const second = right?.[CORPUS_PROVENANCE] || [];
+  return first.length || second.length
+    ? { [CORPUS_PROVENANCE]: [...new Set([...first, ...second])] }
+    : {};
+}
 const EXPLICIT_ANSWER_EVIDENCE_POLICIES = new Set(["claim-specific", "timestamped", "versioned"]);
 export function clean(value = "") {
   return String(value || "").replace(/\s+/gu, " ").trim();
@@ -173,6 +194,7 @@ function mergeDuplicate(current, candidate) {
     return {
       ...preferred,
       ...retainedForestBalanceFields(preferred),
+      ...mergedCorpusProvenance(current, candidate),
       _relevance: Math.max(Number(preferred._relevance) || 0, Number(fallback._relevance) || 0),
     };
   }
@@ -267,6 +289,7 @@ function mergeDuplicate(current, candidate) {
       : [...new Set([...(preferred.tags || preferred.topics || []), ...(fallback.tags || fallback.topics || [])])].slice(0, 12),
     sourceTier: richerEvidence.sourceTier,
     _relevance: Math.max(Number(preferred._relevance) || 0, Number(fallback._relevance) || 0),
+    ...mergedCorpusProvenance(current, candidate),
   };
   // The source use policy is part of the retained body, like its timestamp. The
   // spreads above may have carried an alias's witness across, so the witness is

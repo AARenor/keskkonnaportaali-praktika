@@ -188,6 +188,23 @@ function sourceCopyExpiryAt(source = {}) {
   return windows.length ? Math.min(...windows) : null;
 }
 
+// A verified explanatory page can permit a snippet after its separate
+// answer-evidence freshness window. Observations and explicitly dated values
+// keep the stricter freshness bound.
+export function publicationSnippetExpiry(source, copy) {
+  const publisherPage = copy?.permitted && copy.scope === "policy" && copy.binding
+    && (copy.policy?.contentKind === "fetched-html" || copy.policy?.contentKind === "fetched-pdf")
+    && (source.retrieval === "approved-page-hydration" || source.retrieval === "official-federated-search")
+    && (source.evidencePolicy === "versioned" || source.evidencePolicy === "route-only")
+    && source.freshness?.class === "cached-official-page"
+    && source.freshness?.basis === "retrieved-at"
+    && source._evidenceObservedAt == null && source._evidenceValidFrom == null
+    && source._evidenceValidUntil == null && source.dataAsOf == null;
+  if (!publisherPage) return sourceCopyExpiryAt(source);
+  const deadline = Date.parse(String(copy.policy.directives.unavailableAfter || ""));
+  return Number.isFinite(deadline) ? deadline : null;
+}
+
 /**
  * The earliest copied-text window among the sources this response actually
  * shows or cites, or null when nothing it shows is windowed. A final response
@@ -216,14 +233,17 @@ export function publicationCopyExpiry(response = {}) {
 // public source list it carries no longer holds a policy. The bound is therefore
 // computed from the private list, and an already projected response keeps the
 // bound it inherited so a second projection cannot drop it.
-function attachPublicationCopyExpiry(value, sources = [], cited = new Set()) {
+function attachPublicationCopyExpiry(value, sources = [], cited = new Set(), { published = null, now = Date.now() } = {}) {
   const inherited = value?.[ANSWER_SOURCE_EXPIRY];
   let earliest = typeof inherited === "number" && Number.isFinite(inherited) ? inherited : null;
-  for (const source of sources) {
-    const contributes = Boolean(source?.evidenceExcerpt || source?.summary)
-      || cited.has(Number(source?.citation));
-    if (!contributes) continue;
-    const expiryAt = sourceCopyExpiryAt(source);
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index];
+    const shown = published ? published[index] : source;
+    const evidence = cited.has(Number(source?.citation)) || Boolean(shown?.evidenceExcerpt);
+    if (!evidence && !shown?.summary) continue;
+    const expiryAt = evidence
+      ? sourceCopyExpiryAt(source)
+      : publicationSnippetExpiry(source, sourceCopyPermission(source, { purpose: "snippet", now }));
     if (expiryAt === null) continue;
     earliest = earliest === null ? expiryAt : Math.min(earliest, expiryAt);
   }
@@ -511,7 +531,7 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
         note: "Otsingutulemused on kuvatud allpool, kuid neist ei koostatud faktivastust.",
       },
       sources: withheldProxy ? publicSourceList(sources, { copiedText: false }) : [],
-    }, withheldProxy ? sources : [], new Set());
+    });
   }
   const visibleSources = usedCitations.size
     ? sources.filter((source) => usedCitations.has(source.citation))
@@ -534,10 +554,6 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
       ...(chart && !withheldCitations.has(Number(chart.citation)) ? [chart.citation] : []),
     ])
     : usedCitations;
-  const expirySources = partialCompound
-    ? visibleSources.filter((source, index) => remainingCitations.has(source.citation)
-      || publishedSources[index].summary || publishedSources[index].evidenceExcerpt)
-    : visibleSources;
   const projected = attachPublicationCopyExpiry({
     ...response,
     clarification: withheldAnswer ? WITHHELD_COPY_CLARIFICATION
@@ -559,6 +575,6 @@ export function publicResponse(draft, { now = Date.now(), copyNow = Date.now() }
           })),
       }) : answer,
     sources: publishedSources,
-  }, expirySources, remainingCitations);
+  }, visibleSources, remainingCitations, { published: publishedSources, now: copyClock });
   return attachAnswerSourceProof(projected, visibleSources, copyClock);
 }

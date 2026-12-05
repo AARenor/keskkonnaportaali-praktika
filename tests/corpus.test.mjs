@@ -13,6 +13,7 @@ import {
   planCorpusDocumentAdmission,
   CORPUS_OVERFLOW_DELETE_SQL,
   OFFICIAL_DISCOVERY_DELETE_SQL,
+  OFFICIAL_DISCOVERY_RETENTION_HOURS,
   OFFICIAL_DISCOVERY_RETIRE_SQL,
   PORTAL_UNAVAILABLE_DELETE_SQL,
 } from "../server/corpus_storage.mjs";
@@ -126,6 +127,19 @@ test("public corpus source exposes only explicit page update provenance, never s
   assert.equal(publicSearchItem(row).updated, "01.10.2026");
   assert.equal(publicSearchItem({ ...row, metadata: {} }).updated, undefined);
   assert.equal(publicSearchItem({ ...row, metadata: { source_updated_at: "2026-02-31" } }).updated, undefined);
+});
+
+test("live discovery carries a private finite availability deadline", () => {
+  const seen = "2026-10-02T12:00:00.000Z";
+  const row = {
+    id: 8, source_key: "official-live-search", canonical_url: "https://keskkonnaportaal.ee/et/mets",
+    title: "Mets", source_tier: "official", last_seen_at: seen, metadata: {},
+  };
+  const item = publicSearchItem(row);
+  assert.equal(item._corpusAvailableUntil, Date.parse(seen) + OFFICIAL_DISCOVERY_RETENTION_HOURS * 3_600_000);
+  assert.equal(publicSearchItem({ ...row, last_seen_at: null })._corpusAvailableUntil, 0);
+  assert.equal(Object.hasOwn(publicSearchItem({ ...row, source_key: "portal-catalog" }), "_corpusAvailableUntil"), false);
+  assert.equal(Object.hasOwn(publicSearchListing({ items: [item] }).items[0], "_corpusAvailableUntil"), false);
 });
 
 function mockCorpusHttpsRequest(responses, calls = []) {
@@ -345,7 +359,15 @@ test("hydration commits only when the locked post-update capacity counter stays 
       async query(sql) {
         const text = String(sql).trim();
         calls.push(text);
-        if (text.startsWith("UPDATE practice_corpus_documents")) return { rowCount: 1, rows: [{ id: 1 }] };
+        if (text.startsWith("SELECT document.source_key")) {
+          return { rowCount: 1, rows: [{
+            source_key: "official-page-hydration", metadata: {}, body_index_allowed: false,
+            is_available: true, has_copy: true, policy_valid: false,
+          }] };
+        }
+        if (text.startsWith("UPDATE practice_corpus_documents")) {
+          return { rowCount: 1, rows: [{ id: 1, next_policy: null, next_policy_valid: false }] };
+        }
         if (text.startsWith("SELECT row_count, total_bytes, version")) {
           return { rows: [{ row_count: "1", total_bytes: String(totalBytes), version: 1 }] };
         }
@@ -367,6 +389,8 @@ test("hydration commits only when the locked post-update capacity counter stays 
   assert.equal(accepted.persisted, true);
   assert.equal(accepted.calls.at(-1), "COMMIT");
   assert.ok(accepted.calls.findIndex((sql) => sql.includes("practice-corpus-retention-capacity"))
+    < accepted.calls.findIndex((sql) => sql.startsWith("UPDATE practice_corpus_documents")));
+  assert.ok(accepted.calls.findIndex((sql) => sql.includes("FOR UPDATE"))
     < accepted.calls.findIndex((sql) => sql.startsWith("UPDATE practice_corpus_documents")));
 
   const rejected = await run(1_001);

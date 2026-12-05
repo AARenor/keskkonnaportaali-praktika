@@ -6,7 +6,9 @@ import {
   listingWindowKey,
   LISTING_WINDOW_TTL_MS,
   pageListingWindow,
+  searchSourcePolicyEpoch,
 } from "../server/listing_window.mjs";
+import * as corpusListingState from "../server/corpus_listing_state.mjs";
 
 const keyParts = {
   query: "mida loetakse lageraieks",
@@ -122,6 +124,86 @@ test("benign discovery or hydration refreshes corpus lookup without expiring a r
   assert.equal(corpusCache.set("fresh-query", { ids: ["stale"] }, { expectedFreshness: freshness }), false);
   assert.equal(getBoundListingWindow(retrievalCache, { ...keyParts, revision: "new", windowId: "retained" }), window);
   assert.equal(retrievalCache.setWindow(keyParts, { ...window, windowId: "later" }, { expectedGeneration: generation }), true);
+});
+
+test("unwitnessed hydration failures keep in-flight pages, but revocations invalidate them", () => {
+  const { corpusListingWindows, invalidateAfterHydrationAttempt } = corpusListingState;
+  assert.equal(typeof invalidateAfterHydrationAttempt, "function");
+  const retrievalCache = createListingWindowCache({ now: () => 0 });
+  const generation = retrievalCache.generation();
+  const policyEpoch = searchSourcePolicyEpoch();
+  const first = { windowId: "attempt-first", ids: ["one", "two"] };
+  corpusListingWindows.set("attempt-lookup", { ids: ["one"] });
+
+  invalidateAfterHydrationAttempt({ rowCount: 1, possiblyRevoked: false });
+  assert.equal(corpusListingWindows.get("attempt-lookup"), null);
+  assert.equal(searchSourcePolicyEpoch(), policyEpoch);
+  assert.equal(retrievalCache.generation(), generation);
+  assert.equal(retrievalCache.setWindow(keyParts, first, { expectedGeneration: generation }), true);
+  assert.equal(getBoundListingWindow(retrievalCache, { ...keyParts, windowId: first.windowId }), first);
+
+  invalidateAfterHydrationAttempt({ rowCount: 1, possiblyRevoked: true });
+  assert.notEqual(searchSourcePolicyEpoch(), policyEpoch);
+  assert.equal(getBoundListingWindow(retrievalCache, { ...keyParts, windowId: first.windowId }), null);
+  assert.equal(retrievalCache.setWindow(keyParts, { ...first, windowId: "attempt-late" }, { expectedGeneration: generation }), false);
+
+  const afterRevocation = retrievalCache.generation();
+  invalidateAfterHydrationAttempt({ rowCount: 0, possiblyRevoked: false });
+  assert.equal(retrievalCache.generation(), afterRevocation);
+  invalidateAfterHydrationAttempt({ rowCount: 1 });
+  assert.notEqual(retrievalCache.generation(), afterRevocation, "unknown classifications invalidate conservatively");
+});
+
+test("opaque retained-window markers bind an exact entry and honor eviction and expiry", () => {
+  let now = 0;
+  const cache = createListingWindowCache({ ttlMs: 100, maxEntries: 1, now: () => now });
+  const first = { windowId: "identity-first", corpusItems: [{ content: "private source copy" }] };
+  const second = { windowId: "identity-second" };
+  assert.equal(cache.setWindow(keyParts, first), true);
+  const firstMarker = cache.windowMarker(first.windowId, first);
+  assert.ok(firstMarker);
+  assert.equal(Object.isFrozen(firstMarker), true);
+  assert.deepEqual(Reflect.ownKeys(firstMarker), []);
+  assert.equal(cache.windowMarker(first.windowId, { ...first }), null);
+  assert.equal(cache.hasWindowMarker(first.windowId, firstMarker), true);
+  assert.equal(cache.hasWindowMarker(first.windowId, Object.freeze({})), false);
+  assert.equal(cache.hasWindowMarker("wrong-window", firstMarker), false);
+  assert.equal(cache.setWindow(keyParts, second), true);
+  const secondMarker = cache.windowMarker(second.windowId, second);
+  assert.equal(cache.hasWindowMarker(first.windowId, firstMarker), false);
+  assert.equal(cache.hasWindowMarker(second.windowId, secondMarker), true);
+  assert.equal(cache.setWindow(keyParts, first), true);
+  assert.equal(cache.hasWindowMarker(first.windowId, firstMarker), false, "same ID and value get a new entry identity");
+  assert.equal(cache.hasWindowMarker(second.windowId, secondMarker), false);
+  const replacementMarker = cache.windowMarker(first.windowId, first);
+  now = 100;
+  assert.equal(cache.hasWindowMarker(first.windowId, replacementMarker), false);
+});
+
+test("policy epoch changes only on explicit policy invalidation", () => {
+  const cache = createListingWindowCache({ now: () => 0 });
+  const policyEpoch = searchSourcePolicyEpoch();
+  cache.clearFreshness();
+  assert.equal(searchSourcePolicyEpoch(), policyEpoch);
+  cache.clear();
+  assert.equal(searchSourcePolicyEpoch(), policyEpoch);
+  cache.clear({ sourcePolicyChanged: true });
+  assert.equal(searchSourcePolicyEpoch(), policyEpoch + 1);
+});
+
+test("a known dependency deadline bounds both page lookup and marker replay", () => {
+  let now = 0;
+  const cache = createListingWindowCache({ ttlMs: 1_000, now: () => now });
+  const window = { windowId: "deadline-window" };
+  assert.equal(cache.setWindow(keyParts, window, { expiresAt: 50 }), true);
+  const marker = cache.windowMarker(window.windowId, window);
+  now = 49;
+  assert.equal(cache.hasWindowMarker(window.windowId, marker), true);
+  assert.equal(getBoundListingWindow(cache, { ...keyParts, windowId: window.windowId }), window);
+  now = 50;
+  assert.equal(cache.hasWindowMarker(window.windowId, marker), false);
+  assert.equal(getBoundListingWindow(cache, { ...keyParts, windowId: window.windowId }), null);
+  assert.equal(cache.setWindow(keyParts, window, { expiresAt: 50 }), false);
 });
 
 test("default listing retention spans answer generation and normal reading", () => {

@@ -131,7 +131,7 @@ export function buildCorpusCandidateQuery({
         FROM ranked
       )
       SELECT id, source_key, canonical_url, title, summary, content, organization, category,
-             published_at, published_label, topics, source_tier, content_hash, fetched_at, metadata,
+             published_at, published_label, topics, source_tier, content_hash, fetched_at, last_seen_at, metadata,
              index_allowed, relevance, (SELECT COUNT(*) FROM candidate_ids) AS matched_window_count
       FROM bucketed
       ORDER BY ${orderClause}

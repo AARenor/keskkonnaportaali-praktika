@@ -10,19 +10,22 @@
 // This module never reaches the network and never touches an Express request.
 
 import { officialCitationUrlEligibility } from "./citation-policy.mjs";
+import { LISTING_WINDOW_CANDIDATE_LIMIT, LISTING_WINDOW_MAX_PAGES, searchSourcePolicyEpoch } from "./listing_window.mjs";
 import { evidenceDocumentsFromListing, projectSearchListingCopy, stablePublicResultId } from "./retrieval_listing.mjs";
-import { resultPublishedAt } from "./retrieval_deduplication.mjs";
+import { hasUnprovenCorpusProvenance, resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { publicSourceWitnessKey, sourceComparisonWitnessKey, sourceEvidenceBinding, sourceIsLinkedToVisibleService } from "./source-identity.mjs";
 import { sourceCanSupportPublicCitation, sourceCopyPermission } from "./source-registry.mjs";
 import { normalizeSearchFilters } from "./corpus_query.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import { noticeFilingCandidate } from "./notice_query.mjs";
+import { NO_ANSWER_EYEBROW, NO_ANSWER_INTRO } from "./search_response.mjs";
 import {
   ANSWER_SOURCE_EXPIRY,
   ANSWER_SOURCE_PROOF,
   admittedAnswerSourceProof,
   publicationCopyExpiry,
+  publicationSnippetExpiry,
   withholdPublicationCopy,
 } from "./search_public_response.mjs";
 
@@ -99,23 +102,6 @@ function sameEvidenceSnapshot(left, right) {
   return first.version === second.version && first.snapshotHash === second.snapshotHash;
 }
 
-// A verified publisher's explanatory page snippet has its own copy window.
-// The age of its answer evidence is separate, including after a row becomes
-// route-only. Typed observations and sources with explicit validity metadata
-// retain their stricter freshness deadline.
-function listingSnippetExpiry(source, copy) {
-  const publisherPage = copy.scope === "policy" && copy.binding
-    && (copy.policy?.contentKind === "fetched-html" || copy.policy?.contentKind === "fetched-pdf")
-    && (source.retrieval === "approved-page-hydration" || source.retrieval === "official-federated-search")
-    && (source.evidencePolicy === "versioned" || source.evidencePolicy === "route-only")
-    && source.freshness?.class === "cached-official-page"
-    && source.freshness?.basis === "retrieved-at"
-    && source._evidenceObservedAt == null && source._evidenceValidFrom == null
-    && source._evidenceValidUntil == null && source.dataAsOf == null;
-  if (!publisherPage) return publicationCopyExpiry({ sources: [source] });
-  const deadline = Date.parse(String(copy.policy.directives.unavailableAfter || ""));
-  return Number.isFinite(deadline) ? deadline : null;
-}
 
 // Prove each copied excerpt against its own raw row, not another occurrence of
 // the same URL or public ID. Compare duplicates by canonical passage witness so
@@ -156,7 +142,7 @@ function listingCopyExpiry(listing, rawItems, now) {
       && (previous.summary !== summary || previous.binding !== copy?.binding
         || !sameEvidenceSnapshot(previous.source, source))) return 0;
     if (!previous) seen.set(witness, { source, summary, binding: copy?.binding });
-    if (summary) expiresAt = earliestBound(expiresAt, listingSnippetExpiry(source, copy));
+    if (summary) expiresAt = earliestBound(expiresAt, publicationSnippetExpiry(source, copy));
   }
   return expiresAt;
 }
@@ -267,69 +253,117 @@ function sourceMatchesAnswerProof(source, proof, now, queries) {
   return false;
 }
 
-// A public source link is only a membership hint. The opaque proof was issued
-// while the private answer source still had its evidence and publisher policy.
-// Match that proof against the actual ranked source, not a similarly named URL.
-function answerProofMatchesListing(card, rawListing, now, queries) {
+function matchesPublicSource(source, published) {
+  return source.url === published.url && source.locator === published.locator
+    && stablePublicResultId(source) === published.id;
+}
+
+// Only the ordered prefix that the public pager still holds can supply a
+// citation outside the results already shown to the reader.
+function retainedRankedPrefix(listing, retainedWindow) {
+  const { page, pageSize, pageCount, windowId, items, evidenceCandidates } = listing || {};
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50
+    || !Number.isInteger(pageCount) || page > pageCount || pageCount > LISTING_WINDOW_MAX_PAGES
+    || typeof windowId !== "string" || !windowId || listing.windowExpired === true
+    || !Array.isArray(items) || !Array.isArray(evidenceCandidates)
+    || Math.ceil(evidenceCandidates.length / pageSize) !== pageCount
+    || retainedWindow?.() !== true) return null;
+  const offset = (page - 1) * pageSize;
+  if (items.length !== Math.min(pageSize, evidenceCandidates.length - offset)) return null;
+  return items.every((item, index) => {
+    const candidate = evidenceCandidates[offset + index];
+    const witness = item && sourceComparisonWitnessKey(item);
+    return witness && candidate && sourceComparisonWitnessKey(candidate) === witness
+      && item.url === candidate.url && item.locator === candidate.locator
+      && stablePublicResultId(item) === stablePublicResultId(candidate);
+  }) ? evidenceCandidates : null;
+}
+
+function listingForSynthesis(listing, retainedWindow, isCopyPolicyCurrent) {
+  if (!listing) return listing;
+  if (isCopyPolicyCurrent?.() === false) {
+    return { ...listing, windowId: null, items: [], evidenceCandidates: [] };
+  }
+  if (!Array.isArray(listing.evidenceCandidates) || retainedRankedPrefix(listing, retainedWindow)) return listing;
+  return { ...listing, windowId: null, evidenceCandidates: listing.items || [] };
+}
+
+function sourcePolicyProbe() {
+  const generation = searchSourcePolicyEpoch();
+  return () => searchSourcePolicyEpoch() === generation;
+}
+
+// A public source link is only a membership hint. Match the private admission
+// proof against the exact passage and publisher decision, including any
+// conflicting occurrence of that passage. A legacy card without a proof can
+// never rely on a later page.
+function answerWitnesses(card, listing, ranked, now, queries, cited) {
+  if (!Array.isArray(card.sources)) return null;
   const proof = admittedAnswerSourceProof(card);
-  const cited = responseCitationSet(card);
-  if (!Object.hasOwn(card, ANSWER_SOURCE_EXPIRY) || !proof || !cited?.size
-    || proof.length !== cited.size || !Array.isArray(card.sources)) return false;
-  const visible = Array.isArray(rawListing?.items) ? rawListing.items : [];
-  const candidates = [...new Set([
-    ...visible,
-    ...(Array.isArray(rawListing?.evidenceCandidates) ? rawListing.evidenceCandidates : []),
-  ])];
-  for (const entry of proof) {
-    if (!cited.has(entry.citation)) return false;
-    const published = card.sources.filter((source) => source?.citation === entry.citation);
-    if (published.length !== 1 || published[0].id !== entry.id || published[0].url !== entry.url
-      || published[0].locator !== entry.locator) return false;
-    const samePassage = candidates.filter((source) => sourceComparisonWitnessKey(source) === entry.witnessKey);
+  if (proof && (!Object.hasOwn(card, ANSWER_SOURCE_EXPIRY) || proof.length !== cited.size)) return null;
+  const visible = Array.isArray(listing?.items) ? listing.items : [];
+  const candidates = new Set(visible);
+  for (const source of (listing?.evidenceCandidates || []).slice(0, LISTING_WINDOW_CANDIDATE_LIMIT)) candidates.add(source);
+  const onPage = new Set();
+  const ranks = new Map();
+  for (const citation of cited) {
+    const published = card.sources.filter((source) => source?.citation === citation);
+    if (published.length !== 1) return null;
+    const item = published[0];
+    const key = publicSourceWitnessKey(item);
+    if (!key) return null;
+    const entry = proof?.find((value) => value.citation === citation);
+    if (proof && (!entry || item.id !== entry.id || item.url !== entry.url
+      || item.locator !== entry.locator || key !== entry.witnessKey)) return null;
+
+    if (!entry) {
+      const current = visible.find((source) => publicSourceWitnessKey(source) === key && matchesPublicSource(source, item));
+      if (!current) continue;
+      const permission = sourceCopyPermission(current, { purpose: "evidence", now });
+      if (!permission.permitted || !sourceCanSupportPublicCitation(current, { now }).eligible) return null;
+      for (const source of candidates) {
+        if (source !== current && sourceComparisonWitnessKey(source) === key
+          && (!sourceCanSupportPublicCitation(source, { now }).eligible || !sameEvidenceSnapshot(current, source)
+            || sourceCopyPermission(source, { purpose: "evidence", now }).binding !== permission.binding)) return null;
+      }
+      onPage.add(citation);
+      continue;
+    }
+
     const linked = entry.serviceSource && sourceMatchesAnswerProof(entry.serviceSource, entry, now, queries)
       && sourceIsLinkedToVisibleService(entry.serviceSource, visible);
-    if (samePassage.some((source) => {
+    const direct = new Set();
+    for (const source of candidates) {
+      if (sourceComparisonWitnessKey(source) !== key) continue;
       const boundRoute = linked && source.evidencePolicy === "route-only"
         && source._answerEvidenceEligible === false
         && sourceIsLinkedToVisibleService(entry.serviceSource, [source]);
-      return !boundRoute && !sourceMatchesAnswerProof(source, entry, now, queries);
-    })) return false;
-    const direct = samePassage.some((source) => stablePublicResultId(source) === entry.id
-      && source.url === entry.url && source.locator === entry.locator
-      && sourceMatchesAnswerProof(source, entry, now, queries));
-    if (!direct && !linked) return false;
+      if (boundRoute) continue;
+      if (!sourceMatchesAnswerProof(source, entry, now, queries)) return null;
+      if (matchesPublicSource(source, item)) direct.add(source);
+    }
+    if (!direct.size && !linked) return null;
+    if (linked || visible.some((source) => direct.has(source))) onPage.add(citation);
+    // Prefer the visible occurrence. A source from another page also needs a
+    // proven corpus origin so the pager can revalidate that exact position.
+    const offset = ranked ? (listing.page - 1) * listing.pageSize : 0;
+    const visibleIndex = visible.findIndex((source) => direct.has(source));
+    const index = visibleIndex >= 0 ? offset + visibleIndex : ranked?.findIndex((source) => (
+      direct.has(source) && !hasUnprovenCorpusProvenance(source)
+    ));
+    if (ranked && index >= 0) ranks.set(citation, index + 1);
   }
-  return true;
+  return { onPage, ranks };
 }
 
-// evidenceCandidates is the retained ordered prefix used by the frozen paging
-// window, not the filtered evidence projection. Refuse locations if the
-// currently visible slice does not agree with that prefix.
-function annotateAnswerLocations(card, listing, now, queries) {
-  const { page, pageSize, pageCount, windowId, items, evidenceCandidates } = listing || {};
-  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1
-    || !Number.isInteger(pageCount) || pageCount < 1 || typeof windowId !== "string" || !windowId
-    || !Array.isArray(items) || !Array.isArray(evidenceCandidates)) return card;
-  const offset = (page - 1) * pageSize;
-  if (items.some((item, index) => {
-    const candidate = evidenceCandidates[offset + index];
-    return !candidate || !sourceComparisonWitnessKey(item)
-      || sourceComparisonWitnessKey(item) !== sourceComparisonWitnessKey(candidate)
-      || stablePublicResultId(item) !== stablePublicResultId(candidate);
-  })) return card;
-  const proof = admittedAnswerSourceProof(card);
+function annotateAnswerLocations(card, listing, ranks) {
+  if (!ranks.size) return card;
   const sources = card.sources.map((source) => {
-    const entry = proof.find((item) => item.citation === source.citation);
-    const key = publicSourceWitnessKey(source);
-    if (!entry || !key) return source;
-    const index = evidenceCandidates.findIndex((candidate) =>
-      publicSourceWitnessKey(candidate) === key
-      && stablePublicResultId(candidate) === entry.id
-      && sourceMatchesAnswerProof(candidate, entry, now, queries));
-    if (index < 0) return source;
-    const listingPage = Math.floor(index / pageSize) + 1;
-    if (listingPage > 3 || listingPage > pageCount) return source;
-    return { ...source, listingRank: index + 1, listingPage, listingWindowId: windowId };
+    const listingRank = ranks.get(source.citation);
+    if (!listingRank) return source;
+    return {
+      ...source, listingRank, listingPage: Math.ceil(listingRank / listing.pageSize), listingWindowId: listing.windowId,
+    };
   });
   return { ...card, sources };
 }
@@ -362,7 +396,7 @@ function listingForIndependentAnswer(listing, rawItems, answerBound, now) {
       remove.add(index);
       continue;
     }
-    const bound = listingSnippetExpiry(source, copy);
+    const bound = publicationSnippetExpiry(source, copy);
     if (Number.isFinite(bound) && (bound <= now || answerBound === null || bound < answerBound)) remove.add(index);
   }
   if (!remove.size) return listing;
@@ -372,24 +406,75 @@ function listingForIndependentAnswer(listing, rawItems, answerBound, now) {
   };
 }
 
-function independentlyProjectAnswerListing(payload, rawListing, now, queries) {
+function scopeAnswerCitations(payload, allows, keepLocations = false) {
+  const card = payload.result;
+  const answer = card.answer;
+  const stillSupported = (citations) => citations?.length && citations.every(allows);
+  const keepsIntro = stillSupported(answer.introCitations);
+  const introCitations = keepsIntro ? answer.introCitations : [];
+  const parts = answer.parts.filter((part) => stillSupported(part.citations));
+  const chart = allows(card.chart?.citation) ? card.chart : undefined;
+  const kept = new Set([...introCitations, ...parts.flatMap(({ citations }) => citations)]);
+  if (chart) kept.add(chart.citation);
+  const partial = kept.size > 0;
+  const sources = card.sources.filter((source) => kept.has(source.citation));
+  return {
+    ...payload,
+    result: {
+      ...card,
+      answer: {
+        eyebrow: partial ? "Osaline vastus" : NO_ANSWER_EYEBROW,
+        title: partial ? "Vastus küsimuse osale" : NO_ANSWER_EYEBROW,
+        intro: keepsIntro ? answer.intro : partial
+          ? "Otsingutulemustes saab praegu kontrollida ainult osa vastusest." : NO_ANSWER_INTRO,
+        introCitations,
+        parts,
+        note: "",
+        ...(partial && answer.format ? { format: answer.format } : {}),
+      },
+      chart,
+      sources: keepLocations ? sources : sources.map(({
+        listingRank: _rank, listingPage: _page, listingWindowId: _window, ...source
+      }) => source),
+      clarification: "Kõiki vastuse allikaid ei saa nendes otsingutulemustes kontrollida. Proovi otsingut uuesti.",
+    },
+  };
+}
+
+function independentlyProjectAnswerListing(payload, rawListing, now, queries, retainedWindow) {
   const card = payload?.result;
-  const rawItems = Array.isArray(rawListing?.items) ? rawListing.items : [];
-  if (!card || !admittedAnswerSourceProof(card)) return payload;
-  // An admitted proof that contradicts the actual ranked source is not an
-  // optimisation miss: no later listing deadline may release that answer.
-  if (!answerProofMatchesListing(card, rawListing, now, queries)) return eventFallback(payload);
-  const locatedCard = annotateAnswerLocations(card, rawListing, now, queries);
+  const cited = responseCitationSet(card);
+  if (!cited?.size) return { payload };
+  const ranked = retainedRankedPrefix(rawListing, retainedWindow);
+  const witnesses = answerWitnesses(card, rawListing, ranked, now, queries, cited);
+  if (!witnesses) return { payload: eventFallback(payload) };
+
+  const { onPage, ranks } = witnesses;
+  const outsidePage = [...cited].filter((citation) => !onPage.has(citation));
+  const locatedCard = annotateAnswerLocations(card, rawListing, ranks);
   const answerBound = publicationCopyExpiry(card);
+  const rawItems = Array.isArray(rawListing?.items) ? rawListing.items : [];
   const nested = card.searchResults;
   const top = payload.searchResults;
   const projectedNested = nested ? listingForIndependentAnswer(nested, rawItems, answerBound, now) : null;
   const projectedTop = top ? listingForIndependentAnswer(top, rawItems, answerBound, now) : null;
-  if ((nested && !projectedNested) || (top && !projectedTop)) return payload;
-  return {
+  // Listing copy will still cross its own conservative replay check below.
+  // Its ability to be shortened is independent of a proven citation location.
+  const projected = {
     ...payload,
-    result: { ...locatedCard, ...(nested ? { searchResults: projectedNested } : {}) },
-    ...(top ? { searchResults: projectedTop } : {}),
+    result: { ...locatedCard, ...(projectedNested ? { searchResults: projectedNested } : {}) },
+    ...(projectedTop ? { searchResults: projectedTop } : {}),
+  };
+  if (!outsidePage.length) return { payload: projected };
+  const isOnPage = (citation) => onPage.has(citation);
+  let scoped = projected;
+  if (outsidePage.some((citation) => !ranks.has(citation))) {
+    scoped = scopeAnswerCitations(projected, (citation) => isOnPage(citation) || ranks.has(citation), true);
+    if (scoped.result.sources.every((source) => isOnPage(source.citation))) return { payload: scoped };
+  }
+  return {
+    payload: scoped,
+    witnessWindow: { available: retainedWindow, fallback: scopeAnswerCitations(scoped, isOnPage) },
   };
 }
 
@@ -413,13 +498,28 @@ function eventExpiryBound({ payload, rawListing, now }) {
 function eventFallback(payload) {
   const card = payload?.result ?? null;
   const topListing = payload?.searchResults ?? null;
+  const noAnswer = card?.answer?.eyebrow === NO_ANSWER_EYEBROW
+    && card.answer.intro === NO_ANSWER_INTRO
+    && Array.isArray(card.answer.introCitations) && card.answer.introCitations.length === 0
+    && Array.isArray(card.answer.parts) && card.answer.parts.length === 0
+    && !card.chart;
+  const withheld = card ? withholdPublicationCopy(card) : null;
+  if (noAnswer) {
+    // A copy in the listing expired, not an answer that was ever released.
+    // Retain only the fixed no-answer message and the links-only projection.
+    withheld.answer = {
+      eyebrow: NO_ANSWER_EYEBROW, title: NO_ANSWER_EYEBROW, intro: NO_ANSWER_INTRO,
+      introCitations: [], parts: [], note: "",
+    };
+    withheld.clarification = null;
+  }
   return {
     ...payload,
     // The card, including any listing it carries, is reprojected by the module
     // that owns the copy policy: it builds from an allowlist, so a body, a
     // witness or a digest cannot survive in it.
     ...(card ? { result: {
-      ...withholdPublicationCopy(card),
+      ...withheld,
       ...(card.searchResults && typeof card.searchResults === "object"
         ? { searchResults: linksOnlyListing(card.searchResults) } : {}),
     } } : {}),
@@ -430,12 +530,26 @@ function eventFallback(payload) {
   };
 }
 
-function expiryOptionsFor({ payload, rawListing, now }) {
+function containsPublishedCopy(payload) {
+  const card = payload?.result;
+  const hasListingCopy = (listing) => Array.isArray(listing?.items) && listing.items.some((item) => item?.summary);
+  return Boolean(card?.chart || card?.answer?.introCitations?.length
+    || (Array.isArray(card?.answer?.parts) && card.answer.parts.some((part) => part?.citations?.length))
+    || (Array.isArray(card?.sources) && card.sources.some((source) => source?.summary || source?.evidenceExcerpt))
+    || hasListingCopy(card?.searchResults) || hasListingCopy(payload?.searchResults));
+}
+
+function expiryOptionsFor({ payload, rawListing, now, witnessWindow, isCopyPolicyCurrent }) {
   const bound = eventExpiryBound({ payload, rawListing, now });
-  if (!Number.isFinite(bound)) return undefined;
-  // Both or neither: a window the reader cannot be protected from is worse than
-  // no window at all, so the replacement is built with the bound.
-  return { expiresAt: bound, fallback: eventFallback(payload) };
+  const timed = Number.isFinite(bound);
+  const guarded = isCopyPolicyCurrent && containsPublishedCopy(payload);
+  if (!timed && !guarded) return witnessWindow ? { witnessWindow } : undefined;
+  return {
+    ...(timed ? { expiresAt: bound } : {}),
+    ...(guarded ? { isCopyPolicyCurrent } : {}),
+    fallback: eventFallback(payload),
+    ...(witnessWindow ? { witnessWindow } : {}),
+  };
 }
 
 // Mirror the producer's assessment and retrieval contexts without carrying a
@@ -469,6 +583,7 @@ export function createSearchJobRun({
   clientKey,
   acquireSlot,
   listing,
+  listingRetentionProbe = () => null,
   answerSearch,
   answerFollowUp,
   fallbackAnswer,
@@ -522,6 +637,8 @@ export function createSearchJobRun({
     // job terminal, while the registry accounting follows the runner promise,
     // which resolves only on real settlement or at process shutdown.
     let rawListing = null;
+    let retainedWindow = null;
+    let isCopyPolicyCurrent = null;
     const pendingCleanups = new Set();
     const trackCleanup = (operation) => {
       if (!operation) return Promise.resolve();
@@ -544,8 +661,14 @@ export function createSearchJobRun({
       const emitEvent = (type, payload) => {
         const clock = now();
         const privatePayload = privateReplayPayload(payload, replayPrivacy);
-        const safePayload = independentlyProjectAnswerListing(privatePayload, rawListing, clock, projectionQueries);
-        const options = expiryOptionsFor({ payload: safePayload, rawListing, now: clock });
+        if (isCopyPolicyCurrent?.() === false && containsPublishedCopy(privatePayload)) {
+          emit(type, eventFallback(privatePayload));
+          return;
+        }
+        const { payload: safePayload, witnessWindow } = independentlyProjectAnswerListing(
+          privatePayload, rawListing, clock, projectionQueries, retainedWindow,
+        );
+        const options = expiryOptionsFor({ payload: safePayload, rawListing, now: clock, witnessWindow, isCopyPolicyCurrent });
         const clean = safePayload?.result
           ? { ...safePayload, result: withoutExpirySymbol(safePayload.result) }
           : safePayload;
@@ -567,6 +690,9 @@ export function createSearchJobRun({
         listing: async () => {
           // Kept for the expiry bound: the published listing has no policy left,
           // and the raw items are the only place the windows still exist.
+          // A rights change during the read cannot authorize bytes fetched
+          // on either side of that race.
+          isCopyPolicyCurrent = sourcePolicyProbe();
           rawListing = await listing({
             page: scope.page,
             pageSize: scope.pageSize,
@@ -574,6 +700,7 @@ export function createSearchJobRun({
             deadlineAt,
             signal,
           });
+          retainedWindow = listingRetentionProbe(rawListing);
           return rawListing;
         },
         answer: (searchResults) => {
@@ -581,7 +708,7 @@ export function createSearchJobRun({
             signal,
             startedAt,
             deadlineAt: answerDeadline(now()),
-            searchResults,
+            searchResults: listingForSynthesis(searchResults, retainedWindow, isCopyPolicyCurrent),
             llmClientKey: clientKey,
             onBackgroundCleanup: trackCleanup,
           };
@@ -598,7 +725,9 @@ export function createSearchJobRun({
             }),
           });
         },
-        fallbackAnswer,
+        fallbackAnswer: ({ reason, searchResults }) => fallbackAnswer({
+          reason, searchResults: listingForSynthesis(searchResults, retainedWindow, isCopyPolicyCurrent),
+        }),
       });
     } finally {
       releaseAdmission();

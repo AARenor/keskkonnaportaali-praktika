@@ -81,6 +81,7 @@ export async function searchCorpusFanout(query, {
 } = {}) {
   const subqueries = buildCorpusFanoutQueries(query);
   const documents = [];
+  const corpusWindows = [];
   const statuses = [];
   const seen = new Set();
   const primaryQuery = matchesPrimaryOptions(primarySearch?.options, filters) && typeof primarySearch?.query === "string"
@@ -137,6 +138,10 @@ export async function searchCorpusFanout(query, {
         seen.add(key);
         documents.push(document);
       }
+      if (result?.status === "ready" && result._corpusWindow
+        && Array.isArray(result.rankedWindow)) {
+        corpusWindows.push({ window: result._corpusWindow, items: result.rankedWindow });
+      }
       statuses.push({ index, status: result?.status || "ready" });
     } catch (error) {
       const aborted = isFanoutClosed(signal, deadlineAt) || error?.name === "AbortError";
@@ -149,5 +154,5 @@ export async function searchCorpusFanout(query, {
     }
   }
 
-  return { subqueries, documents, statuses };
+  return { subqueries, documents, statuses, corpusWindows };
 }

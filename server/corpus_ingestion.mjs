@@ -14,12 +14,14 @@ import { validateApprovedPublicHttpsUrl } from "./public-https.mjs";
 import { SOURCE_IDENTITY_VERSION, sourceResourceKey } from "./source-identity.mjs";
 import { officialServiceCatalogueDocuments } from "./search_catalogue.mjs";
 import { corpusListingWindows } from "./corpus_listing_state.mjs";
+import { sourcePermissionChange } from "./source_policy_transition.mjs";
 import {
   OFFICIAL_DISCOVERY_DELETE_SQL,
   OFFICIAL_DISCOVERY_RETIRE_SQL,
   OFFICIAL_DISCOVERY_RETENTION_HOURS,
   CORPUS_VECTOR_LAYOUT,
   corpusIndexPolicySql,
+  corpusPolicyWitnessSql,
   REVIEWED_CATALOGUE_SOURCE_KEY,
   ensureCorpusSchema,
   planCorpusDocumentAdmission,
@@ -175,8 +177,9 @@ export async function indexOfficialDiscoveryDocuments(rawDocuments = [], { signa
           : { indexed: 0, capacityDropped: 0 };
         throwIfCorpusAborted(signal);
         await client.query("COMMIT");
-        if (maintenance.retired || maintenance.deleted) corpusListingWindows.clear();
-        else corpusListingWindows.clearFreshness();
+        if (maintenance.retired || maintenance.deleted || upsert.sourcePolicyChanged) {
+          corpusListingWindows.clear({ sourcePolicyChanged: true });
+        } else corpusListingWindows.clearFreshness();
         return {
           indexed: upsert.indexed,
           capacityDropped: Math.max(0, documents.length - admittedDocuments.length)
@@ -372,11 +375,14 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
   const result = await withCorpusCapacityTransaction(client, async () => {
     const capacity = await readCorpusCapacity(client);
     const existingResult = await client.query(`
-      SELECT canonical_url,
+      SELECT canonical_url, source_key, metadata, body_index_allowed, is_available, content_hash, source_tier,
+             (content <> '' OR summary <> '') AS has_copy,
+             ${corpusPolicyWitnessSql("current")} AS policy_valid,
              pg_column_size(current)::BIGINT AS existing_bytes,
              (${REVIEWED_SEED_CAN_REPLACE_SQL}) AS seed_writable
       FROM practice_corpus_documents AS current
       WHERE canonical_url = ANY($1::TEXT[])
+      FOR UPDATE
     `, [records.map((record) => record.canonical_url)]);
     const protectedUrls = new Set(existingResult.rows
       .filter((row) => row.seed_writable !== true)
@@ -389,6 +395,20 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
     );
     const admittedUrls = new Set(admission.admittedDocuments.map((document) => document.url));
     const admittedRecords = records.filter((record) => admittedUrls.has(record.canonical_url));
+    const previousByUrl = new Map(existingResult.rows.map((row) => [row.canonical_url, row]));
+    let sourcePolicyChanged = admittedRecords.some((record) => {
+      const previous = previousByUrl.get(record.canonical_url);
+      if (!previous) return false;
+      const previousMetadata = previous.metadata;
+      const sameReviewed = previous.source_key === REVIEWED_CATALOGUE_SOURCE_KEY
+        && previous.content_hash === record.content_hash && previous.source_tier === record.source_tier
+        && previousMetadata?.catalogue_id === record.metadata.catalogue_id
+        && previousMetadata?.reviewed_at === record.metadata.reviewed_at
+        && previousMetadata?.evidence_policy === record.metadata.evidence_policy
+        && previousMetadata?.locator === record.metadata.locator
+        && previousMetadata?.url === record.metadata.url;
+      return !sameReviewed && sourcePermissionChange(previous, null, false) === "policy";
+    });
     if (admission.livenessOnlyUrls.length) {
       await client.query(`
         UPDATE practice_corpus_documents AS current
@@ -481,7 +501,7 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
     // Retire pre-hash reviewed identities left by the earlier `reviewed:<id>`
     // scheme. Their slashed URL may also differ from the canonical row, so
     // leaving them available would answer from a duplicate page.
-    await client.query(`
+    const retired = await client.query(`
       UPDATE practice_corpus_documents AS current
       SET is_available = FALSE
       WHERE source_key = 'reviewed-catalogue-source'
@@ -489,10 +509,14 @@ export async function seedReviewedCatalogueDocuments(client, runId, options = {}
         AND external_id !~ '^reviewed:[^:]+:[0-9a-f]{16}$'
         AND (${REVIEWED_SEED_CAN_REPLACE_SQL})
     `);
-    return { seeded, capacityDropped: admission.capacityDropped };
+    sourcePolicyChanged ||= Number(retired.rowCount || 0) > 0;
+    return { seeded, capacityDropped: admission.capacityDropped, sourcePolicyChanged };
   }, options);
-  corpusListingWindows.clear();
-  return result;
+  if (typeof result === "symbol") return result;
+  const { sourcePolicyChanged, ...publicResult } = result;
+  if (sourcePolicyChanged) corpusListingWindows.clear({ sourcePolicyChanged: true });
+  else corpusListingWindows.clearFreshness();
+  return publicResult;
 }
 
 export function isRobotsDisallowedCorpusError(error) {

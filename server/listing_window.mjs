@@ -11,6 +11,13 @@ export const LISTING_WINDOW_TTL_MS = 900_000;
 
 // Corpus cache clears invalidate sibling result windows.
 let listingWindowInvalidationEpoch = 0;
+// Policy withdrawals also invalidate publication replay. Ordinary pager churn
+// must not discard independently verified first-page copies.
+let sourcePolicyEpoch = 0;
+
+export function searchSourcePolicyEpoch() {
+  return sourcePolicyEpoch;
+}
 
 function normalizedFilters(filters = {}) {
   const requestedYear = filters.year === null || filters.year === undefined || filters.year === ""
@@ -94,9 +101,13 @@ export function createListingWindowCache({
       const generation = synchronizeInvalidation();
       if ((options.expectedGeneration ?? generation) !== generation) return false;
       if (options.expectedFreshness !== undefined && options.expectedFreshness !== freshness) return false;
+      const current = now();
+      const expiresAt = Number.isFinite(options.expiresAt)
+        ? Math.min(current + lifetime, options.expiresAt) : current + lifetime;
+      if (expiresAt <= current) return false;
       const cacheKey = String(key);
       entries.delete(cacheKey);
-      entries.set(cacheKey, { value, expiresAt: now() + lifetime });
+      entries.set(cacheKey, { value, expiresAt });
       while (entries.size > capacity) entries.delete(entries.keys().next().value);
       return true;
     },
@@ -104,12 +115,21 @@ export function createListingWindowCache({
       const entry = this.get(windowKey(options.windowId));
       return entry?.binding === bindingKey(options) ? entry.value : null;
     },
+    windowMarker(windowId, value) {
+      if (typeof windowId !== "string" || !windowId || !value || typeof value !== "object") return null;
+      const entry = this.get(windowKey(windowId));
+      return entry?.value === value ? entry.marker : null;
+    },
+    hasWindowMarker(windowId, marker) {
+      if (typeof windowId !== "string" || !windowId || !marker || typeof marker !== "object") return false;
+      return this.get(windowKey(windowId))?.marker === marker;
+    },
     setWindow(options, value, settings = {}) {
       const generation = synchronizeInvalidation();
       if ((settings.expectedGeneration ?? generation) !== generation || !value?.windowId) return false;
       const key = windowKey(value.windowId);
       if (this.get(key)) return false;
-      return this.set(key, { binding: bindingKey(options), value }, settings);
+      return this.set(key, { binding: bindingKey(options), value, marker: Object.freeze({}) }, settings);
     },
     clearFreshness() {
       synchronizeInvalidation();
@@ -120,8 +140,9 @@ export function createListingWindowCache({
       synchronizeInvalidation();
       return entries.delete(String(key));
     },
-    clear() {
+    clear({ sourcePolicyChanged = false } = {}) {
       listingWindowInvalidationEpoch += 1;
+      if (sourcePolicyChanged) sourcePolicyEpoch += 1;
       return synchronizeInvalidation();
     },
     get size() {
