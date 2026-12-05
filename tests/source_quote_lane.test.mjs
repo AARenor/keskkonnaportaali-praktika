@@ -73,6 +73,31 @@ test("the source consequence keeps its own full target and clause", () => {
   assert.equal(selectSourceQuote("Miks on metsa seened elurikkuse suundumusi keeruline hinnata?", cited), null);
 });
 
+test("a deictic modifier is not discarded as question filler", () => {
+  const cited = documents.map((source, index) => ({ ...source, citation: index + 1 }));
+  assert.equal(selectSourceQuote("Mida säilitab metsa muld siis?", cited), null);
+});
+
+test("the reason's duration cannot become the consequence's duration", () => {
+  const cited = documents.map((source, index) => ({ ...source, citation: index + 1 }));
+  assert.equal(selectSourceQuote("Miks on elurikkuse suundumusi sajandeid keeruline hinnata?", cited), null);
+});
+
+test("unsupported frequency and time modifiers cannot gain an answer", async () => {
+  for (const question of [
+    "Mida säilitab metsa muld alati?",
+    "Mida säilitab metsa muld siis?",
+    "Mida säilitab metsa muld pidevalt?",
+    "Mida säilitab metsa muld igal aastal?",
+    "Miks on metsa elurikkuse suundumusi alati keeruline hinnata?",
+    "Miks on metsa elurikkuse suundumusi sajandeid keeruline hinnata?",
+  ]) {
+    const { result } = await runJob(question);
+    assert.ok(["Vastust ei leitud", "Vajan täpsustust", "Täpsusta päringut"].includes(result.answer.eyebrow), question);
+    assert.deepEqual(result.answer.introCitations, [], question);
+  }
+});
+
 test("an unresolved causal fragment is withheld for broader questions", async () => {
   for (const question of [
     "Miks on metsa elurikkust keeruline hinnata?",

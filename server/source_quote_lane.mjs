@@ -10,7 +10,7 @@ import { sourceEvidenceBinding } from "./source-identity.mjs";
 import { projectSourceCopy, SOURCE_EVIDENCE_COPY_CHARS, sourceCanSupportPublicCitation } from "./source-registry.mjs";
 import { asksForDuration, asksForPreciseQuantity, hasCompleteSentenceEnding, splitTextPassages } from "./search_evidence.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
-import { normalize, STOP_WORDS } from "./search_query_terms.mjs";
+import { FOREST_VOCABULARY_PATTERN, normalize, STOP_WORDS } from "./search_query_terms.mjs";
 
 // This path quotes, never paraphrases. It is intentionally limited to the
 // checked, non-binding guide until another producer has equivalent scope rules.
@@ -22,6 +22,9 @@ const CASE_ENDINGS = ["desse", "tesse", "dest", "test", "dega", "tega", "tele", 
 const CAUSAL_STARTS = new Set(["seetottu", "selleparast", "seeparast", "therefore", "thus"]);
 const CLAUSE_JOINS = new Set(["ja", "ning", "aga", "kuid", "voi"]);
 const RELATION_GLUE = new Set(["seotud"]);
+// Only this grammatical auxiliary is ignored. Every other question word,
+// including frequency, time and scope modifiers, must be witnessed.
+const QUESTION_GRAMMAR_FILLERS = new Set(["on"]);
 
 function words(value) {
   return normalize(value).split(" ").filter(Boolean);
@@ -63,7 +66,7 @@ function allowedQuestion(query) {
 
 function objectQuestion(terms, previous, current) {
   if (terms[0] !== "mida") return false;
-  const asked = terms.slice(1).filter((term) => !STOP_WORDS.has(term));
+  const asked = terms.slice(1).filter((term) => !QUESTION_GRAMMAR_FILLERS.has(term));
   if (asked.length !== 3) return false;
   const earlier = words(previous);
   const later = words(current);
@@ -83,7 +86,7 @@ function objectQuestion(terms, previous, current) {
 
 function causalQuestion(terms, previous, current) {
   if (terms[0] !== "miks") return false;
-  const asked = terms.slice(1).filter((term) => !STOP_WORDS.has(term));
+  const asked = terms.slice(1).filter((term) => !QUESTION_GRAMMAR_FILLERS.has(term));
   if (asked.length < 3 || asked.length > 8) return false;
   const earlier = words(previous);
   const later = words(current);
@@ -97,16 +100,16 @@ function causalQuestion(terms, previous, current) {
   // The full object of the relation must be asked for. A source about a
   // subset cannot become an unqualified answer about the wider subject.
   if (!objects.length || objects.some((object) => !appearsAsWord(object, asked))) return false;
-  let earlierOnly = 0;
   let effectMatches = 0;
-  for (const term of asked) {
+  for (const [index, term] of asked.entries()) {
     if (appearsAsWord(term, effect)) effectMatches += 1;
-    else if (appearsAsWord(term, earlier)) earlierOnly += 1;
-    else return false;
+    // At most the leading forest subject may come from the reason. A time,
+    // condition or other word there cannot qualify the consequence.
+    else if (index !== 0 || !FOREST_VOCABULARY_PATTERN.test(term) || !sameWord(term, earlier[0])) return false;
   }
   // The target and its predicate must be in the same source clause, not
   // assembled from the reason, another clause or another source.
-  return earlierOnly <= 1 && effectMatches >= 3;
+  return effectMatches >= 3;
 }
 
 export function hasUnresolvedCausalLead(query, answer = {}) {
