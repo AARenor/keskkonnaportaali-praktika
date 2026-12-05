@@ -275,25 +275,6 @@ function alternatePlannedWindow(query, document, plan, plannedText) {
 }
 
 
-// A question that asks how to protect a forest wants the measure, not the
-// symptom list. The same source usually holds both, so the passage order has
-// to follow the question instead of the page layout.
-const PREVENTION_QUESTION = /(?:kuidas|mismoodi|mis\s+aitab|mida\s+(?:teha|ette\s+võtta))[^?]{0,80}(?:kaitsta|kaitse|ära\s+hoida|hoida\s+ära|ennetada|ennetus|vältida|tõrjuda|tõrje)/iu;
-const PREVENTION_TOPIC = /(?:ära\s+hoida|ennetus(?:meetm)?|tõrje(?:meetm)?|kaitsevahend|kaitse\s+meetm)/iu;
-const PREVENTION_MEASURE = /(?:püünispuu|feromoon|ennetuslik|ennetada|ära\s+hoida|hoida\s+ära|kahjustus\w*\s+vähenda|vähenda\w*\s+kahjustu|tõrj\w*|eemalda\w*|raiu\w*|korista\w*|paigaldatakse|välja\s+vedada|langetatud\s+püünis)/iu;
-
-const ASKS_RECOGNITION = /(?:ära\s+tunda|kuidas\s+teda\s+tunda|tunnus\w*|märk\w*|mismoodi\s+tunda)/iu;
-
-function asksPrevention(query = "") {
-  const text = String(query || "");
-  if (ASKS_RECOGNITION.test(text)) return false;
-  return PREVENTION_QUESTION.test(text) || PREVENTION_TOPIC.test(text);
-}
-
-function statesPrevention(text = "") {
-  return PREVENTION_MEASURE.test(String(text || ""));
-}
-
 // A heading or a blog lead is written as a question. It names the topic
 // without answering it, so it must never become the evidence the reader sees.
 // The same goes for the blog's own lead-in sentence about an earlier post: it
@@ -321,14 +302,9 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
   const stateTerms = terms.filter((term) => /^(?:haig|vigast|surnud|hukkunud)/u.test(term));
   const itemTerms = terms.filter((term) => ["arvuti", "kulmkapp", "kulmik", "telefon", "patarei", "moobel", "diivan", "ravim", "rehv"].includes(term));
   const organizationTerms = terms.filter((term) => ["keskkonnaamet", "keskkonnaagentuur", "kliimaministeerium", "rmk"].includes(term));
-  const preventionQuestion = asksPrevention(query);
   const primarySubject = [...terms]
     .filter((term) => !genericContext.has(term))
     .sort((left, right) => (Number(rootIsDomain(right)) - Number(rootIsDomain(left))) || right.length - left.length)[0] || null;
-  // A how-to page names its subject in the title and answers with measures
-  // that do not repeat the name. Only the title may carry the subject then.
-  const measureFromSubjectPage = (value) => Boolean(preventionQuestion && primarySubject
-    && textHasQueryRoot(String(document?.title || ""), primarySubject) && statesPrevention(value));
   const passageAnswersSubject = (passage) => (!primarySubject || textHasQueryRoot(passage, primarySubject))
     && actionTerms.every((term) => textHasActionRoot(passage, term))
     && stateTerms.every((term) => textHasQueryRoot(passage, term))
@@ -373,11 +349,8 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
     .map(sanitizeLlmEvidenceText)
     .map(stablePublicationText)
     .map((value) => value.replace(/\s+/gu, " ").trim())
-    // A how-to page names its subject in the title and answers with measures
-    // that do not repeat the name. The title carries the subject there.
-    .filter((value) => subjects.every((root) => textHasQueryRoot(value, root))
-      || measureFromSubjectPage(value))
-    .filter((value) => !requireSubject || passageAnswersSubject(value) || measureFromSubjectPage(value))
+    .filter((value) => subjects.every((root) => textHasQueryRoot(value, root)))
+    .filter((value) => !requireSubject || passageAnswersSubject(value))
     // Semicolon windows can start mid-sentence. Do not attach a dependent
     // lowercase clause to a different lead sentence and change its subject.
     .filter((value) => !requireSubject || /^[„“"'([]*[\p{Lu}\d]/u.test(value))
@@ -396,7 +369,6 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
       score: passageQueryCoverage(scoringQuery, passage) * 20
         + passageDirectness(scoringQuery, passage)
         + (preferred.has(normalize(passage)) ? 80 : 0)
-        + (preventionQuestion && statesPrevention(passage) ? 120 : 0)
         - index * 0.001,
     }))
     .sort((left, right) => right.score - left.score);
@@ -410,8 +382,8 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
     // A sentence about what the page or map does not prove is navigation
     // meta, not the answer ("Piirkonna kaart ega üldjuhend ei tõenda …").
     .filter((passage) => !passageDisclaimsEvidence(passage))
-    .filter((passage) => (passageQueryCoverage(scoringQuery, passage) > 0
-      && passageDirectness(scoringQuery, passage) >= 0) || measureFromSubjectPage(passage)));
+    .filter((passage) => passageQueryCoverage(scoringQuery, passage) > 0
+      && passageDirectness(scoringQuery, passage) >= 0));
   let extract = "";
   let retained = 0;
   for (const passage of selected) {
@@ -801,9 +773,7 @@ export function composeOfficialForestryEvidenceFallback(query, plannedEvidence, 
     ]);
     const ordered = directAnswerIntents.has(plannedEvidence.kind)
       ? [...unique].sort((left, right) => passageQueryCoverage(query, right) - passageQueryCoverage(query, left))
-      : asksPrevention(query)
-        ? [...unique].sort((left, right) => Number(statesPrevention(right)) - Number(statesPrevention(left)))
-        : unique;
+      : unique;
     const text = condenseRedundantSentences(ordered.reduce((result, passage) => {
       const joined = [result, passage].filter(Boolean).join(" ");
       return joined.length <= 680 ? joined : result;
