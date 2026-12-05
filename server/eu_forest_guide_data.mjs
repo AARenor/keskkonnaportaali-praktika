@@ -15,10 +15,22 @@ export const EU_FOREST_GUIDE_META = {
 
 export const EU_FOREST_GUIDE_PASSAGES = [
   {
+    page: 7,
+    heading: 'Miks on vaja looduslähedasemat metsamajandamist',
+    excerpt: 'Metsad toovad inimestele ja planeedile hindamatut kasu. Nad pakuvad elukohta kõige suuremale arvule elusliikidest maismaal ning on olulised kliima ja veeringe reguleerimiseks, mulla stabiliseerimiseks ning õhu ja vee puhastamiseks. Metsad on kliimamuutuste vastases võitluses oluline liitlane, kuna neil on jahutav mõju, nad seovad fotosünteesi käigus süsinikku ning nad suudavad säilitada süsinikku mullas ja puitbiomassis, sealhulgas pikaealistes raietoodetes. Lisaks pakuvad metsad ja metsandussektor mitmesuguseid sotsiaal-majanduslikke funktsioone ja kasu, sealhulgas töökohti ja maapiirkondade arenguvõimalusi.',
+    tags: ['metsad', 'veeringe', 'kliima', 'süsinik'],
+  },
+  {
     page: 13,
     heading: 'Põhikaalutlused ja -eesmärgid',
     excerpt: 'Ökosüsteemi dünaamikal põhinev looduslähedasem metsamajandamine hõlmab olemasolevaid lähenemisviise, mis on suunatud majandatavate metsade elurikkuse suurendamisele kestliku metsamajandamise üldkontseptsiooni raames. Lisaks sellele, et looduslähedasem metsamajandamine täiustab ökosüsteemi toimimise ja vastupanuvõime kaitsmisele keskendudes kestliku metsamajandamise keskkonnasammast, hõlmab see ka tehnilisi, majanduslikke ja sotsiaalseid kaalutlusi.',
     tags: ['ökosüsteem', 'elurikkus', 'metsamajandamine'],
+  },
+  {
+    page: 15,
+    heading: 'Struktuurilise mitmekesisuse suurendamine',
+    excerpt: 'Puistukihtide mitmekesisus pakub arvukaid elupaiku paljude erinevate liikide jaoks. Horisontaaltasandi ebaühtlus (nii puistu kui ka metsamaastiku tasandil) ja vertikaaltasandi kihilisus on metsaliikide elupaikade olulised aspektid. Struktuuriline mitmekesisus soodustab väiksemas ulatuses kahte aspekti: i) see tagab erinevate vajadustega liikide suure mitmekesisuse, kuna erinevad kihid on üksteise vahetuses läheduses ja kattuvad üksteisega, ning ii) asustab ala uuesti liikidega, mille levikuvõime on kehv, kuna sarnased kihid asuvad üksteise lähedal.',
+    tags: ['puistu', 'metsakihid', 'elupaigad', 'liigid'],
   },
   {
     page: 20,
@@ -61,6 +73,12 @@ export const EU_FOREST_GUIDE_PASSAGES = [
     heading: 'Sõraliste ohjamine keskkonna looduslikku taluvusvõimet arvestades',
     excerpt: 'Paljudes Euroopa metsades on sõraliste toitumisega seotud surve üsna suur, mis takistab looduslikku ja kunstlikku metsauuendust ning segapuistute püsivat ja kiiret uuendust. Sellise suure toitumissurve põhjuseks võib olla muu toidu piiratud kättesaadavus. Alustaimestiku soodustamine või säilitamine võib aidata vähendada toitumissurvet seemikutele ja istikutele.',
     tags: ['sõralised', 'metsauuendus', 'segapuistu'],
+  },
+  {
+    page: 34,
+    heading: 'Majanduslik elujõulisus kui looduslähedasema metsamajandamise liikumapanev jõud',
+    excerpt: 'Metsandusspetsialistide jätkuv nõudlus käesolevate suuniste väljatöötamise järele tulenes vajadusest käsitleda looduslähedasema metsamajandamise majanduslikku elujõulisust nii riiklike toetustega kui ka ilma nendeta. Metsamajandamise majanduslikku elujõulisust mõjutavad erinevad tegurid, sealhulgas alade tootlikkus, puidu kvaliteet, turuhinnad, turunõudlus, ajakavad ja tegevuskulud. Selles punktis käsitletakse aspekte, mida tuleks arvesse võtta kontekstipõhise kulude-tulude analüüsi ning looduslähedasema metsamajandamise ja sellele üleminekuga seotud äriplaani koostamisel.',
+    tags: ['metsamajandamine', 'majanduslik elujõulisus', 'puit', 'kulud'],
   },
   {
     page: 38,

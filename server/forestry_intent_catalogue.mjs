@@ -178,11 +178,13 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     serviceDocumentIds: ["forest-smi-2025-tables"],
     discoveryQueries: ["SMI 2025 metsamaa omandivorm riigimaa eramaa"],
     evidenceGroups: [
-      ["riigimaad kokku 1 181,266 tuhat hektarit"],
-      ["50,0%"],
-      ["eramaad kokku 1 177,841 tuhat hektarit"],
-      ["49,9%"],
-      ["omand oli määramata"],
+      ["smi 2025 töövihiku 2. tabel"],
+      ["riigimetskonnad ehk rmk haldusala 1 088,108"],
+      ["füüsiliste isikute maa 618,223"],
+      ["juriidiliste isikute maa 559,618"],
+      ["määramata omand 1,093"],
+      ["munitsipaalmaad"],
+      ["kirikute ja koguduste maad"],
     ],
   },
   "rmk-managed-forest-area": {

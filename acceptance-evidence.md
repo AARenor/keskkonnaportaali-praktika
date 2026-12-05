@@ -2,6 +2,20 @@
 
 See register seob mõõtmise kindla koodiversiooni ja kontrolliga. Avalikud testpäringud on sünteetilised ega sisalda kasutajaandmeid. Vaata kõigepealt kuupäeva ja versiooni: kohalik test, ajalooline tulemus ja praegu avalikus veebis töötav versioon ei ole sama tõend.
 
+## Avalik metsandusotsingu lähteolukord, 05.12.2026
+
+Järgnev kirjeldab üksnes mõõdetud versiooni `d572f40d228cb701164b7c524a77513366424809`, mitte hilisemat väljalaset. Otsingu töökindlust ja vastuse sisulist kvaliteeti hinnati eraldi.
+
+Arenduskomplekti kuuest tavaküsimusest sai täieliku tõendatud vastuse null ja kasuliku osavastuse kuus; varasemas avalikus kontrollis oli kasulikke osavastuseid neli kuuest. Üks kontrollküsimus ühest läbis. Sõltumatu v2 komplekti kuuest tavaküsimusest ei saanud ükski täielikku ega kasulikku osavastust; kahest kontrollküsimusest läbis üks. Mõlemas komplektis ei täheldatud sisulist mudelipanust.
+
+Kõik 15 otsingutööd lõpetasid. Kõik 40 küsitlust vastasid HTTP 200 ja HTTP 502 vastuseid ei olnud. Esimese avaliku tulemuse mediaan oli 3,396 sekundit ja lõppvastuse mediaan 4,466 sekundit. Viieteistkümnest kontrollitud viideseosest kinnitati 14; ühte ei toetanud selles salvestuses tulemuste leht. Kiire lõpp ega võrguvea puudumine ei tõenda, et vastus on sisuliselt õige.
+
+Kahes eraldi brauseri üldotsingus kuvati 12 tulemust, kuid teist lehte ei saanud avada. Teises vaatluses oli kolm lehte olemas. Nende erinevuste põhjust ega akna kehtetuks tunnistamise algatajat ei ole kinnitatud.
+
+Uus sõltumatult külmutatud v3 komplekt mõõdeti eraldi samal versioonil enne järgmisi muudatusi, seda ei liideta v2 tulemusega. Kuus tavaküsimust andsid null täielikku ja null kasulikku osavastust; kahest kontrollküsimusest läbis üks. Kõik kaheksa tööd lõpetasid, HTTP 502 vastuseid ei täheldatud ja kinnitati kaks lõppvastuse viidet. Väike valim ei kirjelda kõiki kasutajaid.
+
+Vastuvõtjal tuleb uue versiooni puhul kontrollida tegelikku lõppvastust, selle viidete sisu ja klõpsata järgmistele lehtedele. Selle lähteolukorra mõõtmised ei tõenda järgmise väljalaske tulemust.
+
 ## Metsanduse otsingu üleandmiskontroll, 04.12.2026
 
 Lähteversioon oli `09be9a8c5ecdf51ae59972734d442de70e9554a7`. [Juurutuse kinnitus](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47420044912) ja avalik `/api/health/container-readiness` näitasid sama versiooni.

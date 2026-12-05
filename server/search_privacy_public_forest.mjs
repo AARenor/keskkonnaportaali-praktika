@@ -10,6 +10,7 @@ import {
 } from "./municipalities.mjs";
 import { normalize } from "./search_query_terms.mjs";
 import { hasLossyUnicodeLetterOrNumber } from "./search_privacy_protected_area.mjs";
+import { isNationalForestOwnershipQuestion } from "./forest_ownership_query.mjs";
 import {
   ANY_CASE_PERSON_CADASTRAL_FIELD_PATTERN,
   CADASTRAL_TO_NAMED_PERSON_ASSOCIATION_PATTERN,
@@ -287,12 +288,12 @@ function isCompletePublicForestOwnershipAggregate(value) {
     || /^(?:forest|woodland)(?:\s+(?:area|land|property))?\s+(?:is\s+)?(?:state|public|municipal|government)[-\s]+owned(?:\s+in\s+estonia)?\??$/iu.test(text);
 }
 
+
 function isCompleteReviewedNationalForestryFactQuestion(value) {
   if (hasLossyUnicodeLetterOrNumber(value)) return false;
   const text = normalizePossessivePrivacyCandidate(value);
+  if (isNationalForestOwnershipQuestion(value)) return true;
   return [
-    /^(?:(?:kui suur osa|mitu protsenti) eesti (?:metsast|metsadest|metsamaast)|kui palju eesti (?:metsa|metsamaad)) kuulub eraomanikele$/u,
-    /^kui suur osa (?:eesti )?(?:metsamaast|metsadest) kuulub riigile ja kui suur osa (?:kuulub )?eraomanikele$/u,
     /^kui palju (?:metsa|metsamaad) (?:haldab rmk|on rmk hallata|on rmk hallatav)$/u,
     /^kas sanitaarraiet (?:tohib|voib) teha igas vanuses (?:puistus|metsas)$/u,
     /^sanitaarraie igas vanuses (?:puistus|metsas)$/u,

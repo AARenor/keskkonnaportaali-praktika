@@ -11,6 +11,7 @@ import {
 import { SMI_2025_EDITION, SMI_2025_TABLES_URL } from "./smi-tables.mjs";
 import { analyzeQueryIntent, isNoticeReviewDurationQuestion } from "./query_intent.mjs";
 import { FORESTRY_INTENT_DEFINITIONS } from "./forestry_intent_catalogue.mjs";
+import { hasForestOwnershipSubject, isNationalForestOwnershipQuestion } from "./forest_ownership_query.mjs";
 
 export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
   {
@@ -198,7 +199,8 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     url: SMI_2025_TABLES_URL,
     tags: ["mets", "SMI", "puuliigid", "omandivorm", "okaspuu", "vanuseklass", "2025"],
     summary: "SMI 2025 töövihik annab metsamaa pindala puuliigi, omandivormi ja vanuseklassi järgi ning sisaldab 1999–2025 aegridu. SMI 2025 tabeli järgi moodustasid mänd 29% ja kuusk 19% metsamaa pindalast enamuspuuliigi alusel.",
-    content: "SMI 2025 tabelite järgi oli Eesti metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% kogu Eesti 4 533,9 tuhande hektari suurusest pindalast koos Peipsi ja Võrtsjärvega; pindalahinnangu suhteline viga oli ±1,2%. Metsaga metsamaa ehk puistute pindala oli 2 151,2 tuhat hektarit ehk 47,45%; metsamaa ja metsaga kaetud metsamaa on eri näitajad. Tabeli 6 järgi olid Eesti metsamaa peamiste puuliikide osakaalud enamuspuuliigi alusel kask 30%, mänd 29% ja kuusk 19%. Need osakaalud kirjeldavad metsamaa enamuspuuliiki, mitte kõigi üksikpuude arvu. Omandivormi tabelis oli riigimetskondade metsamaad 1 088,108 tuhat hektarit ja muud riigimaad 93,158 tuhat hektarit ehk riigimaad kokku 1 181,266 tuhat hektarit ehk 50,0% metsamaast. Füüsiliste isikute metsamaad oli 618,223 ja juriidiliste isikute metsamaad 559,618 tuhat hektarit ehk eramaad kokku 1 177,841 tuhat hektarit ehk 49,9%; 1,093 tuhande hektari omand oli määramata. Töölehe 31 aegridade järgi oli männikute ja kuusikute ehk okaspuupuistute pindala 2016. aastal kokku 1 164,8 tuhat hektarit ning 2025. aastal 1 132,9 tuhat hektarit: vähenemine oli 31,9 tuhat ehk ümardatult 32 000 hektarit. Vanuseklasside tabeli järgi oli 2025. aastal üle 100-aastaste puistute pindala 184,0 tuhat hektarit. Kõrge vanus ise ei anna puistule automaatset õiguslikku kaitset; kaitsestaatus tuleb kontrollida kaitstava objekti, vööndi ja kehtivate ruumiandmete järgi. SMI 2025 väljaande töölehe 25 ajaloolises reas oli 2024. aasta Eesti metsamaa pindala 2 350,8 tuhat hektarit; see on hilisema väljaande muudetud hinnang, mitte SMI 2024 PDF-i 2 350,6 tuhande hektari hinnang. Töövihik ei selgita selle revisjoni põhjust ja eri väljaannete hinnanguid ei ühendata trendiks. "
+    answer: "SMI 2025 töövihiku 2. tabeli järgi oli füüsiliste isikute metsamaad 618,223 tuhat hektarit ehk 26,19% Eesti 2 360,2 tuhande hektari suurusest metsamaast.",
+    content: "SMI 2025 tabelite järgi oli Eesti metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% kogu Eesti 4 533,9 tuhande hektari suurusest pindalast koos Peipsi ja Võrtsjärvega; pindalahinnangu suhteline viga oli ±1,2%. Metsaga metsamaa ehk puistute pindala oli 2 151,2 tuhat hektarit ehk 47,45%; metsamaa ja metsaga kaetud metsamaa on eri näitajad. Tabeli 6 järgi olid Eesti metsamaa peamiste puuliikide osakaalud enamuspuuliigi alusel kask 30%, mänd 29% ja kuusk 19%. Need osakaalud kirjeldavad metsamaa enamuspuuliiki, mitte kõigi üksikpuude arvu. SMI 2025 töövihiku 2. tabeli järgi jagunes Eesti 2 360,2 tuhande hektari suurune metsamaa järgmiselt: riigimetskonnad ehk RMK haldusala 1 088,108 tuhat hektarit (46,10%), muu riigimaa 93,158 tuhat hektarit (3,95%), füüsiliste isikute maa 618,223 tuhat hektarit (26,19%), juriidiliste isikute maa 559,618 tuhat hektarit (23,71%) ja määramata omand 1,093 tuhat hektarit (0,05%). Muu riigimaa sisaldab ka munitsipaalmaad, mistõttu riigi ja eraomanike täpset osakaalu ei saa nende rühmade alusel välja arvutada. Juriidiliste isikute maa sisaldab kirikute ja koguduste maad. Töölehe 31 aegridade järgi oli männikute ja kuusikute ehk okaspuupuistute pindala 2016. aastal kokku 1 164,8 tuhat hektarit ning 2025. aastal 1 132,9 tuhat hektarit: vähenemine oli 31,9 tuhat ehk ümardatult 32 000 hektarit. Vanuseklasside tabeli järgi oli 2025. aastal üle 100-aastaste puistute pindala 184,0 tuhat hektarit. Kõrge vanus ise ei anna puistule automaatset õiguslikku kaitset; kaitsestaatus tuleb kontrollida kaitstava objekti, vööndi ja kehtivate ruumiandmete järgi. SMI 2025 väljaande töölehe 25 ajaloolises reas oli 2024. aasta Eesti metsamaa pindala 2 350,8 tuhat hektarit; see on hilisema väljaande muudetud hinnang, mitte SMI 2024 PDF-i 2 350,6 tuhande hektari hinnang. Töövihik ei selgita selle revisjoni põhjust ja eri väljaannete hinnanguid ei ühendata trendiks. "
       + "SMI 2025 töölehe 1 Metsamaa real oli Eesti metsamaa pindala 2 360,2 tuhat ha, osakaal kogu Eesti pindalast 52,1% ning pindalahinnangu suhteline viga ±1,2%. Töölehe 25 sama väljaande ajaloolise rea järgi oli Eesti metsamaa pindala 2024. aastal 2 350,8 tuhat ha ja 2025. aastal 2 360,2 tuhat ha.",
     locator: `${SMI_2025_EDITION.measurementLocator} ${SMI_2025_EDITION.historicalLocator} Töölehed 2, 6, 13 ja 31: omandivorm, enamuspuuliik ning vanuseklassid.`,
     _forestryIntentKinds: ["forest-overview", "forest-area", "forest-area-method", "forest-covered-area", "forest-species-share", "forest-ownership-share", "conifer-area-trend", "old-forest-area-protection", "pine-versus-spruce"],
@@ -879,12 +881,19 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     return resolved("forest-species-share");
   }
   const askedYears = text.match(/\b(?:19|20)\d{2}\b/gu) || [];
-  if (/\b(?:riigimets\w*|eramets\w*|eraomanik\w*|riigimaa\w*|eramaa\w*)\b/u.test(text)
+  if (isNationalForestOwnershipQuestion(query)
+    && /\b(?:omand\w*|omanik\w*|riigimets\w*|eramets\w*|eraomanik\w*|eraisik\w*|riigimaa\w*|eramaa\w*|riigi(?:le|l|st|s)?|fuusilis\w*|juriidilis\w*)\b/u.test(text)
     && !hasHarvest && !hasClearcut && !hasStock && !hasIncrement && !hasProtection
+    && !/\b(?:kinnistu|katastri|halda|hallata|hallatav)\w*/u.test(text)
     && !regionalScope && !municipalityScope
     && askedYears.every((year) => year === "2025")
-    && /\b(?:osa|osakaal\w*|protsent\w*|kui\s+palju|kui\s+suur\w*)\b/u.test(text)) {
-    return resolved("forest-ownership-share");
+    && /\b(?:osa|osakaal\w*|protsent\w*|pindala\w*|hektar\w*|jaotu\w*|jagun\w*|kui\s+palju|kui\s+suur\w*|mitu)\b/u.test(text)) {
+    const intent = resolved("forest-ownership-share");
+    if (/\b(?:eraisik\w*|fuusilis\w*)\b/u.test(text)
+      && !/\b(?:riigi\w*|juriidilis\w*|ettevot\w*|eraomanik\w*|eramets\w*)\b/u.test(text)) {
+      intent.evidenceGroups = [["füüsiliste isikute metsamaad 618,223"], ["26,19%"]];
+    }
+    return intent;
   }
   if (/\brmk\b/u.test(text)
     && /\b(?:halda\w*|hallata\w*|hallatav\w*)\b/u.test(text)
@@ -1024,6 +1033,9 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
   // area intent would substitute the wrong metric. Such questions fall
   // through and fail closed instead.
   const municipalMetricQuestion = !hasHarvest && !hasClearcut && !hasIncrement && !hasStock;
+  // An unsupported ownership breakdown is not an all-owner area estimate.
+  if (!forPrivacyCheck && municipalMetricQuestion && municipalityAreaMetric
+    && hasForestOwnershipSubject(query)) return null;
   if (hasForest && municipalMetricQuestion && (/\b(?:koduvall\w*|valla\s+mets\w*|mets\w*(?:\s+\w+){0,3}\s+vallas|vallas(?:\s+\w+){0,3}\s+mets\w*|metsasus\w*(?:\s+\w+){0,4}\somavalitsus\w*)\b/u.test(text)
     || (municipalityScope && municipalityAreaMetric))) {
     return resolved("municipality-forest-area");

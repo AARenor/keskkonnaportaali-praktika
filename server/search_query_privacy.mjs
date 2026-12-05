@@ -249,7 +249,8 @@ export function containsPrivatePersonLookup(value, {
   // “vanuses puistus” wording that resembles a person/asset relation after
   // normalization. Their closed grammar has no slot for a name or property;
   // any appended identity therefore misses the exception and remains private.
-  if (isCompleteReviewedNationalForestryFactQuestion(canonicalText)) return false;
+  if (isCompleteReviewedNationalForestryFactQuestion(value)
+    && isCompleteReviewedNationalForestryFactQuestion(canonicalText)) return false;
   if (hasReviewedForestTopicPersonResidual(canonicalText)) return true;
   // A request phrase is presentation, not query substance. Strip at most one
   // complete finite request prefix and run the entire privacy classifier again

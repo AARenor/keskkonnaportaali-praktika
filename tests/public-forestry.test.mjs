@@ -86,7 +86,7 @@ test("reviewed suggestions do not offer a home municipality forest query", () =>
 const REPORTED_FORESTRY_WILDLIFE_CASES = [
   ["Millised on Eesti metsade peamised puuliigid ja nende osakaal?", "forest-species-share", /kask[^.]*30%[\s\S]*mänd[^.]*29%[\s\S]*kuusk[^.]*19%/iu],
   ["Kui suur osa Eesti metsadest on rangelt kaitstud?", "protected-forest-share", /16,8%/u],
-  ["Kui suur osa metsamaast kuulub riigile ja kui suur osa eraomanikele?", "forest-ownership-share", /riigimaa[^.]*50,0%[\s\S]*eramaa[^.]*49,9%/iu],
+  ["Kui suur osa metsamaast kuulub riigile ja kui suur osa eraomanikele?", "forest-ownership-share", /riigimetskonnad[\s\S]*46,10%[\s\S]*füüsiliste isikute[\s\S]*26,19%[\s\S]*munitsipaalmaad[\s\S]*täpset osakaalu ei saa[^.]*välja arvutada/iu],
   ["Kui palju metsamaad haldab RMK?", "rmk-managed-forest-area", /1\s*029\s*902\s+hektar/iu],
   ["Kui palju metsa uuendati 2025. aastal istutamise ja külvamise teel?", "forest-regeneration-2025-availability", /2025\. aasta[^.]*ei ole[^.]*avaldatud[\s\S]*(?:ei tähenda|mitte)[^.]*null/iu],
   ["Kuidas muutus okaspuupuistute pindala aastatel 2016–2025?", "conifer-area-trend", /1\s*164,8[\s\S]*1\s*132,9[\s\S]*(?:31,9|32)\s*(?:tuhat|000)\s+hektar/iu],
@@ -108,7 +108,7 @@ const ORIGINAL_REPORTED_QUERY_CASES = [
   ["Mis on kuuse-kooreürask ja kuidas ta kuusikuid kahjustab?", /koore all[\s\S]*niineosast[\s\S]*kuivamist/iu],
   ["Kui suur osa Eesti metsamaast on range kaitse all?", /16,8%/u],
   ["Kaitstavate metsade osakaal Eestis", /28,4%[\s\S]*16,8%/iu],
-  ["Kui suur osa Eesti metsamaast kuulub riigile ja kui suur osa eraomanikele?", /riigimaad[^.]*50,0%[\s\S]*eramaad[^.]*49,9%/iu],
+  ["Kui suur osa Eesti metsamaast kuulub riigile ja kui suur osa eraomanikele?", /riigimetskonnad[\s\S]*46,10%[\s\S]*füüsiliste isikute[\s\S]*26,19%[\s\S]*munitsipaalmaad[\s\S]*täpset osakaalu ei saa[^.]*välja arvutada/iu],
   ["Kui palju on Eestis üle 100 aasta vanuseid metsi?", /184,0\s+tuhat hektarit/iu],
   ["Kui palju metsa uuendati ehk istutati ja külvati Eestis 2025. aastal?", /2025\. aasta[^.]*ei ole[^.]*avaldatud[\s\S]*ei tähenda[^.]*null/iu],
   ["Kui palju metsa haldab RMK?", /1\s*029\s*902\s+hektarit/iu],

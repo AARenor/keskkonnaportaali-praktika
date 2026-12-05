@@ -10,6 +10,8 @@ See on praktikaprojekt, mitte ametlikult vastu võetud riigiteenus. Teenuse oman
 
 Otsingutulemused ja vastus valmivad eraldi. Vastus võib sisaldada kontrolli läbinud mudeliteksti või viidatud allikateksti; kui sobivat tõendit ei ole, ei tohi küsimusele vastust välja mõelda. Tulemuste puudumine, mudelikatse tõrge ja küsitluse 502 on eri nähtused ning vajavad eraldi kontrolli.
 
+05.12.2026 avaliku versiooni `d572f40d228cb701164b7c524a77513366424809` mõõtmisel lõpetasid kõik 15 tööd ja 40 küsitlust vastasid veata, kuid täielikku tõendatud vastust ei saanud ükski 12 tavaküsimust. Arenduskomplektis oli kuus kasulikku osavastust; sõltumatus v2 komplektis ei olnud neid ühtegi. Üks 15 kontrollitud viideseosest jäi kinnitamata. Eraldi v3 lähteproovis jäi kuuest tavaküsimusest samuti täieliku või kasuliku osavastuseta kõik kuus. Täpsemad piirid ja lehitsemise tähelepanekud on [vastuvõtutõendites](acceptance-evidence.md#avalik-metsandusotsingu-lähteolukord-05122026). Need arvud ei tõenda järgmise versiooni kvaliteeti.
+
 Väljalaske vastuvõtuks tuleb kontrollida versiooni ja teenuse tervist ning proovida brauseris otsingut, vastuse sisu, viiteid, tõendita küsimust, filtreid ja lehitsemist. [Hooldusjuhend](docs/IT-HOOLDUS.md#väljalase-ja-tagasipööramine) kirjeldab eelmise töötava versiooni taastamist ja kontrolli; automaatse taastamise õnnestumist ei eeldata.
 
 ## Süsteemi ülevaade

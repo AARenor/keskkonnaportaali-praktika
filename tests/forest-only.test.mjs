@@ -1079,8 +1079,8 @@ test("a correct answer need not repeat who asks or how much, but a no-answer nev
     "Kas mul on vaja metsateatist, kui tahan oma metsas paar puud maha võtta?",
   ), true);
   assert.equal(assertAnswerAddressesQuery(
-    "Omandivormi tabelis oli riigimaad kokku 1 181,266 tuhat hektarit ehk 50,0% metsamaast.",
-    "Kui palju metsast kuulub riigile?",
+    "SMI 2025 järgi oli riigimetskondade ehk RMK haldusala metsamaad 1 088,108 tuhat hektarit.",
+    "Kui palju metsamaad oli RMK haldusalas?",
   ), true);
   assert.equal(assertAnswerAddressesQuery(
     "SMI tähendab statistilist metsainventuuri: see on üleriigiline valikuuring metsanduses.",
@@ -1264,8 +1264,8 @@ test("round 14 SMI questions reach the figure they ask about", () => {
   assert.equal(kind("kui palju on yraskikahjustusega metsa juurde tulnud viimastel aastatel"), null);
   assert.equal(kind("Kas Eestis kasvab metsa juurde rohkem, kui raiutakse?"), null);
   assert.equal(kind("Kui palju on Eestis metsamaad?"), "forest-area");
-  assert.equal(answersAskedConcept("kui palju metsast eestis on eramets",
-    "Füüsiliste isikute metsamaad oli 618,223 ja juriidiliste isikute metsamaad 559,618 tuhat hektarit ehk eramaad kokku 1 177,841 tuhat hektarit ehk 49,9%."), true);
+  assert.equal(answersAskedConcept("kui palju Eesti metsamaast on füüsiliste isikute omandis",
+    "Füüsiliste isikute metsamaad oli 618,223 tuhat hektarit ehk 26,19% Eesti metsamaast."), true);
 });
 
 test("a rule question gets the law section its heading names, and only that one", () => {
