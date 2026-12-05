@@ -370,6 +370,23 @@ function answersInformationKind(text, query) {
 const ROOT_COVERAGE_MISS = "LLM_QUERY_ROOT_COVERAGE_MISS";
 
 
+// A root can come from a topic substitution rather than the question's own
+// word: "talved" maps to kliima in queryTerms. Demanding the normalized word
+// ("kliima") rejected correct answers that name the question's own word
+// ("talved"). Such a root is satisfied when the answer mentions the query word
+// that produced it.
+function answerUsesQueryWordBehindRoot(root, query, answer) {
+  const words = normalize(query).split(/\s+/u);
+  for (const word of words) {
+    if (word.length < 4) continue;
+    const wordStem = word.replace(/[aeiu]$/u, "");
+    if (wordStem === root || wordStem.length < 4) continue;
+    if (!queryTerms(word).includes(root)) continue;
+    if (textHasQueryRoot(answer, wordStem)) return true;
+  }
+  return false;
+}
+
 function answerCoverageResult(text, query, label = "answer", {
   synthesis = false, allowPartialComparison = false, hasConditionalDifference = false, provePropositions,
 } = {}) {
@@ -546,7 +563,8 @@ function answerCoverageResult(text, query, label = "answer", {
     if (!observationReason) throw new Error(`LLM ${label} does not give a causal reason for the requested observation`);
     return true;
   }
-  const matched = roots.filter((root) => answerHasQuestionRoot(answer, root, query));
+  const matched = roots.filter((root) => answerHasQuestionRoot(answer, root, query)
+    || answerUsesQueryWordBehindRoot(root, query, answer));
   // A synthesis explains the asked aspect instead of repeating its wording:
   // "metsaraie mõju loodusele" may answer with raie, metsade seisund and
   // elupaigad. The primary subject must still be named, and at least half of
