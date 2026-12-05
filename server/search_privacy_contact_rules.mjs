@@ -41,6 +41,9 @@ import {
 } from "./search_privacy_patterns.mjs";
 import { removeKnownPublicOrganizationName } from "./search_privacy_text.mjs";
 import { removeExplicitHyphenatedReviewedCountyNames } from "./search_privacy_public_forest.mjs";
+const HABITAT_EFFECT_VERB = /^(?:muuda|mõjuta|mojuta|kujunda|paranda|rikasta|suurenda|vähenda|vahenda)\p{L}*$/iu;
+const HABITAT_FOREST_STAND = /^(?:puu|puid|puud|puude|puistu)\p{L}*$/iu;
+
 
 export function classifyPrivacyContactRules(text, reviewedState) {
   const {
@@ -72,9 +75,17 @@ export function classifyPrivacyContactRules(text, reviewedState) {
     const speciesHabitat = /^elupai[kg]\p{L}*$/iu.test(word)
       && /^liiki\p{L}*$/iu.test(words[index - 1] || "")
       && /^(?:pakk|loo|saa|tag)\p{L}*$/iu.test(words[index + 1] || "");
+    // A forest stand's effect on a biological subject's habitat is also an
+    // ecological relation. Disambiguate the local syntax, not the whole query:
+    // other names, contact fields and protected-location requests still run.
+    const speciesHabitatEffect = /^elupai[kg]\p{L}*$/iu.test(word)
+      && isLowercaseEcologicalSubject(words[index - 1] || "")
+      && /^(?:metsas|metsades)$/iu.test(words[index - 2] || "")
+      && ((HABITAT_FOREST_STAND.test(words[index - 3] || "") && HABITAT_EFFECT_VERB.test(words[index + 1] || ""))
+        || (HABITAT_EFFECT_VERB.test(words[index - 3] || "") && HABITAT_FOREST_STAND.test(words[index - 4] || "")));
     const habitatCompound = /^elupaiga/iu.test(word)
       && isLowercaseEcologicalSubject(word.slice("elupaiga".length));
-    return (!speciesHabitat && !habitatCompound && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
+    return (!speciesHabitat && !speciesHabitatEffect && !habitatCompound && PRIVATE_CONTACT_FIELD_PATTERN.test(word))
       || PRIVATE_PERSON_ATTRIBUTE_TOKEN_PATTERN.test(word);
   });
   const hasSensitivePersonalAttribute = PRIVATE_PERSON_ATTRIBUTE_PATTERN.test(text);

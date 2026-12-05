@@ -262,11 +262,19 @@ function hasEarlyBoundedNamedPrivateAssetAssociation(value) {
           && isLowercaseEcologicalSubject(nameParts[0])
           && /^[\p{Ll}]+vad$/u.test(nameParts[1])
           && /^(?:olla|olema)$/u.test(nameParts[2]) ? 0 : -1;
+      // A typed stand measurement, ecological subject and finite effect verb
+      // form a complete grammatical subject before the forest locative, not
+      // an inferred name. Other pairs and clauses are still checked.
+      const measuredEcologicalSubject = nameParts.length === 3
+        && /^(?:kõrgus|korgus|vanus|jämedus|jamedus|diameeter|läbimõõt|labimoot)\p{Ll}*ga$/u.test(nameParts[0])
+        && isLowercaseEcologicalSubject(nameParts[1])
+        && /^(?:muuda|mõjuta|mojuta|kujunda|paranda|rikasta|suurenda|vähenda|vahenda)\p{Ll}*(?:vad|b|sid)$/u.test(nameParts[2]);
       const finitePredicateIndex = nameParts.length === 3
         && /^(?:pärast|parast|enne|ajal|järel|jarel)$/u.test(nameParts[0])
         && /^[\p{Ll}]+(?:vad|sid|sime)$/u.test(nameParts[2]) ? 2 : -1;
       const isLocativeGrammarToken = (word, index) => word === word.toLocaleLowerCase("et")
         && (/^(?:eri|pärast|parast|enne|ajal|järel|jarel|jooksul|alates|kuni|tõttu|tottu|taga|ees|sees|all|peal|vahel|juures|kaudu|puhul)$/u.test(word)
+          || measuredEcologicalSubject
           || index === ecologicalSubjectIndex
           || (ecologicalSubjectIndex === 0 && index > 0)
           || index === finitePredicateIndex);
