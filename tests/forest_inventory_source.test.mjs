@@ -197,7 +197,10 @@ test("the public answer binds inventory and ecological quotations separately", a
     const habitat = catalogue.find(({ id }) => id === "eu-forest-guide-page-15");
     const element = catalogue.find(({ id }) => id === `${INVENTORY_PREFIX}para7lg6`);
     const why = "Miks aitavad eri kõrgusega puud metsas elurikkust hoida?";
-    const species = "Kuidas mõjutavad eri kõrgusega puud metsas ilvese elupaiku?";
+    const speciesQuestions = [
+      "Kuidas mõjutavad eri kõrgusega puud metsas ilvese elupaiku?",
+      "Kuidas eri kõrgusega puud metsas ilvese elupaiku muudavad?",
+    ];
     const naming = "Kuidas nimetatakse puistus sama liigi, ühise tekkeviisi ja sama vanusega puude rühma?";
     const ranked = rankPublicSearchCandidates(why, catalogue).slice(0, 36);
     assert.ok(ranked.some(({ url }) => url === law.url));
@@ -208,11 +211,11 @@ test("the public answer binds inventory and ecological quotations separately", a
       [why, [habitat], ["elupaiku"]],
       [naming, [element], ["Puistuelement on"]],
       [why, ranked, ["elupaiku", "puistu põhirinne"]],
-      [species, [law, habitat], ["elupaiku", "puistu põhirinne"]],
+      ...speciesQuestions.map((question) => [question, [law, habitat], ["elupaiku", "puistu põhirinne"]]),
       [why, [law, habitat], ["elupaiku"], true],
     ];
     for (const [query, visible, wanted, expired] of cases) {
-      await t.test(wanted.join(", ") + (expired ? " (expired definition)" : query === species ? " (named species)" : ""), async () => {
+      await t.test(wanted.join(", ") + (expired ? " (expired definition)" : speciesQuestions.includes(query) ? ` (${query})` : ""), async () => {
         if (expired) {
           resetForestLawsForTests();
           await refreshForestLaws({ ...feed(), now: Date.now() - DAY_MS - 1 });
@@ -262,7 +265,7 @@ test("the public answer binds inventory and ecological quotations separately", a
           assert.ok(source.evidenceExcerpt.includes(text));
         }
         assert.equal(reply.answer.eyebrow, query === naming ? "Allikapõhine vastus" : "Osaline vastus");
-        if (query === species) {
+        if (speciesQuestions.includes(query)) {
           assert.doesNotMatch(claims.map(([text]) => text).join(" "), /\bilves\w*\b/iu);
           assert.match(reply.answer.note, /ei näita, kuidas muutub kindla liigi elupaik või mis juhtub konkreetsel metsaalal/u);
         }
