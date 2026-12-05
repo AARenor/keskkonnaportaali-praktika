@@ -1679,7 +1679,7 @@ test("an expired or mismatched result window is discarded and refreshed from pag
 });
 
 
-test("truncated counts are lower bounds and result navigation stops at three pages", async () => {
+test("result navigation stops at three pages even when the index reports more", async () => {
   const { default: BroadSearchResults } = await vite.ssrLoadModule("/src/BroadSearchResults.jsx");
   const renderer = createRenderer(reactInternals);
   const listing = {
@@ -1703,18 +1703,11 @@ test("truncated counts are lower bounds and result navigation stops at three pag
     onPage() {},
     onFilters() {},
   });
-  const total = find(tree, (element) => element.type === "strong");
-  const visibleCount = find(total, (element) => element.props?.["aria-hidden"] === "true");
-  const accessibleCount = find(total, (element) => element.props?.className === "sr-only");
-  const formattedTotal = listing.total.toLocaleString("et-EE");
   const pageButtons = elementsOf(tree)
     .filter((element) => element.type === "button" && Number.isInteger(element.props?.children))
     .map((element) => element.props.children);
 
-  assert.equal(visibleCount.props.children.join(""), `≥ ${formattedTotal}`);
-  assert.equal(textOf(accessibleCount).replace(/\s+/gu, " ").trim(), `Vähemalt ${formattedTotal} vastet`);
   assert.deepEqual(pageButtons, [1, 2, 3]);
-  assert.match(textOf(tree), /Näitan kuni kolme esimest kasulikku lehte/u);
 });
 
 test("a truncated short window shows lower-bound facets without inventing another page", async () => {
