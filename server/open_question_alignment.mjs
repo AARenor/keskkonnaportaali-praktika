@@ -554,7 +554,10 @@ function damageIntervention(asked) {
   if (harm < 1) return null;
   const actor = relationWords(object.slice(0, harm).join(" "));
   const affected = relationWords(object.slice(harm + 1).join(" "));
-  return actor.length && affected.length ? { actor, harm: forms(object[harm]), affected } : null;
+  return actor.length && affected.length ? {
+    actor, harm: forms(object[harm]), affected,
+    unverifiedActionPrefix: queryTerms(words.slice(0, action).join(" ")).length > 0,
+  } : null;
 }
 
 function scopedProtectivePractice(document, passages, body, limit, intervention) {
@@ -578,7 +581,11 @@ function scopedProtectivePractice(document, passages, body, limit, intervention)
     const selected = `${condition} ${text}`;
     if (selected.length > limit || !body.includes(selected) || !hasCompleteSentenceEnding(text)
       || sanitizeLlmEvidenceText(selected).replace(/\s+/gu, " ") !== selected) continue;
-    return { text, passages: [condition, text], exact: true, scopedPartial: true, coverage: intervention.actor.length + intervention.affected.length };
+    return {
+      text, passages: [condition, text], exact: true, scopedPartial: true,
+      unverifiedActionPrefix: intervention.unverifiedActionPrefix,
+      coverage: intervention.actor.length + intervention.affected.length,
+    };
   }
   return null;
 }

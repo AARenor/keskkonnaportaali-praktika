@@ -1,13 +1,17 @@
+import { createHash } from "node:crypto";
 import { specialistSubjectVariants } from "./topic-keywords.mjs";
 import { analyzeQueryIntent } from "./query_intent.mjs";
 import { comparisonSubjectCoverage } from "./comparison_query.mjs";
-import { evidencePackMatchesSources } from "./evidence-pack.mjs";
+import { containsAnswerDirective, evidencePackMatchesSources } from "./evidence-pack.mjs";
 import { sourceEvidenceBinding } from "./source-identity.mjs";
-import { visibleSourceAppliesToClaim } from "./source_applicability.mjs";
-import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS } from "./source-registry.mjs";
-import { answersAskedHectares, extractAnswersQuery } from "./answer_coverage.mjs";
+import { guidanceEvidenceAppliesToQuery, visibleSourceAppliesToClaim } from "./source_applicability.mjs";
+import { projectSourceCopy, SOURCE_EVIDENCE_BODY_CHARS, SOURCE_EVIDENCE_COPY_CHARS } from "./source-registry.mjs";
+import { answersAskedConcept, answersAskedHectares, extractAnswersQuery } from "./answer_coverage.mjs";
 import { claimTokens, safeSemanticInference, sameAuthorizationScope, tokensShareStem } from "./llm_claim_grounding.mjs";
 import { relationshipClaimHasPassageWitness } from "./proposition-grounding.mjs";
+import { splitIndependentQuestions } from "./compound_questions.mjs";
+import { assertAnswerAddressesQuery } from "./llm_answer_validation.mjs";
+import { allowsGeneralModelReading, allowsGeneralReading, openAnswerRelationMatches, openSourcePermission } from "./open_question_alignment.mjs";
 import { condenseRedundantSentences } from "./search_public_response.mjs";
 import { NO_ANSWER_EYEBROW, NO_ANSWER_INTRO } from "./search_response.mjs";
 import { sanitizeLlmEvidenceText } from "./search_evidence_sanitization.mjs";
@@ -25,6 +29,7 @@ import {
   hasCompleteSentenceEnding,
   passageDisclaimsEvidence,
   splitTextPassages,
+  splitTextSentences,
 } from "./search_evidence.mjs";
 
 // These are question wording equivalents, not replacement source text. They
@@ -129,6 +134,147 @@ function passageDirectness(query, passage) {
 }
 
 
+// Only this simple active question form proves the actor without interpreting
+// an object or a quoted section title as the subject of the action.
+function objectQuestionWords(query) {
+  const words = normalize(query).split(" ");
+  if (words[0] !== "mida" || words.length < 3 || words.length > 8) return null;
+  const verb = words[1];
+  return verb.endsWith("b") || verb.endsWith("vad") ? words : null;
+}
+
+function exactObjectQuestionActor(query, sentence) {
+  const words = objectQuestionWords(query);
+  if (!words) return false;
+  const verb = words[1];
+  const subject = words.slice(2);
+  const statement = normalize(sentence).split(" ");
+  return statement.length > subject.length + 1
+    && subject.every((word, index) => statement[index] === word)
+    && statement[subject.length] === verb;
+}
+
+const QUOTED_OR_GROUPED = /[\p{Pi}\p{Pf}\p{Ps}\p{Pe}"'`]/u;
+
+// Mask delimited text only for checking the source's main assertion. The
+// original text, including every qualification, is the only publishable text.
+const GROUP_DELIMITERS = new Map([
+  ["(", { ends: ")", quoted: false }],
+  ["[", { ends: "]", quoted: false }],
+  ["{", { ends: "}", quoted: false }],
+  ["„", { ends: "“”", quoted: true }],
+  ["“", { ends: "”", quoted: true }],
+  ["‚", { ends: "‘’", quoted: true }],
+  ["‘", { ends: "’", quoted: true }],
+  ["«", { ends: "»", quoted: true }],
+  ["‹", { ends: "›", quoted: true }],
+  ['"', { ends: '"', quoted: true }],
+  ["'", { ends: "'", quoted: true }],
+  ["`", { ends: "`", quoted: true }],
+]);
+
+function withoutDelimitedText(value) {
+  const result = [];
+  const groups = [];
+  for (const character of String(value || "").normalize("NFKC")) {
+    const active = groups.at(-1);
+    if (active) {
+      if (active.ends.includes(character)) groups.pop();
+      else if (!active.quoted && GROUP_DELIMITERS.has(character)) groups.push(GROUP_DELIMITERS.get(character));
+      else if (!active.quoted && QUOTED_OR_GROUPED.test(character)) return null;
+      result.push(" ");
+    } else if (GROUP_DELIMITERS.has(character)) {
+      groups.push(GROUP_DELIMITERS.get(character));
+      result.push(" ");
+    } else if (QUOTED_OR_GROUPED.test(character)) {
+      return null;
+    } else {
+      result.push(character);
+    }
+  }
+  return groups.length ? null : result.join("").replace(/\s+/gu, " ").trim();
+}
+
+function unprovenGroupedPlannedExtract(query, document, plan, text) {
+  if (!QUOTED_OR_GROUPED.test(text) || !cardAnswersQueryWords(query, text)
+    || !plan?.strong || plan.requiresStrictScopeEvidence || plan.requiredOnly
+    || plan.requiredRoles?.length || plan.missingEvidenceRequirements?.length
+    || !objectQuestionWords(query) || !allowsGeneralReading(query) || !allowsGeneralModelReading(query)) return false;
+  const source = withoutDelimitedText(document?.content);
+  const selected = withoutDelimitedText(text);
+  if (!source || !selected) return true;
+  const sourceSentences = new Set(splitTextSentences(source));
+  return !splitTextSentences(selected).some((sentence) => hasCompleteSentenceEnding(sentence)
+    && sourceSentences.has(sentence) && exactObjectQuestionActor(query, sentence)
+    && cardAnswersQueryWords(query, sentence) && answersAskedConcept(query, sentence)
+    && openAnswerRelationMatches(query, sentence));
+}
+
+// An alternate may replace a nonresponsive extract only when the entire
+// permitted source body fits. This keeps every qualification and every
+// planned passage, in source order, rather than guessing a context window.
+function alternatePlannedWindow(query, document, plan, plannedText) {
+  if (!plannedText || cardAnswersQueryWords(query, plannedText)
+    || !plan?.strong || plan.directDocumentId !== document?.id
+    || plan.supportingDocumentIds?.length !== 1 || plan.supportingDocumentIds[0] !== document.id
+    || plan.requiresStrictScopeEvidence || plan.requiredOnly || plan.requiredRoles?.length
+    || plan.missingEvidenceRequirements?.length || splitIndependentQuestions(query)
+    || !allowsGeneralReading(query) || !allowsGeneralModelReading(query)
+    || !guidanceEvidenceAppliesToQuery(document, query)) return "";
+  const permission = openSourcePermission(document);
+  if (!permission) return "";
+  const original = String(document.content || "");
+  // Without a full quotation parse, an apparent assertion can be an example
+  // whose opening delimiter is in a previous sentence. Leave that to the
+  // ordinary reader instead of treating it as a deterministic extract.
+  if (QUOTED_OR_GROUPED.test(original)) return "";
+  // Publisher-backed records must still carry the complete body whose digest
+  // was observed, not a projected prefix with a later qualification missing.
+  if (permission.binding && (!document._contentHash
+    || createHash("sha256").update(original).digest("hex") !== document._contentHash)) return "";
+  const copy = projectSourceCopy(document, {
+    purpose: "evidence", strict: true, limit: SOURCE_EVIDENCE_BODY_CHARS,
+  });
+  if (!copy.permitted || !copy.fields.content) return "";
+  const compact = (value) => String(value || "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const body = compact(copy.fields.content);
+  const limit = Math.min(permission.limit ?? SOURCE_EVIDENCE_COPY_CHARS, SOURCE_EVIDENCE_COPY_CHARS, 680);
+  if (body !== compact(original) || body.length > limit || QUOTED_OR_GROUPED.test(body) || containsAnswerDirective(body)
+    || sanitizeLlmEvidenceText(body, { preserveText: true }).replace(/\s+/gu, " ").trim() !== body
+    || !visibleSourceAppliesToClaim(document, body)
+    || !openAnswerRelationMatches(query, body)) return "";
+  const sentences = splitTextSentences(body);
+  if (!sentences.length || sentences.some((sentence) => !hasCompleteSentenceEnding(sentence))) return "";
+  const planned = plan.passagesByDocument?.[document.id];
+  if (!Array.isArray(planned) || !planned.length || !Array.isArray(plan.passages) || !plan.passages.length) return "";
+  for (const passages of [planned, plan.passages]) {
+    let position = 0;
+    for (const passage of passages) {
+      const text = compact(passage);
+      const found = text ? body.indexOf(text, position) : -1;
+      if (found < 0) return "";
+      position = found + text.length;
+    }
+  }
+  if ((plan.evidenceGroups || []).some((group) => !group.some((term) => normalize(body).includes(normalize(term))))) return "";
+  for (const anchor of sentences) {
+    if (anchor.length < 35 || anchor.includes("?") || passageDisclaimsEvidence(anchor)
+      || containsAnswerDirective(anchor)
+      || normalize(anchor).split(" ").some((word) => ["ei", "pole", "mitte", "ega"].includes(word))
+      || !exactObjectQuestionActor(query, anchor)
+      || !cardAnswersQueryWords(query, anchor) || !answersAskedConcept(query, anchor)
+      || !openAnswerRelationMatches(query, anchor)) continue;
+    try {
+      assertAnswerAddressesQuery(anchor, query);
+      return body;
+    } catch {
+      // Another sentence can still answer the question.
+    }
+  }
+  return "";
+}
+
+
 export function directEvidenceExtract(query, document, plannedEvidence = null, { requireSubject = false } = {}) {
   const subjects = queryTerms(query).filter((root) => specialistSubjectVariants(root));
   // The generic extract must answer the same subject the broad evidence gate
@@ -177,7 +323,10 @@ export function directEvidenceExtract(query, document, plannedEvidence = null, {
     }, "");
   const condensedPlannedExtract = condenseRedundantSentences(plannedExtract);
   if (condensedPlannedExtract && hasCompleteSentenceEnding(condensedPlannedExtract)
-    && subjects.every((root) => textHasQueryRoot(condensedPlannedExtract, root))) return condensedPlannedExtract;
+    && subjects.every((root) => textHasQueryRoot(condensedPlannedExtract, root))) {
+    if (unprovenGroupedPlannedExtract(query, document, plannedEvidence, condensedPlannedExtract)) return "";
+    return alternatePlannedWindow(query, document, plannedEvidence, condensedPlannedExtract) || condensedPlannedExtract;
+  }
   const preferred = new Set(plannedPassages.map((value) => normalize(value)));
   const passages = [document?.summary, document?.content]
     .filter(Boolean)
@@ -582,6 +731,7 @@ export function composeOfficialForestryEvidenceFallback(query, plannedEvidence, 
     || !plannedEvidence?.passagesByDocument
     || ["forest-area", "forest-depletion", "forest-data-sources", "forest-fact-check"].includes(plannedEvidence.kind)) return null;
   const byId = new Map((sources || []).map((source) => [source.id, source]));
+  let unprovenGroupedAnswer = false;
   const bundles = (plannedEvidence.supportingDocumentIds || []).flatMap((documentId) => {
     const source = byId.get(documentId);
     const citation = sourceCitation(source);
@@ -594,10 +744,8 @@ export function composeOfficialForestryEvidenceFallback(query, plannedEvidence, 
         const complete = hasCompleteSentenceEnding(value) ? value : `${value}.`;
         return `${complete.charAt(0).toLocaleUpperCase("et")}${complete.slice(1)}`;
       });
-    // Once the evidence planner has satisfied the intent contract, render
-    // exactly those passages. Adding merely similar text from the same page
-    // can silently change the subject (for example harvest volume to clearcut
-    // area) even though the citation number remains unchanged.
+    // Keep the planned passages unless one intact, permitted source window
+    // independently answers the ordinary question and preserves its context.
     const unique = distinctPassages(selectedPassages);
     const directAnswerIntents = new Set([
       "forest-stock-overview",
@@ -611,9 +759,14 @@ export function composeOfficialForestryEvidenceFallback(query, plannedEvidence, 
       const joined = [result, passage].filter(Boolean).join(" ");
       return joined.length <= 680 ? joined : result;
     }, ""));
-    return text ? [{ source, citation, text }] : [];
+    if (unprovenGroupedPlannedExtract(query, source, plannedEvidence, text)) {
+      unprovenGroupedAnswer = true;
+      return [];
+    }
+    const alternate = alternatePlannedWindow(query, source, plannedEvidence, text);
+    return text ? [{ source, citation, text: alternate || text }] : [];
   });
-  if (!bundles.length) return null;
+  if (unprovenGroupedAnswer || !bundles.length) return null;
   const [lead, ...supporting] = bundles;
   if (plannedEvidence.kind === "why-forest-numbers-differ") {
     const sentences = splitTextPassages(lead.text).filter((sentence) => sentence.length >= 25);

@@ -1284,12 +1284,51 @@ export const DOMAIN_FAMILY_BY_ROOT = new Map([
   ["ruumikiht", "spatial"], ["kaart", "spatial"], ["register", "spatial"],
   ["keskkonnaluba", "legal"], ["menetlus", "legal"], ["piirang", "legal"], ["lubatavus", "legal"],
 ]);
+
+const SHORT_DOMAIN_ROOTS = [...DOMAIN_ROOTS].filter((root) => root.length < 4);
+
+// For short domain roots, accept an inflection only when an existing bounded
+// suffix form is itself a complete forestry vocabulary word. A raw prefix
+// would also treat unrelated words as forest subjects.
+export function isInflectedForestDomainWord(word) {
+  if (typeof word !== "string" || word.length < 6
+    || !SHORT_DOMAIN_ROOTS.some((root) => word.startsWith(root))
+    || FOREST_VOCABULARY_PATTERN.test(word)) return false;
+  return buildInflectionVariants(word).some((variant) => variant !== word && FOREST_VOCABULARY_PATTERN.test(variant));
+}
 export function rootIsDomain(root) {
   if (!isMultilingualSearchEnabled() && ENGLISH_ONLY_DOMAIN_ROOTS.has(root)) return false;
   if (DOMAIN_ROOTS.has(root)) return true;
+  if (isInflectedForestDomainWord(root)) return true;
   return [...DOMAIN_ROOTS].some((candidate) => {
     if (!isMultilingualSearchEnabled() && ENGLISH_ONLY_DOMAIN_ROOTS.has(candidate)) return false;
     return root.startsWith(candidate) && candidate.length >= 4;
+  });
+}
+
+// A compound containing a tree word also needs a forestry or nature prefix.
+// Otherwise an unrelated compound can make an entire query look forest-related.
+export function hasRecognizedForestVocabulary(value, allowMaterialCompounds = true) {
+  const text = normalize(value);
+  if (!FOREST_VOCABULARY_PATTERN.test(text)) return false;
+  return text.split(" ").some((word) => {
+    if (!FOREST_VOCABULARY_PATTERN.test(word)) return false;
+    // Material wording alone can describe finished objects rather than a
+    // forest. A separate forestry subject or a typed intent remains decisive.
+    if (word.includes("puidu") || word.includes("puit")) {
+      // An inflected material modifier can describe an object made of wood;
+      // a compound naming timber itself keeps the existing forestry route.
+      const materialAt = Math.max(word.indexOf("puidu"), word.indexOf("puit"));
+      if (allowMaterialCompounds && materialAt > 0 && !word.endsWith("st")) return true;
+      const subject = topicRoot(word);
+      const family = DOMAIN_FAMILY_BY_ROOT.get(subject);
+      return rootIsDomain(subject) && (!family || family === "forest" || family === "nature");
+    }
+    const treeAt = word.indexOf("puu");
+    if (treeAt <= 0) return true;
+    const subject = topicRoot(word.slice(0, treeAt));
+    const family = DOMAIN_FAMILY_BY_ROOT.get(subject);
+    return rootIsDomain(subject) && (!family || family === "forest" || family === "nature");
   });
 }
 export const GENERIC_QUERY_CONTEXT_TERMS = new Set(["andmed", "keskkond", "seire"]);

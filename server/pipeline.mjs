@@ -23,7 +23,7 @@ import { numberOccurrences } from "./numeric_occurrences.mjs";
 import { generateGroundedAnswer } from "./llm.mjs";
 import { answersAskedEstonianPlace, assertAnswerAddressesQuery, coordinatedImpactFacets, isCausalModalQuestion, validateGroundedAnswer } from "./llm_answer_validation.mjs";
 import { buildEvidencePack, evidencePackMatchesSources, externalModelEvidencePack, selectGeneralReadingSources, selectOpenExplanationEvidence, selectOrdinaryOpenEvidence, selectReviewedDescriptionEvidence } from "./evidence-pack.mjs";
-import { allowsGeneralReading, citedPropositionCoverage, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
+import { allowsGeneralModelReading, allowsGeneralReading, citedPropositionCoverage, openAnswerProvidesOnlyCausalAttribution, openAnswerRelationMatches, openAnswerShowsRequestedRelation, openQuestionAlignmentForSources } from "./open_question_alignment.mjs";
 import { retainedImpactMissingFacets, selectRetainedImpactReading } from "./retained_impact_reading.mjs";
 import { hasUnresolvedCausalLead, selectSourceQuote, sourceCoversQuestionNegation } from "./source_quote_lane.mjs";
 import { answersForestRegisterWfsProcedure, composeForestRegisterWfsProcedure, hasForestRegisterWfsProcedureEvidence, isForestRegisterAccessIntent } from "./forest_access.mjs";
@@ -93,8 +93,11 @@ import {
   forestryIntentServiceDocumentIds,
 } from "./search_selectors.mjs";
 import {
+  FOREST_VOCABULARY_PATTERN,
   forestEvidenceIntent,
+  hasRecognizedForestVocabulary,
   isAllEnvironmentSearchEnabled,
+  isInflectedForestDomainWord,
   normalize,
   queryTerms,
   textHasQueryRoot,
@@ -1360,8 +1363,7 @@ function recoverOrdinaryReading(query, modelDraft, baseline, pack, listing, filt
       clarification: null,
       evidence: { ...baseline.evidence, sourceEvidencePack: pack },
     }, query, pack);
-    if (candidate.answer?.intro === text
-      && candidate.answer.introCitations?.length === 1
+    if (candidate.answer?.intro === text && candidate.answer.introCitations?.length === 1
       && candidate.answer.introCitations[0] === entry.citation
       && draftMatchesListingAndFilters(candidate, listing, filters) && !checkVisible(candidate)) return candidate;
   }
@@ -3243,11 +3245,22 @@ export async function searchEnvironmentLive(query, options = {}) {
   const displayQuery = typeof query === "string" && !/[\p{C}]/u.test(query)
     ? query.normalize("NFC").replace(/\s+/gu, " ").trim()
     : "";
-  const echoDisplayQuery = (response) => displayQuery
-    && displayQuery.length <= queryInput.maximumLength
-    && response?.query === cleanQuery
-    ? { ...response, query: displayQuery }
-    : response;
+  let unverifiedNarrativeContext = false;
+  const echoDisplayQuery = (response) => {
+    const displayed = displayQuery && displayQuery.length <= queryInput.maximumLength
+      && response?.query === cleanQuery ? { ...response, query: displayQuery } : response;
+    const cited = displayed?.answer?.introCitations?.length
+      || displayed?.answer?.parts?.some((part) => part.citations?.length);
+    if (!unverifiedNarrativeContext || !cited) return displayed;
+    return {
+      ...displayed,
+      answer: {
+        ...displayed.answer,
+        eyebrow: "Osaline vastus",
+        note: [displayed.answer.note, "Allikas ei kinnita eraldi, kas vastus kehtib ka küsimuse taustas kirjeldatud olukorras."].filter(Boolean).join(" "),
+      },
+    };
+  };
   const projectOwnerNarrative = (value) => hasVolunteeredOwnerAdvicePreamble(value)
     ? minimizePublicProviderQuery(value) : value;
   const assessmentInput = canonicalizePublicSearchQuery(projectOwnerNarrative(options.assessmentQuery ?? cleanQuery));
@@ -3279,6 +3292,39 @@ export async function searchEnvironmentLive(query, options = {}) {
     && ["answerable", "needs-clarification"].includes(contextualAssessment.kind);
   if (directAssessment.kind === "out-of-scope" && !validatedEllipticalFollowUp) {
     return echoDisplayQuery(publicResponse(composeScopeResponse(cleanQuery, directAssessment), { now: startedAt }));
+  }
+  // A short inflection or an ambiguous compound can refer to an unrelated
+  // topic. It may open this route only when a permitted retained passage
+  // independently answers the whole question.
+  const inferredForestScope = !hasRecognizedForestVocabulary(cleanQuery, false)
+    && !forestEvidenceIntent(cleanQuery)
+    && analyzeQueryIntent(cleanQuery).topic !== "clearcut"
+    && (FOREST_VOCABULARY_PATTERN.test(normalize(cleanQuery)) || queryTerms(cleanQuery).some(isInflectedForestDomainWord));
+  if (inferredForestScope && assessmentInput.query === cleanQuery && retrievalInput.query === cleanQuery) {
+    const firstQuestionMark = cleanQuery.indexOf("?");
+    if ((firstQuestionMark >= 0 && firstQuestionMark !== cleanQuery.length - 1)
+      || splitIndependentQuestions(cleanQuery)) {
+      return echoDisplayQuery(publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt }));
+    }
+    if (ownerNarrative && originalCleanQuery !== cleanQuery) {
+      const prefix = originalCleanQuery.endsWith(cleanQuery)
+        ? originalCleanQuery.slice(0, -cleanQuery.length) : originalCleanQuery;
+      const contextWords = new Set(normalize(prefix).split(" "));
+      const carriesContext = ["mu", "minu", "meie", "oma", "enda", "sinu", "teie", "nende",
+        "parast", "enne", "ajal", "puhul", "kui", "juhul", "tingimusel", "tottu"].some((word) => contextWords.has(word));
+      if (carriesContext || !allowsGeneralModelReading(originalCleanQuery)) {
+        return echoDisplayQuery(publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt }));
+      }
+    }
+    const reading = selectOrdinaryOpenEvidence(cleanQuery, retainedOrdinaryEvidence(options.searchResults), { now: startedAt });
+    // The ordinary protective reader checks the actor and affected subject
+    // after the change verb. A method or exclusion before that verb has no
+    // such proof, so this partial witness cannot establish the route.
+    const uncheckedPrefix = reading?.scopedPartial && reading.unverifiedActionPrefix !== false;
+    if (!reading?.exact || uncheckedPrefix) {
+      return echoDisplayQuery(publicResponse(composeNoAnswerResponse(cleanQuery), { now: startedAt }));
+    }
+    unverifiedNarrativeContext = ownerNarrative && originalCleanQuery !== cleanQuery;
   }
   const filingCandidate = noticeFilingCandidate(cleanQuery);
   const safeRetrievalQuery = retrievalInput.query === cleanQuery && filingCandidate ? filingCandidate : retrievalInput.query;

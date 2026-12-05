@@ -503,11 +503,19 @@ function answerCoverageResult(text, query, label = "answer", {
     return true;
   }
   const hasDirection = CHANGE_DIRECTION.test(answer);
-  if (roots.includes("noor") && roots.includes("muutus")
+  const ageWords = asked.split(" ");
+  // A young recipient of damage is not an age trend. Conversely, an
+  // explicit younger-direction request remains a trend even when an adverb
+  // prevents the typed intent classifier from recognizing the sentence.
+  const youngerTrend = answerIntent?.kind === "forest-age-trend"
+    || ageWords.some((word) => (word.startsWith("noorem") && word.endsWith("ks")) || word.startsWith("nooren"));
+  const middleAgeTrend = answerIntent?.kind === "forest-age-trend"
+    || ageWords.some((word) => word.startsWith("keskeal"));
+  if (youngerTrend && roots.includes("noor") && roots.includes("muutus")
     && (!/\bnoor\w*/u.test(answer) || !hasDirection)) {
     throw new Error(`LLM ${label} does not state the requested younger-forest direction`);
   }
-  if (roots.includes("vanus") && roots.includes("osakaal") && roots.includes("muutus")
+  if (middleAgeTrend && roots.includes("vanus") && roots.includes("osakaal") && roots.includes("muutus")
     && (!/\bkeskeal\w*/u.test(answer) || !/\bosakaal\w*/u.test(answer) || !hasDirection)) {
     throw new Error(`LLM ${label} does not explain the requested middle-aged forest share direction`);
   }

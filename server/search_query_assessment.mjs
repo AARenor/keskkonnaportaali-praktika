@@ -12,6 +12,8 @@ import {
   FOREIGN_SCRIPT_PATTERN,
   forestEvidenceIntent,
   hasEnglishOnlyQueryFrame,
+  hasRecognizedForestVocabulary,
+  isInflectedForestDomainWord,
   isMultilingualSearchEnabled,
   isTopicDataOverviewQuery,
   normalize,
@@ -51,7 +53,8 @@ export function isForestRelatedQuery(value) {
   // Without its dots "käsk" (an order) reads as "kask" (birch).
   const text = canonical.query.replace(/\bkäsk\p{L}*/giu, " ");
   const intent = analyzeQueryIntent(text);
-  return FOREST_VOCABULARY_PATTERN.test(normalize(text))
+  return hasRecognizedForestVocabulary(text)
+    || queryTerms(text).some(isInflectedForestDomainWord)
     || Boolean(forestEvidenceIntent(text))
     || intent.topic === "clearcut";
 }

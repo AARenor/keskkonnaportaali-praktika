@@ -17,7 +17,7 @@ import { forestRegisterAccessPassages, isForestRegisterAccessIntent } from "./fo
 import { harvestShareIntent, validatedHarvestShareProjection } from "./harvest-share.mjs";
 import { inventoryTerminologyMatches, prepareInventoryTerminology } from "./inventory_terminology.mjs";
 import { landUseShareIntent, validatedLandUseShareProjection, validatedSmiLandCategoryDocument } from "./land-use-share.mjs";
-import { openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
+import { allowsGeneralModelReading, openQuestionAlignmentForSources, prepareOrdinaryOpenEvidence, prepareReviewedDescription, retainRankedExplanationPlan } from "./open_question_alignment.mjs";
 import {
   analyzePublicSearchQuery,
   assessSearchQuery,
@@ -1173,6 +1173,26 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
     && !analysis.comparedSubjects?.length && asksForImpact(normalizedQuery)
     && !/[\p{N}§]/u.test(query) && !asksForTypedListingAmount(analysis.cleanQuery, normalizedQuery)
     && !TYPED_LISTING_TIME.test(normalizedQuery) && !TYPED_LISTING_DECISION.test(normalizedQuery));
+  let reviewedListing = null;
+  if (allowsTypedListingContext && allowsGeneralModelReading(query)) {
+    const reader = prepareOrdinaryOpenEvidence(query);
+    if (reader) {
+      const request = String(query).trim().split(/(?<=[.!])\s+/u).at(-1);
+      const requestRoots = queryTerms(request);
+      // The reader binds the intervention. Allow a leading generic action
+      // root, but keep the actual question's subject and other qualifiers.
+      const firstRoot = terms.find((term) => term.root === requestRoots[0]);
+      if (firstRoot && !firstRoot.specific) requestRoots.shift();
+      if (requestRoots.length >= 2) {
+        let publicQuery;
+        reviewedListing = {
+          reader,
+          requestMatchers: requestRoots.map(rootMatcher),
+          isPublicQuery: () => (publicQuery ??= !containsPrivatePersonLookup(query)),
+        };
+      }
+    }
+  }
   const inventoryTerm = sort !== "newest" && !forestryIntent && !balanceIntent && !analysis.comparedSubjects?.length
     ? prepareInventoryTerminology(analysis, now)
     : null;
@@ -1180,6 +1200,7 @@ function prepareCandidateScoring(query, analysis, sort, documents, now) {
     normalizedQuery, roots, terms, analysis, forestryIntent, balanceIntent, numericIntent, scopeAllowsClaims, observedNow,
     forestryFact: Boolean(forestryIntent || balanceIntent),
     queryYear, allowsTypedListingContext, datedMeasurementRequest,
+    reviewedListing,
     wantsFreshness: freshnessIntent(normalizedQuery),
     coreCount: terms.filter((term) => term.core).length,
     hasSpecificTerms: terms.some((term) => term.specific),
@@ -1226,6 +1247,13 @@ function matchesRequestedRankingPeriod(document, scoring, edition, intentEvidenc
   if (!area.satisfies) return !forestAreaOnlyEvidence(document).satisfies;
   return measurementPassagesContainRequestedYear(area.passages, queryYear)
     && (!edition || area.passages.some((passage) => containsEvidenceYear(passage, editionYear)));
+}
+
+function hasReviewedListingProof({ reader, requestMatchers }, document, now) {
+  const witness = reader.select(document, now);
+  if (!witness?.scopedPartial) return false;
+  const prose = normalize(witness.passages.join(" "));
+  return requestMatchers.every((matches) => matches(prose));
 }
 
 export function scoreSearchCandidate(query, document, sourceRank = 0, now = Date.now(), analysis = rankingQueryAnalysis(query), context = {}) {
@@ -1392,7 +1420,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
   // An explanatory question can reach a typed intent through one subject
   // word. Its other subject can still lead to an independently reviewed
   // catalogue page. Keep that page visible without adding a typed witness.
-  const typedListingContext = scoring.allowsTypedListingContext && !forestryRestrictionMatched
+  const outOfKindListingContext = scoring.allowsTypedListingContext && !forestryRestrictionMatched
     && !futureDated && claimEligible && document.sourceTier === "official"
     && document.evidencePolicy === "versioned" && document.evidenceScope === undefined
     && !document._lawSection && !document._focusedLawTerm && !document._focusedLawTopic
@@ -1502,6 +1530,16 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     && guidanceEvidenceAppliesToQuery(document, query, { now: scoring.observedNow }));
   const primaryIntentMatched = (lexicalPrimaryIntentMatched || provenIntentMatch || passageAlignment > 0 || reviewedDescription)
     && comparisonSubjectMatched;
+  // Use only an independently bound response to the ordinary question, not
+  // a lexical score or a context-only passage. Keep the existing typed plan.
+  const reviewedListingMatch = Boolean(!primaryIntentMatched && scopeMatch && !futureDated
+    && comparisonSubjectMatched && semanticIntentMatched && specializedDirectoryIntentMatched
+    && document.evidenceScope != null
+    && scoring.reviewedListing?.requestMatchers.every((matches) => matches(bodyText))
+    && hasReviewedListingProof(scoring.reviewedListing, document, now)
+    && (now === scoring.observedNow || hasReviewedListingProof(scoring.reviewedListing, document, scoring.observedNow))
+    && scoring.reviewedListing.isPublicQuery());
+  const typedListingContext = outOfKindListingContext || reviewedListingMatch;
   const roleCoverage = intentEvidence.roles?.length
     || intentEvidence.matchedGroupIndexes?.length || (intentEvidence.satisfies ? 1 : 0);
   // A property stand-data question ("kust näen oma maatüki puistuandmeid") is
@@ -1531,7 +1569,7 @@ function scorePermittedCandidate(query, document, sourceRank, now, scoring, edit
     factTuple: [...prefix, baseRelevance, strictPublishedAt],
     factNewestTuple: [...prefix, strictPublishedAt, baseRelevance],
     matched: (forestryRestrictionMatched || typedListingContext)
-      && primaryIntentMatched
+      && (primaryIntentMatched || reviewedListingMatch)
       && semanticIntentMatched
       && specializedDirectoryIntentMatched
       && (inventoryTermMatch || provenIntentMatch || passageAlignment > 0 || reviewedDescription || semantic > 0
@@ -1596,14 +1634,18 @@ function rankPreparedCandidates(query, documents = [], { sort = "relevance", now
   for (let index = 0; index < documents.length; index += 1) {
     if (!(index in documents)) continue;
     const document = documents[index];
-    const cacheKey = cache ? rankingCacheKey(document, index, positionSensitive, queryDigest, editionAndTime, forestryKind) : null;
-    const cached = cache?.get(cacheKey);
+    // The reviewed listing proof checks this copy's bytes and scope, not
+    // only its catalogue ID and declared hash. Aliases cannot reuse it.
+    const cacheKey = cache && !(scoring.reviewedListing && document?.evidenceScope != null)
+      ? rankingCacheKey(document, index, positionSensitive, queryDigest, editionAndTime, forestryKind)
+      : null;
+    const cached = cacheKey === null ? undefined : cache.get(cacheKey);
     let ranking;
     if (cached !== undefined) ranking = cached;
     else if (reuseRankings?.has(document)) ranking = document._ranking;
     else if (publicSourceAllowed(document)) ranking = scorePermittedCandidate(query, document, index, now, scoring, edition);
     else ranking = { score: -Infinity, eligible: false };
-    if (cache && cached === undefined && ranking) cache.set(cacheKey, ranking);
+    if (cacheKey !== null && cached === undefined && ranking) cache.set(cacheKey, ranking);
     // A checked terminology link, proven passage or reviewed route does not
     // need a large literal score to enter the ordinary list.
     if (ranking.matched && (ranking.score > 0 || ranking.servicePriority > 0 || ranking.passageAlignment > 0
