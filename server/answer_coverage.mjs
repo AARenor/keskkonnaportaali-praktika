@@ -559,6 +559,31 @@ export function continuationTermsCovered(question, text) {
 // stands in for its subject: a character-level neighbour ("metsandmed" against
 // "metsaandide") is not an answer about the same subject, while a reviewed
 // figure under a neighbouring form of the right subject still is.
+const GENERIC_QUESTION_VERBS = new Set([
+  "tuleb", "tulevad", "tuli", "tulid", "saab", "saavad", "sai", "said",
+  "peab", "peavad", "voib", "voivad", "voiks", "voiksid", "on", "oli", "olid",
+  "olen", "oleme", "teeb", "teevad", "annah", "annavad", "naitab", "naitavad",
+  "tahendab", "tahendavad", "kehtib", "kehtivad", "kuulub", "kuuluvad",
+  "loetakse", "leitakse", "kogutakse", "parineb", "parinevad", "soltub",
+  "soltuvad", "puudutab", "puudutavad", "kehtib",
+]);
+
+export function answerEvidenceNamesQuestionSubject(query, text) {
+  const question = String(query || "").trim();
+  const evidence = String(text || "").trim();
+  if (!question || !evidence) return false;
+  const terms = analyzeQueryIntent(question).terms.map(normalize)
+    .filter((term) => term.length > 2
+      && !ADMIN_CONTEXT_ROOTS.has(term)
+      && !GENERIC_QUERY_CONTEXT_TERMS.has(term)
+      && !QUESTION_FRAME_TERMS.has(term)
+      && !ANSWER_STOP_WORDS.has(term));
+  if (!terms.length) return true;
+  const subjects = terms.filter((term) => !GENERIC_QUESTION_VERBS.has(term));
+  if (!subjects.length) return true;
+  return subjects.some((term) => textHasQueryRoot(evidence, term));
+}
+
 export function citedEvidenceAnswersQuestion(question, answer, sources = []) {
   const query = String(question || "").trim();
   if (!query) return false;
