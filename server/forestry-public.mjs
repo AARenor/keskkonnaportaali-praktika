@@ -784,6 +784,17 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     ...(multilingualForestry ? ["forest", "woodland"] : []),
   ], true) || (multilingualForestry && /\bforested\b/u.test(text)) || hasSmi || hasStem(tokens, ["rmk"]);
 
+  // "Kust metsaandmed tulevad" asks for the data origin, not for a measurement
+  // method or a single statistic. The misspelling "metsandmed" collides with
+  // "metsaand" (a forest gift) in character matching, so it is accepted here as
+  // the same subject and the answer is built from the reviewed source catalogue
+  // instead of a neighbouring page.
+  if (hasForest && /\b(?:kus|kust)\b/u.test(text)
+    && /\b(?:metsandusandm\w*|metsaandm\w*|metsandm\w*|metsa\s+andm\w*)\b/u.test(text)
+    && /\b(?:parine\w*|tule\w*|saad\w*|kogut\w*|leit\w*)\b/u.test(text)) {
+    return forestDataSourcesIntent();
+  }
+
   // Distribution questions need the registry's own service description,
   // rather than the general registry overview or a literal match for the
   // user's computer. Specific places, years and forest subjects retain their

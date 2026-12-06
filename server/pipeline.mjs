@@ -69,7 +69,7 @@ import {
 } from "./retrieval_ranking.mjs";
 import { resultPublishedAt } from "./retrieval_deduplication.mjs";
 import { prepareRankedSearchResults } from "./retrieval.mjs";
-import { answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, statesAskedTime, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
+import { answerEvidenceNamesQuestionSubject, answersAskedConcept, asksNoticeFilingProcedure, extractAnswersQuery, givesAskedAmount, isNonAnswerText, namesAskedAgeClass, namesAskedClearcut, namesDefinitionTerm, noticeAnswerWithoutNoticeIntent, rawLawLeadAnswersQuery, statesAskedTime, withoutUnrelatedNoticePassages } from "./answer_coverage.mjs";
 import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.mjs";
 import { noticeFilingCandidate, volunteeredNoticePersonalPreamble } from "./notice_query.mjs";
 import { hasVolunteeredOwnerAdvicePreamble, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
@@ -2352,6 +2352,26 @@ function answerCardAnswersQuery(draft, query, { deterministicEvidence = true } =
   const intro = String(draft.answer.intro);
   const text = answerCardText(draft);
   if (!openAnswerRelationMatches(query, text)) return false;
+  // A card must name the subject the question asks about. Content-word roots
+  // from the question are matched against the card and its cited excerpts, so a
+  // character-level neighbour ("metsandmed" against "metsaandide") cannot stand
+  // in for the subject. A lane with a reviewed intent keeps its own structural
+  // proof; an elliptical follow-up carries its subject from the earlier answer.
+  const reviewedAnswerIntent = String(draft.evidence?.quality?.answerIntent || "");
+  if (!reviewedAnswerIntent || reviewedAnswerIntent === "other") {
+    if (!isSafeEllipticalFollowUp(query)) {
+      const cited = new Set([
+        ...(Array.isArray(draft.answer.introCitations) ? draft.answer.introCitations : []),
+        ...(Array.isArray(draft.answer.parts) ? draft.answer.parts.flatMap((part) => (Array.isArray(part?.citations) ? part.citations : [])) : []),
+      ]);
+      const citedExcerpts = (Array.isArray(draft.sources) ? draft.sources : [])
+        .filter((source) => cited.has(source?.citation))
+        .map((source) => source?.evidenceExcerpt)
+        .filter(Boolean)
+        .join(" ");
+      if (!answerEvidenceNamesQuestionSubject(query, `${text} ${citedExcerpts}`)) return false;
+    }
+  }
   const durationQuestion = deterministicEvidence && asksForDuration(query);
   if (durationQuestion && !answersAskedDuration(query, text)) return false;
   const eurostatLead = draft.evidence?.kind === "structured-forest-balance"

@@ -46,7 +46,7 @@ Need on teadaolevad jääkriskid, mis tuleb üleandmisel üle võtta.
 
 1. Mudelikulu ülempiir on protsessi- ja kliendipõhine akentatud eelarve, mitte teenusepakkuja poolel fikseeritud kõva kuluplafon. Kui protsess taaskäivitub, algab aken uuesti.
 2. Regulaaravaldiste kulumiskontrolli (ReDoS) ei ole vormiliselt tõestatud. Tekst on piiratud 4 MB-ga ja päringu pikkus on piiratud, kuid mustrite lineaarne aeg ei ole tõestatud.
-3. Rollijaotus eeldab, et `MIGRATION_DATABASE_URL` on ainult deploy-keskkonnas. Kui see mandaat satub päringute tee protsessi, kaob jaotuse mõte.
+3. Omanikuroll on serveri protsessi keskkonnas kogu eluea jooksul. `withMigrationClient()` loeb `MIGRATION_DATABASE_URL`-i mooduli laadimisel ja hoiab seda mälus ka pärast käivituse skeemikontrolli, seega koodi käivitamise haavatavus võimaldaks selle kätte saada. Jaotus kaitseb juhusliku ja vigase DDL-i eest päringute teel, mitte täieliku serveri kompromiteerimise eest. Tugevam variant, mida veel ei ole rakendatud, on eraldi migratsiooni samm, mis lõpeb enne serveri käivitumist ja eemaldab muutuja protsessi keskkonnast.
 4. Andmebaasi ühenduse parooli pööramine on käsitsi toiming; rakendus ei pööra seda ise.
 
 ## 7. Kontrollikäsud
