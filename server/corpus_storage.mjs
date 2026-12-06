@@ -1,4 +1,4 @@
-import { databaseEnabled, withDatabaseClient } from "./database.mjs";
+import { databaseEnabled, withDatabaseClient, withMigrationClient } from "./database.mjs";
 import { deduplicateCorpusDocuments, PORTAL_PAGE_SIZE } from "./corpus_document_parsing.mjs";
 import { SOURCE_IDENTITY_VERSION, sourceResourceKey } from "./source-identity.mjs";
 import {
@@ -336,7 +336,9 @@ export async function backfillCorpusSourceIdentity(client, {
 export async function ensureCorpusSchema() {
   if (!databaseEnabled()) return false;
   if (!corpusSchemaPromise) {
-    corpusSchemaPromise = withDatabaseClient(async (client) => {
+    // Schema objects belong to the migration role. The request path keeps a
+    // DML-only credential, so this DDL never runs with public-facing rights.
+    corpusSchemaPromise = withMigrationClient(async (client) => {
       await withCorpusCapacityTransaction(client, async () => {
         await client.query({
           text: `

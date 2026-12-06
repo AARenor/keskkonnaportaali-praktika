@@ -43,6 +43,7 @@ export const SEARCH_RETENTION_BATCH_SIZE = boundedPersistenceInteger(
 // delaying the public answer or consuming every pool connection.
 export const SEARCH_PERSISTENCE_ADVISORY_LOCK = 1_838_461_027;
 let pool;
+let migrationPool;
 let schemaPromise;
 let searchDataMaintenancePromise;
 
@@ -622,22 +623,42 @@ async function purgeExpiredSearchDataBatch(client) {
   };
 }
 
+function poolOptions(connectionString, poolMax) {
+  return {
+    connectionString,
+    max: poolMax,
+    connectionTimeoutMillis: 3_000,
+    idleTimeoutMillis: 20_000,
+    query_timeout: DATABASE_QUERY_TIMEOUT_MS,
+    statement_timeout: DATABASE_QUERY_TIMEOUT_MS,
+    ssl: databaseTlsConfiguration,
+  };
+}
+
+// The request path may run on a role that owns no schema objects. DDL then
+// needs its own credential: MIGRATION_DATABASE_URL when it is set, otherwise
+// the single DATABASE_URL the deployment has always used.
+export const migrationDatabaseUrl = String(process.env.MIGRATION_DATABASE_URL || databaseUrl);
+assertSafeDatabaseUrl(migrationDatabaseUrl);
+
 function getPool() {
   if (!databaseUrl) return null;
   if (!pool) {
     const poolMax = Math.max(4, Math.min(Number(process.env.DATABASE_POOL_MAX) || 12, 20));
-    pool = new Pool({
-      connectionString: databaseUrl,
-      max: poolMax,
-      connectionTimeoutMillis: 3_000,
-      idleTimeoutMillis: 20_000,
-      query_timeout: DATABASE_QUERY_TIMEOUT_MS,
-      statement_timeout: DATABASE_QUERY_TIMEOUT_MS,
-      ssl: databaseTlsConfiguration,
-    });
+    pool = new Pool(poolOptions(databaseUrl, poolMax));
     pool.on("error", () => undefined);
   }
   return pool;
+}
+
+function getMigrationPool() {
+  if (!migrationDatabaseUrl) return null;
+  if (migrationDatabaseUrl === databaseUrl) return getPool();
+  if (!migrationPool) {
+    migrationPool = new Pool(poolOptions(migrationDatabaseUrl, 2));
+    migrationPool.on("error", () => undefined);
+  }
+  return migrationPool;
 }
 
 export function databaseEnabled() {
@@ -645,7 +666,7 @@ export function databaseEnabled() {
 }
 
 async function ensureSchema() {
-  const poolInstance = getPool();
+  const poolInstance = getMigrationPool();
   if (!poolInstance) return false;
   if (!schemaPromise) {
     schemaPromise = poolInstance.query(`
@@ -719,6 +740,18 @@ async function ensureSchema() {
 
 export async function withDatabaseClient(operation) {
   const poolInstance = getPool();
+  if (!poolInstance) return null;
+  await ensureSchema();
+  const client = await poolInstance.connect();
+  try {
+    return await operation(client);
+  } finally {
+    client.release();
+  }
+}
+
+export async function withMigrationClient(operation) {
+  const poolInstance = getMigrationPool();
   if (!poolInstance) return null;
   await ensureSchema();
   const client = await poolInstance.connect();
