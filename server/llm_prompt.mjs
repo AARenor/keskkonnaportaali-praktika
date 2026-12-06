@@ -304,7 +304,7 @@ export function buildLlmRequest({
         { role: "system", content: [{ type: "input_text", text: GROUNDED_SYSTEM_INSTRUCTIONS }] },
         { role: "user", content: [{ type: "input_text", text: user }] },
       ],
-      reasoning: { effort },
+      ...(effort === "none" ? {} : { reasoning: { effort } }),
       text: {
         verbosity: "medium",
         format: {

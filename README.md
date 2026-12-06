@@ -72,7 +72,7 @@ Tervisekontroll: `GET /api/health`.
 
 06.10.2026 seadistuse cutover kasutab olemasolevat autenditud Codex gateway'd:
 `LLM_BASE_URL=https://terrapoint.arle.top/v1`,
-`LLM_MODEL=openai-codex/gpt-6.2-astra`, `LLM_REASONING_EFFORT=low`,
+`LLM_MODEL=openai-codex/gpt-6.2-astra`, `LLM_REASONING_EFFORT=none`,
 `LLM_ORCHESTRATION=direct` ja mudelikõne taimer `LLM_TIMEOUT_MS`. Otsene
 mudelikõne hoiab alles viite- ja tõendikontrollid. Ajaeelarve on tahtlikult
 helde: kui mudel või allikate lugemine võtab kauem, ootab lugeja kauem, selle

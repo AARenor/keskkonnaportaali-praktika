@@ -31,11 +31,18 @@ export function isRetryableLlmProviderFailure(error) {
     .test(String(error?.message || ""));
 }
 
-export function resolveLlmReasoningEffort(value = "low") {
-  if (value !== "low" && value !== "medium") {
-    throw new Error("LLM_REASONING_EFFORT must be low or medium");
+// none omits the field entirely, so a gateway whose model rejects the
+// configured level still answers at its own default. The 2026-12-07 Mistral
+// reply named only high and none for mistral-medium-latest; low and medium
+// are kept for gateways that do support them.
+const LLM_REASONING_EFFORTS = new Set(["none", "low", "medium", "high"]);
+
+export function resolveLlmReasoningEffort(value = "none") {
+  const effort = String(value ?? "none").trim().toLowerCase();
+  if (!LLM_REASONING_EFFORTS.has(effort)) {
+    throw new Error("LLM_REASONING_EFFORT must be none, low, medium or high");
   }
-  return value;
+  return effort;
 }
 
 export function validateLlmProviderUrl(value) {

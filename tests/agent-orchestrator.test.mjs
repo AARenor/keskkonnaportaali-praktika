@@ -7,6 +7,7 @@ import {
   functionCall,
   modelError,
 } from "@openai/agents/testing";
+import { resolveLlmReasoningEffort } from "../server/provider-policy.mjs";
 import {
   GROUNDED_AGENT_OUTPUT,
   agentOrchestrationEnabled,
@@ -60,7 +61,7 @@ test("agent orchestration is the default but retains an explicit direct escape h
 test("SDK rejects unsupported reasoning configuration before provider dispatch or budget reservation", async () => {
   let dispatched = 0;
   let reservations = 0;
-  for (const reasoningEffort of ["minimal", "none", "high", "xhigh", "max", "unknown", "", null, 0]) {
+  for (const reasoningEffort of ["minimal", "xhigh", "max", "unknown", "", 0]) {
     await assert.rejects(runGroundedSearchOrchestration({
       apiKey: "test-only-gateway-bearer",
       baseUrl: "https://terrapoint.arle.top/v1",
@@ -72,10 +73,16 @@ test("SDK rejects unsupported reasoning configuration before provider dispatch o
         dispatched += 1;
         throw new Error("Invalid reasoning configuration must not dispatch");
       },
-    }), /LLM_REASONING_EFFORT must be low or medium/u);
+    }), /LLM_REASONING_EFFORT must be none, low, medium or high/u);
   }
   assert.equal(dispatched, 0);
   assert.equal(reservations, 0);
+  for (const supported of ["none", "low", "medium", "high"]) {
+    assert.equal(resolveLlmReasoningEffort(supported), supported);
+  }
+  // An absent value is the same as none, so an operator cannot write an effort by accident.
+  assert.equal(resolveLlmReasoningEffort(undefined), "none");
+  assert.equal(resolveLlmReasoningEffort(null), "none");
 });
 
 test("the SDK runner must call both review specialists before the manager can answer", async () => {
