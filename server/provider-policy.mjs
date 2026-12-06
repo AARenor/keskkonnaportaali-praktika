@@ -37,6 +37,22 @@ export function isRetryableLlmProviderFailure(error) {
 // are kept for gateways that do support them.
 const LLM_REASONING_EFFORTS = new Set(["none", "low", "medium", "high"]);
 
+// A model gateway whose model advertises only some levels must never receive
+// another one: mistral-medium-latest answers 400 for low, which rejected every
+// primary answer attempt until this clamp. Unlisted hosts keep the value.
+const PROVIDER_REASONING_EFFORTS = new Map([["api.mistral.ai", new Set(["none", "high"])]]);
+
+export function reasoningEffortForProvider(effort, baseUrl = process.env.LLM_BASE_URL) {
+  let host = "";
+  try {
+    host = new URL(String(baseUrl || "")).hostname.toLowerCase();
+  } catch {
+    return effort;
+  }
+  const supported = PROVIDER_REASONING_EFFORTS.get(host);
+  return supported && !supported.has(effort) ? "none" : effort;
+}
+
 export function resolveLlmReasoningEffort(value = "none") {
   const effort = String(value ?? "none").trim().toLowerCase();
   if (!LLM_REASONING_EFFORTS.has(effort)) {

@@ -36,6 +36,12 @@ Tootmine saadab igale vastusele järgmised päised (kontrollitud `curl -I https:
 - Vaikimisi: 60 päringut ja 240 000 tokenit protsessi kohta tunnis, 15 päringut ja 120 000 tokenit kliendi kohta tunnis.
 - Ainult loopback-päritoluga arendusprotsess võib piirid välja lülitada.
 
+Iga mudeli kirjutatud vastus läbib enne näitamist ühe kontrollkutse sama mudeliteenuse vastu: küsimus, vastus ja kuni kaheksa kasutatud allikaväljavõtet. Vastus jääb alles ainult siis, kui kontroll vastab `ok`. Vastus `off_topic` või `unsupported` võtab mudelivastuse maha ja lugeja saab deterministliku allikakaardi või ausa vastuse puudumise; kontroll ei kirjuta vastust ümber. Kontroll on sama eelarve ja ajalimiidi all nagu iga teine mudelikutse ning kontrolli enda tõrge, aeg või vigane vastus jätab juba valideeritud vastuse alles, nii et teenuse katkestus ei tühjenda kaarte. Kontrolli saab välja lülitada ainult `ANSWER_REVIEW_ENABLED=false`-iga.
+
+Mudelikutse jätab reasoning-välja vaikimisi välja (`LLM_REASONING_EFFORT=none`). See ei ole iluküsimus: 07.12.2026 vastas `mistral-medium-latest` päringule `reasoning_effort low` HTTP 400-ga ja lubas ainult väärtusi `high` ja `none`, mistõttu iga esmane vastusekatse langes varumudelile või deterministlikule kaardile. Kood alandab väärtuse `none`-iks, kui väravaks on `api.mistral.ai`, seega ekslikult seadistatud keskkonnamuutuja ei lõhu enam esmast vastusekatset.
+
+Jääkrisk: kontroll kasutab sama teenusepakkujat, seega pakkuja süsteemne viga võib nii kirjutada kui ka kinnitada vastuse. Kontroll ei ole teine mudel ega inimene; see on üks kinnitav kutse, mis saab vastuse ainult tagasi lükata.
+
 ## 5. Logid ei sisalda otsinguteksti
 
 Detailne vastuse jälgimine (`REVIEW_TRACE=local`) aktiveerub ainult siis, kui `PUBLIC_ORIGIN` on loopback-aadress. Tootmine ei saa seda sisse lülitada, seega otsingutekst, leitud lõigud ja mudandi draft ei jõua logisse.

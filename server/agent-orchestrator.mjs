@@ -3,6 +3,7 @@ import OpenAI from "openai";
 import { z } from "zod";
 import {
   LLM_GATEWAY_MODEL,
+  reasoningEffortForProvider,
   resolveLlmReasoningEffort,
   validateLlmProviderUrl,
 } from "./provider-policy.mjs";
@@ -75,7 +76,7 @@ export function createGroundedSearchAgents({
   runner,
   reviewInput = "",
 } = {}) {
-  const effort = resolveLlmReasoningEffort(reasoningEffort);
+  const effort = reasoningEffortForProvider(resolveLlmReasoningEffort(reasoningEffort));
   const specialistSettings = {
     reasoning: { effort },
     text: { verbosity: "low" },

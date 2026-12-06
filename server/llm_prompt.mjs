@@ -6,7 +6,7 @@ import { canonicalizePublicSearchQuery } from "./search_query_canonicalization.m
 import { containsPrivatePersonLookup, minimizePublicProviderQuery } from "./search_query_privacy.mjs";
 import { containsUnsafeInstruction } from "./search_query_safety.mjs";
 import { forestEvidenceIntent } from "./search_query_terms.mjs";
-import { resolveLlmReasoningEffort } from "./provider-policy.mjs";
+import { reasoningEffortForProvider, resolveLlmReasoningEffort } from "./provider-policy.mjs";
 import { glossaryDirective } from "./forestry-glossary.mjs";
 
 export const MAX_PROMPT_EVIDENCE_CHARS = 36_000;
@@ -238,7 +238,7 @@ export function buildLlmRequest({
       ? "Vabatahtlik juhis toetab üldist selgitust või soovitust. Ära esita selle põhjal õigusreeglit, otsust konkreetse koha kohta ega mõõtmistulemust."
       : "",
   ].filter(Boolean).join(" ");
-  const effort = resolveLlmReasoningEffort(reasoningEffort);
+  const effort = reasoningEffortForProvider(resolveLlmReasoningEffort(reasoningEffort));
   const glossary = glossaryDirective(evidence);
   const outputContract = {
     format: queryIntent.intent,
