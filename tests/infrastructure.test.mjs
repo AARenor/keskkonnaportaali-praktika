@@ -2282,7 +2282,7 @@ test("model credentials are bound to the exact approved HTTPS gateway base", () 
 
 
 test("unsupported reasoning effort exits the actual server before listening", () => {
-  for (const unsupported of ["minimal", "none", "high", "unknown"]) {
+  for (const unsupported of ["minimal", "xhigh", "unknown"]) {
   const startup = spawnSync(process.execPath, ["server/index.mjs"], {
     cwd: new URL("..", import.meta.url),
     encoding: "utf8",
@@ -2302,7 +2302,7 @@ test("unsupported reasoning effort exits the actual server before listening", ()
   assert.equal(startup.signal, null);
   assert.ok(Number.isInteger(startup.status) && startup.status !== 0);
   assert.match(startup.stderr, /LLM_REASONING_EFFORT/u);
-  assert.match(startup.stderr, /low or medium/u);
+  assert.match(startup.stderr, /none, low, medium or high/u);
   assert.doesNotMatch(startup.stdout, /listening on/u);
   }
 });
@@ -2616,10 +2616,18 @@ test("Luna uses the Responses API with strict structured output", () => {
   })] }).entries;
   assert.equal(resolveLlmConcurrency(20), 8);
   assert.equal(resolveLlmConcurrency(1), 1);
+  // The default is the provider's own level: no reasoning field at all.
+  const defaultRequest = buildLlmRequest({
+    selectedModel: "openai-codex/gpt-6-luna",
+    query: "Ｋａｓ metsad muutuvad nooremaks?",
+    evidence,
+  });
+  assert.equal(defaultRequest.body.reasoning, undefined);
   const request = buildLlmRequest({
     selectedModel: "openai-codex/gpt-6-luna",
     query: "Ｋａｓ metsad muutuvad nooremaks?",
     evidence,
+    reasoningEffort: "low",
   });
   assert.equal(request.endpoint, "/responses");
   assert.equal(request.body.model, "openai-codex/gpt-6-luna");
