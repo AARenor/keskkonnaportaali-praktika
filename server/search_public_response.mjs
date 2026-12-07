@@ -399,6 +399,10 @@ export function attemptCheckCode(visibleCheck, attempt) {
   return normalize(message).replace(/^llm\s+/u, "").replace(/[^a-z]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 80);
 }
 
+export function isWithheldCopyResponse(response = {}) {
+  return response?.answer?.eyebrow === WITHHELD_COPY_EYEBROW;
+}
+
 export function withholdPublicationCopy(response = {}) {
   const safe = response && typeof response === "object" && !Array.isArray(response) ? response : {};
   const attempt = safe.answerAttempt && typeof safe.answerAttempt === "object"

@@ -1,3 +1,4 @@
+import { STATISTICS_OPEN_DATA_LICENCE } from "./citation-policy.mjs";
 import { createHash } from "node:crypto";
 import {
   etNumber,
@@ -235,6 +236,7 @@ export function harvestShareFromJson(query, json, options = {}) {
     id: `harvest-share-mm03-${intent.measure.code}-${intent.year}`,
     title: `Statistikaamet MM03: raie${measureWord(intent.measure)} raieliigiti ${intent.year}`,
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(intent.year),
     url: FOREST_SERIES_MM03_TABLE_URL,

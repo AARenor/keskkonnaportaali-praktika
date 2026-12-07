@@ -78,13 +78,23 @@ const UTF8_ENCODER = new TextEncoder();
 
 // Transport validation and historical adapter fixtures remain independent of
 // the current public publisher-selection policy.
+// Statistics Estonia publishes its open data under CC BY-SA 4.0
+// (https://creativecommons.org/licenses/by-sa/4.0/). Only the reviewed PXWeb
+// adapters may mark a document with this licence: the marker is set in code,
+// never taken from a crawled page, so a page cannot license itself in.
+export const STATISTICS_OPEN_DATA_LICENCE = "CC-BY-SA-4.0";
+
 export function publicSourceAllowed(document = {}) {
-  if (/\bStatistikaamet\b/iu.test(String(document?.organization || "").trim())) return false;
+  const organization = String(document?.organization || "").trim();
+  const statisticsOrganization = /\bStatistikaamet\b/iu.test(organization);
+  let host = "";
   try {
-    return !/(^|\.)stat\.ee$/iu.test(new URL(String(document?.url || "")).hostname);
+    host = new URL(String(document?.url || "")).hostname;
   } catch {
-    return true; // Citation boundaries independently reject invalid URLs.
+    return !statisticsOrganization; // Citation boundaries independently reject invalid URLs.
   }
+  if (!statisticsOrganization && !/(^|\.)stat\.ee$/iu.test(host)) return true;
+  return document?.statisticsLicence === STATISTICS_OPEN_DATA_LICENCE;
 }
 
 export function officialCitationUrlEligibility(value) {

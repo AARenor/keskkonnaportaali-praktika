@@ -342,7 +342,7 @@ test("structured loader posts only the fixed KK048 request for the exact intent"
   assert.deepEqual(rejected, []);
 });
 
-test("the timeout pipeline excludes KK048 under the primary-source policy", () => {
+test("the timeout pipeline publishes licensed KK048 with its visible table citation", () => {
   const now = Date.now();
   const query = "Kui suur oli Eesti veevõtt 2024. aastal?";
   const [document] = statisticsWaterAbstractionFromJson(query, statisticsFixture(), {
@@ -353,8 +353,10 @@ test("the timeout pipeline excludes KK048 under the primary-source policy", () =
     searchResults: { items: [document], total: 1 },
     filters: {},
   });
-  assert.deepEqual(response.sources, []);
-  assert.doesNotMatch(JSON.stringify(response.answer), /654[ , ]?301/u);
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "statistics-water-abstraction-2024");
+  assert.match(response.sources[0].url, /^https:\/\/andmed\.stat\.ee\//u);
+  assert.match(JSON.stringify(response.answer), /654[ , ]?301/u);
 
   const excluded = searchTimeoutFallback(query, {
     searchResults: { items: [document], total: 1 },
@@ -364,7 +366,7 @@ test("the timeout pipeline excludes KK048 under the primary-source policy", () =
   assert.doesNotMatch(excluded.answer.intro, /654 301/u);
 });
 
-test("the production pipeline does not reuse an excluded KK048 number", async () => {
+test("the production pipeline cites the licensed KK048 number from the visible table", async () => {
   const now = Date.now();
   const query = "Kui palju vett võeti Eestis 2024?";
   const [document] = statisticsWaterAbstractionFromJson(query, statisticsFixture(), {
@@ -377,8 +379,9 @@ test("the production pipeline does not reuse an excluded KK048 number", async ()
     useCache: false,
     searchResults: { items: [document], total: 1 },
   });
-  assert.deepEqual(response.sources, []);
-  assert.doesNotMatch(JSON.stringify(response.answer), /654[ , ]?301/u);
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "statistics-water-abstraction-2024");
+  assert.match(JSON.stringify(response.answer), /654[ , ]?301/u);
 });
 
 test("KK25 request and adapter bind one exact 2024 national BHT7 total", () => {
@@ -520,7 +523,7 @@ test("structured loader posts only the fixed KK25 request for the exact intent",
   assert.deepEqual(rejected, []);
 });
 
-test("the timeout pipeline excludes KK25 under the primary-source policy", () => {
+test("the timeout pipeline publishes licensed KK25 with its visible table citation", () => {
   const now = Date.now();
   const query = "Kui suur oli Eestis 2024. aastal pinnaveekogudesse juhitud heitvee BHT7 reostuskoormus?";
   const [document] = statisticsWastewaterBht7FromJson(query, bht7Fixture(), { now, fetchedAt: now });
@@ -528,8 +531,9 @@ test("the timeout pipeline excludes KK25 under the primary-source policy", () =>
     searchResults: { items: [document], total: 1 },
     filters: {},
   });
-  assert.deepEqual(response.sources, []);
-  assert.doesNotMatch(JSON.stringify(response.answer), /868 tonni/u);
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "statistics-wastewater-bht7-2024");
+  assert.match(JSON.stringify(response.answer), /868\s*tonni/u);
 
   const excluded = searchTimeoutFallback(query, {
     searchResults: { items: [document], total: 1 },
@@ -539,7 +543,7 @@ test("the timeout pipeline excludes KK25 under the primary-source policy", () =>
   assert.doesNotMatch(excluded.answer.intro, /868 tonni/u);
 });
 
-test("the production pipeline does not reuse an excluded KK25 number", async () => {
+test("the production pipeline cites the licensed KK25 number from the visible table", async () => {
   const now = Date.now();
   const query = "Mitu tonni bioloogilist hapnikutarvet (BHT7) juhiti 2024. aastal Eestis pinnaveekogudesse?";
   const [document] = statisticsWastewaterBht7FromJson(query, bht7Fixture(), { now, fetchedAt: now });
@@ -549,8 +553,9 @@ test("the production pipeline does not reuse an excluded KK25 number", async () 
     useCache: false,
     searchResults: { items: [document], total: 1 },
   });
-  assert.deepEqual(response.sources, []);
-  assert.doesNotMatch(JSON.stringify(response.answer), /868 tonni/u);
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "statistics-wastewater-bht7-2024");
+  assert.match(JSON.stringify(response.answer), /868\s*tonni/u);
 });
 
 test("KK068 request and adapter bind one exact 2024 national hazardous-waste total", () => {
@@ -679,15 +684,16 @@ test("structured loader posts only the fixed KK068 request for the exact intent"
   assert.deepEqual(rejected, []);
 });
 
-test("KK068 timeout and production paths exclude the statistical number without a primary source", async () => {
+test("KK068 timeout and production paths publish the licensed statistical number with its table", async () => {
   const now = Date.now();
   const query = "Kui palju ohtlikke jäätmeid tekkis Eestis 2024. aastal?";
   const [document] = statisticsHazardousWasteFromJson(query, hazardousWasteFixture(), { now, fetchedAt: now });
   const timedOut = searchTimeoutFallback(query, {
     searchResults: { items: [document], total: 1 },
   });
-  assert.deepEqual(timedOut.sources, []);
-  assert.doesNotMatch(JSON.stringify(timedOut.answer), /1 469 565/u);
+  assert.equal(timedOut.sources.length, 1);
+  assert.equal(timedOut.sources[0].id, "statistics-hazardous-waste-2024");
+  assert.match(JSON.stringify(timedOut.answer), /1[ , ]?469[ , ]?565/u);
   const excluded = searchTimeoutFallback(query, {
     searchResults: { items: [document], total: 1 },
     filters: { year: 2023 },
@@ -700,8 +706,9 @@ test("KK068 timeout and production paths exclude the statistical number without 
     useCache: false,
     searchResults: { items: [document], total: 1 },
   });
-  assert.deepEqual(response.sources, []);
-  assert.doesNotMatch(JSON.stringify(response.answer), /1 469 565/u);
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "statistics-hazardous-waste-2024");
+  assert.match(JSON.stringify(response.answer), /1[ , ]?469[ , ]?565/u);
 });
 
 test("an eligible same-URL alias cannot overwrite an adapter-bound Statistics Estonia record", () => {
@@ -730,7 +737,9 @@ test("an eligible same-URL alias cannot overwrite an adapter-bound Statistics Es
   assert.equal(retained?._statisticsWastewaterBht7?.valueTonnes, 868);
   assert.equal(composeStatisticsWastewaterBht7Response(query, ranked, { now })?.evidence.kind,
     "structured-statistics-wastewater-bht7");
-  assert.deepEqual(rankPublicSearchCandidates(query, ranked, { now }), []);
+  // The reviewed adapter carries the CC BY-SA licence, so it stays rankable;
+  // the unlicensed page alias on the same URL never replaces it.
+  assert.deepEqual(rankPublicSearchCandidates(query, ranked, { now }).map((candidate) => candidate.id), [document.id]);
 });
 
 test("KK610 binds an explicit supported year to the national total-waste recovery cell", () => {
@@ -834,6 +843,11 @@ test("structured loader and public pipeline keep KK610 bound to the visible tabl
     searchResults: { items: documents, total: 1 },
     startedAt: NOW,
   });
-  assert.deepEqual(response.sources, []);
-  assert.doesNotMatch(JSON.stringify(response.answer), /17 667 652/u);
+  // Statistics Estonia publishes KK610 under CC BY-SA 4.0, and the reviewed
+  // adapter marks that licence in code, so the visible table is the citation.
+  assert.equal(response.sources.length, 1);
+  assert.equal(response.sources[0].id, "statistics-total-waste-recovery");
+  assert.match(response.sources[0].url, /^https:\/\/andmed\.stat\.ee\//u);
+  assert.equal(response.chart, undefined);
+  assert.match(JSON.stringify(response.answer), /17 667 652/u);
 });

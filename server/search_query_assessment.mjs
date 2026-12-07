@@ -244,6 +244,50 @@ export function isPlainDefinitionQuery(query) {
   return /^(?:(?:mis|mida)\s+(?:on|t[aä]hendab)|defineeri)\s+\p{L}/u.test(text);
 }
 
+// Plain-language environment subjects the ranked roots miss. A reader naming
+// nature, water, waste, species or climate is in scope even when the phrase
+// uses an inflection no root table lists. Generation tasks ("write me a job
+// application") are not information questions and stay out of scope.
+const LENIENT_ENVIRONMENT_PREFIXES = [
+  "keskkon", "loodus", "elurikk", "mets", "puidu", "taiml", "maapou", "maavara",
+  "kaevand", "turba", "jaatm", "prugi", "prügi", "saast", "reostus", "kiirgus",
+  "kemikaal", "asbest", "radoon", "energia", "tuulepar", "paikesep", "taastuv",
+  "rohep", "susinik", "süsinik", "kasvuhoone", "uleujut", "üleujut", "poua",
+  "põua", "voorli", "võõrli", "invasiiv", "tolmeldaj", "samblik", "sammal",
+  "kaitseal", "hoiual", "raie", "istut", "kahjustus", "seire", "inventuur",
+  "elupaik", "ilmastik", "ilmajaam", "ilmavaatlus", "ohukvaliteet", "veekogu",
+  "veekvaliteet", "pohjavesi", "põhjavesi", "reovesi", "joogivesi", "suplusvesi",
+  "loomastik", "metsloom", "liigirikkus", "liigikaitse", "linnuvaatlus", "kalapuuk",
+  "kalapüük", "kalastus", "putuk", "linnu", "kala", "mesil",
+];
+const LENIENT_ENVIRONMENT_WORDS = new Set([
+  "keskkond", "loodus", "liik", "liigi", "liigid", "liikide", "liiki", "liigist",
+  "liigile", "loom", "looma", "loomad", "loomade", "loomi", "lind", "linnud",
+  "linnu", "lindu", "lindude", "kala", "kalad", "kalade", "kalu",
+  "ilm", "ilma", "ilmast", "ilmaks", "ilmade", "ilmad", "ilmaga", "ilmaennustus",
+  "soo", "sood", "soode", "soost", "soos", "soole", "soolt", "sooga",
+  "vesi", "vee", "veed", "vees", "veest", "veele", "veelt", "veega",
+  "järv", "järve", "järved", "jarv", "jarve", "jõgi", "jõe", "jõge", "jõed",
+  "meri", "mere", "merd", "merre", "merele", "merest",
+  "ohk", "ohu", "ohku", "ohus", "ohust", "ohule", "ohuga",
+  "puu", "puud", "puude", "puust", "puus", "puule", "puult", "puuga",
+  "muld", "mulla", "mullad", "muldade", "mulda", "seeme", "seemned", "seemne",
+  "karu", "karud", "karude", "hunt", "hundi", "hundid", "ilves", "ilvese",
+  "põder", "põdra", "põdrad", "metskits", "metskitsed", "kobras", "kopra",
+  "kobrad", "naarits", "uhas", "ahven", "ahvena", "haug", "haugi", "forell",
+  "lõhe", "raba", "rabad", "kuusk", "kuused", "kuuse", "mänd", "männid",
+  "männi", "kask", "kased", "kase", "tamm", "tammed", "tamme", "haab", "haavad",
+  "haava", "mesilane", "mesilased", "mesilas", "taim", "taimed", "taime",
+]);
+const GENERATION_TASK = /^(?:kirjuta|koosta|koostage|t[oõ]lgi|t[oõ]lkige|genereeri|loo|tehke|tee)\b/u;
+export function hasLenientEnvironmentSubject(query) {
+  const text = String(query ?? "").normalize("NFC").toLocaleLowerCase("et").replace(/\s+/gu, " ").trim();
+  if (!text || GENERATION_TASK.test(text)) return false;
+  const words = text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.some((word) => LENIENT_ENVIRONMENT_WORDS.has(word)
+    || LENIENT_ENVIRONMENT_PREFIXES.some((prefix) => word.startsWith(prefix)));
+}
+
 export function assessSearchQuery(query, options = {}) {
   // Length is the cheapest reject: check the canonicalization result BEFORE
   // running decode/pattern passes so overlong input cannot spend classifier
@@ -406,6 +450,7 @@ export function assessSearchQuery(query, options = {}) {
   // is in scope even when no listed domain root is named; a bare fragment such
   // as "mand" is not enough on its own.
   if (!domainRoots.length && !forestryIntent && !hasRecognizedLiveRoute && !FOREST_STAND_PATTERN.test(normalized)
+    && !hasLenientEnvironmentSubject(cleanQuery)
     && !(normalized.split(" ").length >= 3 && isForestRelatedQuery(cleanQuery))) {
     return {
       kind: "out-of-scope",

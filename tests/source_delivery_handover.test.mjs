@@ -22,6 +22,7 @@ import { searchEnvironmentLive, searchTimeoutFallback } from "../server/pipeline
 import {
   ANSWER_SOURCE_EXPIRY,
   admittedAnswerSourceProof,
+  isWithheldCopyResponse,
   publicResponse,
   publicationCopyExpiry,
   withholdPublicationCopy,
@@ -1292,6 +1293,20 @@ test("a generated answer keeps its independent evidence eligibility clock", () =
   assert.equal(after.answer.eyebrow, "Allikapõhine vastus");
   assert.equal(after.answer.parts.length, 2);
   assert.deepEqual(after.answer.introCitations, [1]);
+});
+
+test("a lapsed cached card is recognisable so a fresh search can replace it", () => {
+  const { startedAt, closedAt, draft } = compoundPublicationFixture();
+  draft.answer.intro = "PIIRATUD_KLAUSLI_SISU";
+  draft.answer.introCitations = [2];
+  draft.answer.parts = [{ title: "Muu", text: APPROVED_TEXT, citations: [1], role: "context" }];
+
+  const fresh = publicResponse(draft, { now: startedAt, copyNow: startedAt });
+  assert.equal(isWithheldCopyResponse(fresh), false, "a live card must still be served from cache");
+
+  const lapsed = publicResponse(draft, { now: startedAt, copyNow: closedAt + 1 });
+  assert.equal(lapsed.answer.eyebrow, "Allikas ei ole enam avaldatav");
+  assert.equal(isWithheldCopyResponse(lapsed), true, "a lapsed card is skipped and re-searched");
 });
 
 test("a generated answer without any surviving cited claim is withheld", () => {

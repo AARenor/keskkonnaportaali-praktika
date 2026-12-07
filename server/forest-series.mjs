@@ -1,3 +1,4 @@
+import { STATISTICS_OPEN_DATA_LICENCE } from "./citation-policy.mjs";
 import { createHash } from "node:crypto";
 import { attachChartToDraft } from "./answer-chart.mjs";
 import {
@@ -563,6 +564,7 @@ export function forestSeriesFromJson(query, json, options = {}) {
     id: `forest-series-${intent.table.toLowerCase()}-${descriptor.idSuffix}-${intent.years.from}-${intent.years.to}`,
     title: `Statistikaamet ${intent.table}: ${descriptor.seriesLabel} ${intent.years.from}–${intent.years.to}`,
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(lastYear),
     url: tableUrl,

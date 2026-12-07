@@ -1,3 +1,4 @@
+import { STATISTICS_OPEN_DATA_LICENCE } from "./citation-policy.mjs";
 import { createHash } from "node:crypto";
 import { sourceEvidenceEligibility } from "./source-registry.mjs";
 
@@ -351,6 +352,7 @@ export function statisticsWaterAbstractionFromJson(query, json, options = {}) {
     id: "statistics-water-abstraction-2024",
     title: "Statistikaamet KK048: Eesti veevõtt 2024",
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(intent.year),
     url: STATISTICS_WATER_ABSTRACTION_TABLE_URL,
@@ -488,6 +490,7 @@ export function statisticsWastewaterBht7FromJson(query, json, options = {}) {
     id: "statistics-wastewater-bht7-2024",
     title: "Statistikaamet KK25: Eesti heitvee BHT7 reostuskoormus 2024",
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(intent.year),
     url: STATISTICS_WASTEWATER_BHT7_TABLE_URL,
@@ -625,6 +628,7 @@ export function statisticsHazardousWasteFromJson(query, json, options = {}) {
     id: "statistics-hazardous-waste-2024",
     title: "Statistikaamet KK068: ohtlike jäätmete teke Eestis 2024",
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(intent.year),
     url: STATISTICS_HAZARDOUS_WASTE_TABLE_URL,
@@ -763,6 +767,7 @@ export function statisticsTotalWasteRecoveryFromJson(query, json, options = {}) 
     id: "statistics-total-waste-recovery",
     title: `Statistikaamet KK610: jäätmete taaskasutamine Eestis ${intent.year}`,
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(intent.year),
     url: STATISTICS_TOTAL_WASTE_RECOVERY_TABLE_URL,

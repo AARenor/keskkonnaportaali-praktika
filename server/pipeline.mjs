@@ -141,6 +141,7 @@ import {
   ANSWER_SOURCE_EXPIRY,
   ANSWER_SOURCE_PROOF,
   attemptCheckCode,
+  isWithheldCopyResponse,
   publicationCopyExpiry,
   publicResponse,
 } from "./search_public_response.mjs";
@@ -2552,7 +2553,10 @@ async function searchWithinBudget(cleanQuery, {
     throwIfRequestAborted(signal);
     if (cached) {
       // Cache hits cross the public serializer with explicit zero new usage.
-      return publicResponse(cached, { now: startedAt });
+      const projectedCache = publicResponse(cached, { now: startedAt });
+      // A cached card whose copied text lapsed would ship empty; a fresh
+      // retrieval can cite sources that are still publishable.
+      if (!isWithheldCopyResponse(projectedCache)) return projectedCache;
     }
   }
 
@@ -2612,6 +2616,15 @@ async function searchWithinBudget(cleanQuery, {
     total: searchResults?.total,
   });
   // A topic overview must not answer "what is X" over the law section defining X.
+  if (process.env.PRAKTIKA_DEBUG_RETRIEVAL === "1") {
+    console.error("DBG structured", JSON.stringify({
+      eyebrow: structuredIndicatorCandidate?.answer?.eyebrow || null,
+      items: (searchResults?.items || []).length,
+      itemIds: (searchResults?.items || []).slice(0, 4).map((item) => item.id),
+      matchesListing: structuredIndicatorCandidate ? draftMatchesListingAndFilters(structuredIndicatorCandidate, searchResults, filters) : null,
+      assessment: assessment.kind,
+    }));
+  }
   const broadNavigationRejected = structuredIndicatorCandidate?.answer?.eyebrow === "Ametlik andmeteenus"
     && !answerCardAnswersQuery(structuredIndicatorCandidate, cleanQuery);
   const structuredIndicatorDraft = !searchResults?.items?.[0]?._focusedLawTerm

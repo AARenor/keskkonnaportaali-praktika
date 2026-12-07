@@ -1,3 +1,4 @@
+import { STATISTICS_OPEN_DATA_LICENCE } from "./citation-policy.mjs";
 import { createHash } from "node:crypto";
 import { attachChartToDraft } from "./answer-chart.mjs";
 import {
@@ -171,6 +172,7 @@ export function landUseShareFromJson(query, json, options = {}) {
     id: `land-use-share-kk07-${intent.year}`,
     title: `Statistikaamet KK07: Eesti maismaa jagunemine maakasutuse järgi ${intent.year}`,
     organization: "Statistikaamet",
+    statisticsLicence: STATISTICS_OPEN_DATA_LICENCE,
     type: "Ametlik aastastatistika (JSON-stat2)",
     published: String(intent.year),
     url: LAND_USE_KK07_TABLE_URL,

@@ -46,6 +46,13 @@ const PERMISSION_WORDS = new Set([
 const PROCEDURE_WORDS = new Set([
   "vormistamine", "vormistada", "täitmine", "täita", "menetlemine", "menetleda",
   "menetlus", "toiming", "toimingud",
+  // "Kuidas taotleda metsateatist?" asks for the filing steps, not a general
+  // overview. The procedure frame only applies once the topic is forest_notice.
+  "taotlema", "taotleda", "taotleb", "taotlen", "taotledes", "taotlemine",
+  "taotlemise", "taotlus", "taotluse",
+  // The passive form is how the portal phrases the same request
+  // ("Kuidas metsateatist esitatakse?").
+  "esitatakse", "esitata", "esitati",
 ]);
 
 const QUANTITY_WORDS = new Set([
@@ -147,8 +154,11 @@ export function isNoticeReviewDurationQuestion(query) {
 }
 
 function hasNoticeRequirementFrame(query) {
+  // "Millal metsateatist esitatakse?" asks which fellings need a notice,
+  // not how the form is filed, so a bare time frame stays a conditions ask.
   return NOTICE_REQUIREMENT_PATTERN.test(query)
     || NOTICE_TIMING_REQUIREMENT_PATTERN.test(query)
+    || /\bmillal\b/u.test(query)
     || isNoticeFeeQuestion(query);
 }
 

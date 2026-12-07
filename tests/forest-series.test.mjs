@@ -753,11 +753,13 @@ test("the live pipeline keeps the portal answer and adds the context chart under
     useCache: false,
     searchResults: { items: [portal, seriesDocument], total: 2 },
   });
-  // Statistikaamet is excluded as a public publisher, so a KK51 series can be
-  // validated internally yet never become a citable chart: the chart is
-  // withheld rather than citing a publisher the product has excluded.
-  assert.equal(live.chart, undefined);
-  assert.equal(live.sources.some((source) => source.url === FOREST_SERIES_KK51_TABLE_URL), false);
+  // Table KK51 is published under CC BY-SA 4.0 and the reviewed adapter marks
+  // that licence in code, so the series is a citable chart source under the
+  // portal answer rather than a withheld one.
+  assert.equal(live.chart?.kind, "line");
+  const kk51Citation = live.sources.find((source) => source.citation === live.chart.citation);
+  assert.equal(kk51Citation?.url, FOREST_SERIES_KK51_TABLE_URL);
+  assert.equal(live.answer.eyebrow, "Allikapõhine kokkuvõte");
 
   // The same portal answer with the citable Keskkonnaagentuur workbook series
   // in the set does carry the chart, and it cites that series.
@@ -775,7 +777,7 @@ test("the live pipeline keeps the portal answer and adds the context chart under
   assert.notEqual(withSmi.answer.eyebrow, "Statistikaameti tabel KK51");
 });
 
-test("an excluded Statistics Estonia series cannot enter the visible results even for its own question", () => {
+test("a licensed Statistics Estonia series ranks for its own question and never for water", () => {
   const query = "Kui suur osa Eestist on mets?";
   const [seriesDocument] = forestSeriesFromJson(query, kk51Fixture({
     dimension: {
@@ -797,8 +799,7 @@ test("an excluded Statistics Estonia series cannot enter the visible results eve
   }));
   const ranked = rankPublicSearchCandidates(query, [...portalPages, seriesDocument], { now: NOW });
   const position = ranked.findIndex((candidate) => candidate.id === seriesDocument.id);
-  assert.equal(position, -1);
-  assert.notEqual(ranked[0].id, seriesDocument.id, "the best portal page keeps the lead");
+  assert.equal(position, 0, "the licensed table leads its own question");
   const unrelated = rankPublicSearchCandidates("Kui palju vett võeti Eestis 2024?", [...portalPages, seriesDocument], { now: NOW });
   assert.ok(unrelated.findIndex((candidate) => candidate.id === seriesDocument.id) > 5 || unrelated.every((c) => c.id !== seriesDocument.id));
 });

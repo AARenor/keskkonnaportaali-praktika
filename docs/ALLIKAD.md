@@ -92,7 +92,7 @@ Diagrammi pealkiri ja legend nimetavad tabeli 25 näitajat metsamaa kasvava mets
 
 ## Päringutee allikad ja säilitatud adapterilepingud
 
-**Allikapoliitika 01.10.2026:** järgmise tabeli Statistikaameti read dokumenteerivad üksnes säilitatud tehnilisi adapterilepinguid ja ajaloolisi kontrolle. Nende väljavõtteid ei kasutata avalikus tulemuses, vastuses ega diagrammis. Toetatud metsadiagrammid kasutavad primaarset SMI töövihikut. Teiste näitajate puhul ei anna olemasolev PXWeb-skeemitest vastamisõigust.
+**Allikapoliitika 07.12.2026, asendab 01.10.2026 piirangut:** Statistikaamet avaldab avaandmed CC BY-SA 4.0 all. Kinnitatud PXWeb-adapteri fikseeritud tabelilõik on seetõttu avalikus tulemuses, vastuses ja diagrammis lubatud, kui adapter märgib litsentsi koodis (`statisticsLicence: STATISTICS_OPEN_DATA_LICENCE`, `server/citation-policy.mjs`) ja viide osutab inimloetavale tabelilehele koos fikseeritud päringu kirjeldusega. Märketa `stat.ee` leht, sealhulgas sama URL-i lehealiase või korpuse koopia, jääb tulemusest, viitest ja diagrammist välja. Kui samale väitele on kinnitatud Keskkonnaagentuuri SMI töövihiku seeria, jääb SMI primaarseks. Iga tabeli päring, mõõtühik, aasta ja kontroll on kirjas allpool; skeem üksi ei anna vastamisõigust.
 
 | Allikas | Väljaandja | Ligipääs | Kasutus ja piirang | Puhver | Eval-kate |
 |---|---|---|---|---|---|

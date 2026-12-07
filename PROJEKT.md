@@ -2,7 +2,7 @@
 
 Tootmise vastuvõtukriteeriumide, andmevoo, marsruutide ja koodikaardi detailne register on failis [`acceptance-evidence.md`](./acceptance-evidence.md). Otsingu andmetöötluse kasutajale suunatud piir on failis [`PRIVAATSUS.md`](./PRIVAATSUS.md).
 
-**Allikapoliitika täiendus 01.10.2026:** Statistikaamet ei osale avalike tulemuste, vastuste ega diagrammide allikavalikus. Allpool kirjeldatud PXWeb-lepingud on säilitatud tehniline ajalugu, mitte avaliku vastuse erand. Toetatud metsamaa, tagavara, raie ja raieliikide diagrammid kasutavad Keskkonnaagentuuri SMI töövihikut. Primaararuannete, mõistete, kuupäevade tähenduse ja katvuse piirangute ajakohane register on [docs/ALLIKAD.md](docs/ALLIKAD.md).
+**Allikapoliitika täiendus 07.12.2026, asendab 01.10.2026 piirangut:** Statistikaamet avaldab oma avaandmed CC BY-SA 4.0 all, seega kinnitatud PXWeb-adapteri fikseeritud tabelilõik võib olla tulemuses, vastuses ja diagrammis, kui adapter märgib litsentsi koodis (`STATISTICS_OPEN_DATA_LICENCE` serveris `server/citation-policy.mjs`) ja viide osutab inimloetavale tabelilehele. Ilma selle märketa `stat.ee` leht jääb avalikust tulemusest, viitest ja diagrammist välja. Kui samale väitele on kinnitatud Keskkonnaagentuuri SMI töövihiku seeria, jääb SMI primaarseks vastuseks ja litsentsitud Statistikaameti seeria lisandub ainult oma nähtava viitega diagrammina. PXWeb-lepingud ja nende kontrollid on dokumenteeritud failis `docs/ALLIKAD.md`. Primaararuannete, mõistete, kuupäevade tähenduse ja katvuse piirangute ajakohane register on [docs/ALLIKAD.md](docs/ALLIKAD.md).
 
 ## Eesmärk
 

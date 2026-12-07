@@ -137,6 +137,22 @@ test("subject aliases never authorize private, foreign-language, or made-up requ
   assert.ok(!queryTerms("smitten").includes("smi"));
 });
 
+test("a plain environment subject is answered even without a listed root", () => {
+  for (const q of [
+    "metsandmed",
+    "kus metsandmed tulevad",
+    "prügimägi Tallinnas",
+    "Kuidas kaitsta mesilasi",
+    "kus on linnuvaatlus",
+    "Kui suur oli Eesti veevõtt 2024. aastal?",
+  ]) {
+    assert.equal(assessSearchQuery(q).kind, "answerable", q);
+  }
+  for (const q of ["soovin osta autot", "kino piletihind", "plõksar", "Kirjuta tööavaldus keskkonnaspetsialistiks."]) {
+    assert.notEqual(assessSearchQuery(q).kind, "answerable", q);
+  }
+});
+
 test("answer instructions retain primary-source terminology and source-close wording without inventing evidence", () => {
   const request = buildLlmRequest({ selectedModel: "gpt-5.6-luna", query: "Mis on SMI?", evidence: [] });
   const text = JSON.stringify(request.body);

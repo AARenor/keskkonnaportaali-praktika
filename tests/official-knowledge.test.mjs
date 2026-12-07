@@ -113,16 +113,24 @@ test("bare overview asks for the environmental topic instead of rejecting the do
   assert.equal(assessSearchQuery("ülevaade jalgpallist").kind, "out-of-scope");
 });
 
-test("public result filters exclude Statistics Estonia for every source-filter setting", () => {
+test("public result filters admit only licensed Statistics Estonia adapters", () => {
+  const licence = "CC-BY-SA-4.0";
   assert.equal(publicSourceAllowed(null), true); // URL boundary rejects null independently.
   assert.equal(publicSourceAllowed({organization:"Statistikaamet / muu väljaandja", url:"https://keskkonnaportaal.ee/et/table"}), false);
   assert.equal(publicSourceAllowed({url:"https://stat.ee/et"}), false);
   assert.equal(publicSourceAllowed({url:"https://stat.ee.example.invalid/"}), true);
+  // A page cannot license itself in: the marker only comes from reviewed adapters.
+  assert.equal(publicSourceAllowed({organization:"Statistikaamet", url:"https://invalid host path"}), false);
+  assert.equal(publicSourceAllowed({organization:"Statistikaamet", statisticsLicence: licence, url:"https://invalid host path"}), false);
+  assert.equal(publicSourceAllowed({title:"Raiemaht", organization:"Statistikaamet", statisticsLicence: licence, url:"https://andmed.stat.ee/et/stat/majandus__metsamajandus/MM03"}), true);
+  assert.equal(publicSourceAllowed({title:"Võõras tabel", organization:"Muu", url:"https://andmed.stat.ee/et/stat/x"}), false);
   for (const source of ["all", "official", "trusted"]) {
     assert.equal(resultMatchesFilters({ title: "Raiemaht", url: "https://andmed.stat.ee/et/stat/majandus__metsamajandus/MM03", sourceTier: "official" }, { source }), false);
+    assert.equal(resultMatchesFilters({ title: "Raiemaht", organization:"Statistikaamet", statisticsLicence: licence, url: "https://andmed.stat.ee/et/stat/majandus__metsamajandus/MM03", sourceTier: "official" }, { source }), true);
     assert.equal(resultMatchesFilters({ title: "SMI", url: "https://keskkonnaportaal.ee/et/teemad/mets/metsastatistika-sh-smi", sourceTier: "official" }, { source }), true);
   }
 });
+
 
 test("public response cannot leak an excluded statistical citation or its chart", () => {
   const source = officialServiceCatalogueDocuments().find((document) => document.id === "wood-balance-overview");

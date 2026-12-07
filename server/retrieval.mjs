@@ -378,16 +378,23 @@ export async function prepareRankedSearchResults(query, {
   const structured = structuredResult.status === "fulfilled" ? structuredResult.value : [];
   const filteredLive = live.filter((document) => resultMatchesFilters(document, appliedFilters));
   const filteredStructured = structured.filter((document) => resultMatchesFilters(document, appliedFilters));
+  if (process.env.PRAKTIKA_DEBUG_RETRIEVAL === "1") {
+    console.error("DBG retrieval", JSON.stringify({ reviewedOverviewReady, windowQuery, structured: structured.length, filteredStructured: filteredStructured.length, structuredIds: filteredStructured.map((d) => d.id) }));
+  }
   enqueueOfficialDiscoveryDocuments(filteredLive, { signal, clientKey });
   // Match and deduplicate the complete candidate set before applying the
   // visible window. The same set supplies both counts and filter facets.
   const localCandidates = tagged.local.filter((document) => resultMatchesFilters(document, appliedFilters));
-  const ranked = (reviewedRankedPrefix || rankPublicSearchCandidates(candidateQuery, [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates], {
+  const rankedInput = [...localCandidates, ...filteredStructured, ...filteredLive, ...directory, ...fanoutCandidates];
+  const ranked = (reviewedRankedPrefix || rankPublicSearchCandidates(candidateQuery, rankedInput, {
     sort: appliedFilters.sort,
     filters: appliedFilters,
     intentDocuments: directory,
     scoreCache,
   })).filter((document) => resultMatchesFilters(document, appliedFilters));
+  if (process.env.PRAKTIKA_DEBUG_RETRIEVAL === "1") {
+    console.error("DBG ranked", JSON.stringify({ candidates: rankedInput.length, ranked: ranked.length, rankedIds: ranked.slice(0, 6).map((d) => d.id) }));
+  }
   const rankedPrefix = ranked.slice(0, safePageSize * LISTING_WINDOW_MAX_PAGES);
   const localUrls = new Set(localCandidates.map((document) => sourceWitnessKey(document)));
   const facetExtras = ranked.filter((document) => !localUrls.has(sourceWitnessKey(document)));

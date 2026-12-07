@@ -24,6 +24,11 @@ const NOTICE_ANSWER_FRAME_TERMS = new Set([
   "tuleks", "tulevad", "vaja", "vajadus", "vajalik", "votta", "euro", "esitamine",
   "tegem",
   "metsateatis", "summa", "tingimus",
+  // Asking how to file a notice is a procedure frame, not a fact the
+  // guidance must repeat word for word. The procedure template itself
+  // requires the guide's own numbered step heading before it answers.
+  "taotle", "taotleda", "taotlema", "taotlemine", "taotlus",
+  "esitatakse", "esitata", "esitati",
 ]);
 // These words describe who is asking for filing instructions, not a further
 // legal condition on the procedure.

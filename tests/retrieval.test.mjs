@@ -453,7 +453,7 @@ test("the exact named Natura record outranks generic spatial and protected-area 
   assert.ok(ranked.findIndex((document) => document.id === "environment-register") > 0);
 });
 
-test("the exact KK048 statistic is excluded from public ranking", () => {
+test("the licensed KK048 statistic ranks first for its own question", () => {
   const now = Date.parse("2026-08-22T00:20:00Z");
   const query = "Kui suur oli Eesti veevõtt 2024. aastal?";
   const body = JSON.stringify({
@@ -480,7 +480,12 @@ test("the exact KK048 statistic is excluded from public ranking", () => {
   });
   const ranked = rankSearchCandidates(query, [typed, ...officialServiceCatalogueDocuments()], { now });
   assert.ok(typed);
-  assert.equal(ranked.some((document) => document.id === typed.id), false);
+  assert.equal(ranked[0]?.id, typed.id);
+  // A Statistics Estonia record without the reviewed CC BY-SA marker is still
+  // outside the public publisher set.
+  const unlicensed = { ...typed, statisticsLicence: undefined };
+  assert.equal(rankSearchCandidates(query, [unlicensed, ...officialServiceCatalogueDocuments()], { now })
+    .some((document) => document.id === unlicensed.id), false);
   assert.equal(officialServiceCatalogueDocuments().some((document) => document.id === "statistics-pxweb"), false);
 });
 
@@ -514,7 +519,7 @@ test("the exact Jõgeva daily climate record outranks generic historical-weather
   assert.equal(ranked.some((document) => document.id === "weather-forecast"), false);
 });
 
-test("the exact KK25 statistic is excluded from public ranking", () => {
+test("the licensed KK25 statistic ranks first for its own question", () => {
   const now = Date.parse("2026-08-22T00:20:00Z");
   const query = "Mitu tonni bioloogilist hapnikutarvet (BHT7) juhiti 2024. aastal Eestis pinnaveekogudesse?";
   const body = JSON.stringify({
@@ -541,11 +546,11 @@ test("the exact KK25 statistic is excluded from public ranking", () => {
   const ranked = rankSearchCandidates(query, [typed, ...officialServiceCatalogueDocuments()], { now });
 
   assert.ok(typed);
-  assert.equal(ranked.some((document) => document.id === typed.id), false);
+  assert.equal(ranked[0]?.id, typed.id);
   assert.equal(ranked.some((document) => document.id === "current-hydrology-observations"), false);
 });
 
-test("the exact KK068 statistic is excluded from public ranking", () => {
+test("the licensed KK068 statistic ranks first for its own question", () => {
   const now = Date.parse("2026-08-22T00:20:00Z");
   const query = "Kui palju ohtlikke jäätmeid tekkis Eestis 2024. aastal?";
   const body = JSON.stringify({
@@ -571,14 +576,14 @@ test("the exact KK068 statistic is excluded from public ranking", () => {
   });
   const ranked = rankSearchCandidates(query, [typed, ...officialServiceCatalogueDocuments()], { now });
   assert.ok(typed);
-  assert.equal(ranked.some((document) => document.id === typed.id), false);
+  assert.equal(ranked[0]?.id, typed.id);
   for (const genericId of ["waste-reporting-data", "municipal-waste-recycling-page"]) {
     const genericIndex = ranked.findIndex((document) => document.id === genericId);
     assert.ok(genericIndex === -1 || ranked[genericIndex].url.startsWith("https://keskkonnaportaal.ee/"));
   }
 });
 
-test("the exact KK610 statistic is excluded from public ranking", () => {
+test("the licensed KK610 statistic ranks first for its own question", () => {
   const now = Date.parse("2026-08-22T00:20:00Z");
   const query = "Kui palju jäätmeid taaskasutati Eestis 2024. aastal?";
   const body = JSON.stringify({
@@ -601,7 +606,7 @@ test("the exact KK610 statistic is excluded from public ranking", () => {
   const [typed] = statisticsTotalWasteRecoveryFromJson(query, body, { now, fetchedAt: now - 30_000 });
   const ranked = rankSearchCandidates(query, [typed, ...officialServiceCatalogueDocuments()], { now });
   assert.ok(typed);
-  assert.equal(ranked.some((document) => document.id === typed.id), false);
+  assert.equal(ranked[0]?.id, typed.id);
   assert.equal(ranked.findIndex((document) => document.id === "statistics-pxweb"), -1);
 });
 

@@ -1346,7 +1346,10 @@ function forestHarvestComparisonIntent(query) {
   const greater = /\b(?:ulet|suurem|korgem|rohkem)\w*/u.test(text);
   const lower = /\b(?:alla|vaiksem|madalam|vahem)\w*/u.test(text);
   const neutralComparison = /\b(?:vordle|vordlus|suhe|tasakaal|versus|vs)\w*\b/u.test(text)
-    || /\braie\w*\s+(?:ja|ning)\s+(?:neto\s*)?juurdekasv\w*\b/u.test(text);
+    || /\braie\w*\s+(?:ja|ning)\s+(?:neto\s*)?juurdekasv\w*\b/u.test(text)
+    // "Kui palju puid raiutakse ja kui palju need juurde kasvavad?" asks the same
+    // comparison with the increment as a verb phrase, not the noun.
+    || /\brai\w*[\s\S]{0,80}\b(?:ja|ning)\b[\s\S]{0,60}\b(?:neto\s*)?juurde\s+kasv\w*/u.test(text);
   const harvestIndex = harvestMatch.index;
   const incrementIndex = incrementMatch.index;
   const harvestFirst = harvestIndex <= incrementIndex;
