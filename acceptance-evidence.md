@@ -2,6 +2,25 @@
 
 See register seob mõõtmise kindla koodiversiooni ja kontrolliga. Avalikud testpäringud on sünteetilised ega sisalda kasutajaandmeid. Vaata kõigepealt kuupäeva ja versiooni: kohalik test, ajalooline tulemus ja praegu avalikus veebis töötav versioon ei ole sama tõend.
 
+## Litsentsitud Statistikaameti tabelid ja vastuseparandus versioonil 74058b98, 07.12.2026
+
+[Juurutustöövoog 47723719901](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47723719901) juurutas ja kinnitas versiooni `74058b984900ca410f2df044c2aa9b10c6c5350e`. Enne seda versiooni vastas avalik tootmine neljale tüüpilisele küsimusele tekstiga „Vastust ei leitud”. Sama päring kordus pärast juurutust:
+
+| Küsimus | Enne 74058b98 | Pärast 74058b98 |
+| --- | --- | --- |
+| Kui suur oli Eesti veevõtt 2024. aastal? | Vastust ei leitud | Statistikaameti tabel KK048, 1 allikas, 4,0 s |
+| Kui palju tekkis Eestis 2024. aastal ohtlikke jäätmeid? | Vastust ei leitud | Statistikaameti tabel KK068, 1 allikas, 2,6 s |
+| Kuidas taotleda metsateatist? | Vastust ei leitud | Keskkonnaameti juhis, 5 osa, 5,3 s |
+| Kuidas metsateatist esitatakse? | Vastust ei leitud | Keskkonnaameti juhis, 5 osa, 3,9 s |
+| Millal metsateatist esitatakse? | Vastust ei leitud | Keskkonnaameti juhis, 1 osa, 3,8 s |
+| Kui palju puid raiutakse Eestis aastas ja kui palju need juurde kasvavad? | Vastust ei leitud | Keskkonnaagentuur, SMI 2025, 2 allikat, 6,1 s |
+| Kuidas on metsa raiemaht aastate jooksul muutunud? | SMI 2025 koos diagrammiga | SMI 2025 koos 10-punktilise joondiagrammiga, 5,3 s |
+
+Kolm lehekülge töötavad: päring „mets” andis 12 + 12 + 12 tulemust (`pageCount` 3, kokku 502), mitte tühje hilisemaid lehti.
+
+Allikapoliitika muutus: Statistikaamet avaldab avaandmed CC BY-SA 4.0 all. Kinnitatud PXWeb-adapter märgib litsentsi koodis ja viide osutab inimloetavale tabelilehele. Ilma selle märketa `stat.ee` leht, sealhulgas sama URL-i alias, jääb tulemusest, viitest ja diagrammist välja; testid hoiavad seda negatiivset kontrolli. Kus Keskkonnaagentuuri SMI töövihik katab sama väite, jääb SMI primaarseks ja litsentsitud Statistikaameti seeria lisandub ainult oma nähtava viitega diagrammina. Sama kinnitab kohalik test `npm test`: 2475 testi, 2475 läbimist, 0 nurjumist.
+
+
 ## Avalik kontroll versioonil 5d4c0fcc5, 05.12.2026
 
 [Juurutustöövoog 47484097013](https://github.com/AARenor/keskkonnaportaali-praktika/actions/runs/47484097013), Coolify ja avalik tervisekontroll kinnitasid sama versiooni `5d4c0fcc5ded462b4b6e538da1880ea621bb6267`. Kohalikus testijooksus läbis 2242 testi, Sitesi kontrollis kolm. Rakenduse ehitus õnnestus.
