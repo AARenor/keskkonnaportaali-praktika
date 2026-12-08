@@ -1075,6 +1075,15 @@ test("round 14 SMI questions reach the figure they ask about", () => {
     "Füüsiliste isikute metsamaad oli 618,223 ja juriidiliste isikute metsamaad 559,618 tuhat hektarit ehk eramaad kokku 1 177,841 tuhat hektarit ehk 49,9%."), true);
 });
 
+test("a mean forest age question reaches the SMI mean age, not the age trend", () => {
+  const kind = (query) => forestEvidenceIntent(query)?.kind ?? null;
+  assert.equal(kind("kui vana on eesti mets keskmiselt"), "forest-average-age");
+  assert.equal(kind("mis on eesti metsa keskmine vanus"), "forest-average-age");
+  assert.equal(kind("kas eesti metsade keskmine vanus on suurenenud"), "forest-age-trend");
+  assert.equal(kind("kas noorte metsade pindala on suurenenud"), "forest-age-trend");
+  assert.notEqual(kind("mis oli metsa keskmine vanus 2020. aastal"), "forest-average-age");
+});
+
 test("a rule question gets the law section its heading names, and only that one", () => {
   const section = (id, summary, content) => ({ id, summary, content, _lawSection: true });
   const roads = section("roads", "Metsa kokkuveoteed", "(1) Metsamaterjali kokkuveoks võib rajada kuni 4 m laiusi kokkuveoteid raielangil.");
@@ -1105,6 +1114,20 @@ test("a law count reaches the model from a section its heading does not name", (
   assert.deepEqual(ids("kuidas seemnepuid valida"), []);
   assert.deepEqual(ids("kui palju seemnepuid jäeti 2024. aastal"), []);
   assert.deepEqual(ids("kui palju raiuti eelmisel aastal"), []);
+});
+
+test("a question about one tree is answered by naming that tree, not by the word mets", () => {
+  const answers = (query, text) => {
+    try {
+      return assertAnswerAddressesQuery(text, query);
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(answers("mitu kuusetaime hektarile peab istutama", "Hariliku kuuse istutamisel peab istutuskohtade algtihedus olema vähemalt 1500 taime hektaril."), true);
+  assert.equal(answers("mitu kuusetaime hektarile peab istutama", "Hariliku männi istutamisel peab istutuskohtade algtihedus olema vähemalt 2600 taime hektaril."), false);
+  assert.equal(answers("mitu seemnepuud tuleb jatta mannikus", "Lageraie korral jäetakse seemnepuudeks 20–70 mändi ühe hektari kohta."), true);
+  assert.equal(answers("mitu seemnepuud tuleb jatta mannikus", "Lageraie korral jäetakse seemnepuudeks 20–70 kaske ühe hektari kohta."), false);
 });
 
 test("a law list item is given with its lead, in the law's own words", () => {

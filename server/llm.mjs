@@ -27,6 +27,7 @@ import { createUsageAccumulator, createUsageTelemetry, extractLlmBudgetUsage, ex
 import { validCitations } from "./llm_claim_grounding.mjs";
 import { validateGroundedAnswer } from "./llm_answer_validation.mjs";
 import { parseLlmJson } from "./llm_response_parser.mjs";
+import { numberRepairSentences, repairableRejection } from "./llm_repair.mjs";
 
 const baseUrl = validateLlmProviderUrl(process.env.LLM_BASE_URL || LLM_GATEWAY_BASE_URL);
 const LLM_PROVIDER_ORIGINS = new Set([new URL(baseUrl).origin]);
@@ -47,6 +48,9 @@ export function resolveLlmTimeout(value = process.env.LLM_TIMEOUT_MS) {
   return Math.max(500, Math.min(Number(value) || LLM_TIMEOUT_DEFAULT_MS, LLM_TIMEOUT_CEILING_MS));
 }
 const timeoutMs = resolveLlmTimeout();
+// A repair needs time for one more plain answer; with less left, the first
+// rejection stands.
+const REPAIR_MINIMUM_REMAINING_MS = 8_000;
 const llmRollingLimits = resolveLlmRollingBudget();
 const llmRollingBudget = createRollingLlmBudget(llmRollingLimits);
 const llmClientLimits = resolveLlmClientBudget();
@@ -78,6 +82,79 @@ let activeRequests = 0;
 
 
 
+async function postPlainAnswer(requestBody, signal) {
+  const response = await requestApprovedPublicHttpsJsonPost(`${baseUrl}/responses`, {
+    approvedOrigins: LLM_PROVIDER_ORIGINS,
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: requestBody,
+    signal,
+    maximumRequestBytes: 256_000,
+    maximumBytes: 1_000_000,
+  });
+  let payload;
+  try {
+    payload = JSON.parse(response.body);
+  } catch {
+    payload = null;
+  }
+  const usage = extractLlmBudgetUsage(payload);
+  if (response.status < 200 || response.status >= 300) {
+    const responseError = new Error(`LLM returned ${response.status}`);
+    responseError.status = response.status;
+    responseError.usage = usage;
+    throw responseError;
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    const invalid = new Error("LLM response returned invalid JSON");
+    invalid.usage = usage;
+    throw invalid;
+  }
+  return { usage, parsed: parseLlmJson(extractLlmText(payload)) };
+}
+
+// One plain request, never an agent run, charged to the same client budget.
+// Any failure leaves the first rejection in place.
+async function repairNumberLead({
+  query, draft, evidencePack, evidence, conversationContext, rejectedIntro, sentences, clientScopeKey, signal, remainingMs,
+}) {
+  if (signal?.aborted || remainingMs < REPAIR_MINIMUM_REMAINING_MS) return { outcome: "skipped-time" };
+  let request;
+  try {
+    request = buildLlmRequest({
+      selectedModel: model,
+      query,
+      evidence,
+      conversationContext,
+      directIntroCitations: validCitations(draft.answer?.introCitations, draft.sources.length),
+      directIntro: draft.answer?.intro || "",
+      reasoningEffort: llmReasoningEffort,
+      repair: { rejectedIntro, sentences },
+    });
+  } catch {
+    return { outcome: "skipped-request" };
+  }
+  const requestBody = JSON.stringify(request.body);
+  const reservation = llmScopedBudget.reserve(clientScopeKey, estimatedLlmBudgetUsage({
+    orchestrated: false,
+    inputBytes: Buffer.byteLength(requestBody, "utf8"),
+  }));
+  if (!reservation.ok) return { outcome: "skipped-budget" };
+  let usage;
+  try {
+    const plain = await postPlainAnswer(requestBody, signal);
+    usage = plain.usage;
+    // An empty lead would fall back to the draft's own lead; that is not a repair.
+    if (!String(plain.parsed?.intro || "").trim()) return { outcome: "declined" };
+    const validated = validateGroundedAnswer(plain.parsed, draft, query, evidencePack);
+    return { outcome: validated.answer ? "accepted" : "rejected", validated: validated.answer ? validated : null };
+  } catch (error) {
+    usage = usage || error?.usage;
+    return { outcome: "failed" };
+  } finally {
+    settleLlmReservation(reservation, usage, { chargeUnknown: true });
+  }
+}
+
 export async function generateGroundedAnswer(query, draft, options = {}) {
   const attemptedProvider = `${agentOrchestrationEnabled() ? "openai-agents" : "codex-gateway"}/${model}`;
   const rejected = (
@@ -108,6 +185,7 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
     const clientScopeKey = llmClientScopeKey(options.clientKey);
     const evidence = evidencePack.entries;
     const requestTimeoutMs = Math.max(250, Math.min(Number(options.timeoutMs) || timeoutMs, timeoutMs));
+    const startedAt = Date.now();
     if (requestTimeoutMs < 500 || options.signal?.aborted) {
       return rejected("degraded", "budget");
     }
@@ -180,33 +258,31 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
         parsed = typeof agentRun.output === "string" ? parseLlmJson(agentRun.output) : agentRun.output;
       } else {
         providerRequestDispatched = true;
-        const response = await requestApprovedPublicHttpsJsonPost(`${baseUrl}${request.endpoint}`, {
-          approvedOrigins: LLM_PROVIDER_ORIGINS,
-          headers: { Authorization: `Bearer ${apiKey}` },
-          body: requestBody,
-          signal,
-          maximumRequestBytes: 256_000,
-          maximumBytes: 1_000_000,
-        });
-        let payload;
-        try {
-          payload = JSON.parse(response.body);
-        } catch {
-          payload = null;
-        }
-        observedUsage = extractLlmBudgetUsage(payload);
-        if (response.status < 200 || response.status >= 300) {
-          const responseError = new Error(`LLM returned ${response.status}`);
-          responseError.status = response.status;
-          throw responseError;
-        }
-        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-          throw new Error("LLM response returned invalid JSON");
-        }
-        parsed = parseLlmJson(extractLlmText(payload));
+        const plain = await postPlainAnswer(requestBody, signal);
+        observedUsage = plain.usage;
+        parsed = plain.parsed;
       }
-      const validated = validateGroundedAnswer(parsed, draft, query, evidencePack);
+      let validated = validateGroundedAnswer(parsed, draft, query, evidencePack);
       consecutiveTimeouts = 0;
+      const repairSentences = repairableRejection(validated)
+        ? numberRepairSentences(String(parsed?.intro || ""), evidencePack)
+        : [];
+      let repair = "";
+      if (repairSentences.length) {
+        repair = await repairNumberLead({
+          query,
+          draft,
+          evidencePack,
+          evidence,
+          conversationContext: options.conversationContext || "",
+          rejectedIntro: String(parsed?.intro || ""),
+          sentences: repairSentences,
+          clientScopeKey,
+          signal,
+          remainingMs: requestTimeoutMs - (Date.now() - startedAt),
+        });
+        if (repair.validated) validated = repair.validated;
+      }
       return {
         answer: validated.answer,
         acceptedClaims: validated.acceptedClaims,
@@ -216,9 +292,11 @@ export async function generateGroundedAnswer(query, draft, options = {}) {
           status: validated.answer ? "ready" : "degraded",
           reason: validated.rejectionReason || "none",
           ...(validated.rejectionDetail ? { detail: validated.rejectionDetail } : {}),
+          ...(repair ? { repair: repair.outcome } : {}),
         },
       };
     } catch (error) {
+      if (!observedUsage && error?.usage) observedUsage = error.usage;
       const denial = llmBudgetDenial(error);
       if (denial) {
         return rejected("budget-exhausted", "budget", denial, telemetryForAttempt());

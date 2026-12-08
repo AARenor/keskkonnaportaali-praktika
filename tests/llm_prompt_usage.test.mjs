@@ -417,3 +417,41 @@ test("a spelled-out count in a law binds to the same digit and to no other", () 
   assert.equal(grounds(sentence(6, 5, 10)), false);
   assert.equal(grounds(sentence(5, 10, 10)), false);
 });
+
+test("a reworded number lead is shown the source sentences that hold its numbers", async () => {
+  const { numberRepairSentences, repairableRejection } = await import("../server/llm_repair.mjs");
+  const pack = { entries: [
+    { citation: 1, content: "Seemnepuudeks jäetakse hea tüvevormiga puud.\nLageraie korral raiutakse kõik puud, välja arvatud seemnepuudeks jäetavad 20–70 mändi ühe hektari kohta." },
+    { citation: 2, content: "Säilikpuid jäetakse vähemalt viis tihumeetrit ühe hektari kohta, üle viie hektari suurusel langil vähemalt kümme tihumeetrit." },
+  ] };
+  assert.deepEqual(numberRepairSentences("Männikus jäetakse 20–70 seemnepuud hektarile.", pack).map((item) => item.citation), [1]);
+  assert.deepEqual(numberRepairSentences("Lageraiel jäetakse vähemalt 5 tihumeetrit, suurel langil 10 tihumeetrit.", pack).map((item) => item.citation), [2]);
+  // A number no source sentence holds, or no number at all, gets no repair.
+  assert.deepEqual(numberRepairSentences("Männikus jäetakse 20–70 seemnepuud hektarile. [2]", pack).map((item) => item.citation), [1]);
+  assert.deepEqual(numberRepairSentences("Männikus jäetakse 30–90 seemnepuud hektarile.", pack), []);
+  assert.deepEqual(numberRepairSentences("Seemnepuud jäetakse lageraiel.", pack), []);
+
+  assert.equal(repairableRejection({ answer: null, rejectionReason: "local-rejected", rejectionDetail: "LLM introduction has no individually attributable citations" }), true);
+  assert.equal(repairableRejection({ answer: null, rejectionReason: "local-rejected", rejectionDetail: "LLM introduction does not name the defined term" }), false);
+  assert.equal(repairableRejection({ answer: null, rejectionReason: "specific-topic-mismatch" }), false);
+  assert.equal(repairableRejection({ answer: { intro: "x" }, rejectionReason: "none" }), false);
+});
+
+test("a repair request carries only cited source sentences and asks for them word for word", () => {
+  const evidence = [{ citation: 1, title: "Metsaseadus § 29", content: "Lageraie korral jäetakse seemnepuudeks 20–70 mändi ühe hektari kohta." }];
+  const userOf = (repair) => JSON.parse(buildLlmRequest({
+    selectedModel: "openai-codex/gpt-6-luna",
+    query: "mitu seemnepuud tuleb jätta männikus",
+    evidence,
+    repair,
+  }).body.input[1].content[0].text);
+  assert.equal(userOf(null).repair, undefined);
+  assert.equal(userOf(null).outputContract.repair_requirement, undefined);
+  const repaired = userOf({ rejectedIntro: "Männikus jäetakse 20–70 seemnepuud.", sentences: [
+    { citation: 1, text: evidence[0].content },
+    { citation: 7, text: "Not in the evidence." },
+  ] });
+  assert.deepEqual(repaired.repair.source_sentences, [{ citation: 1, text: evidence[0].content }]);
+  assert.equal(repaired.repair.rejected_intro, "Männikus jäetakse 20–70 seemnepuud.");
+  assert.match(repaired.outputContract.repair_requirement, /sõna-sõnalt/u);
+});

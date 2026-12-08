@@ -378,7 +378,7 @@ export const ADDITIONAL_OFFICIAL_FORESTRY_EVIDENCE_DOCUMENTS = [
     content: "SMI 2025 aastahinnang koondab ligikaudu 28 000 proovitükki ja viie aasta mõõtmised ning üks proovitükk esindab keskmiselt 156,2 hektarit. Valikuuringu tulemused üldistatakse kogu Eestile ning hinnangutega kaasneb valimist tulenev statistiline viga. 2025. aastal muudeti puude kõrguse, tagavara, alla 8 cm puude mahu, juurdekasvu, suremuse ja netojuurdekasvu arvutusmetoodikat; esitlus hoiatab, et seetõttu muutuvad kõik mahuhinnangud ja eri metoodikaga avaldatud arve ei tohi käsitleda täiesti võrreldavana. Uue metoodikaga oli metsamaa pindala 2 360,2 tuhat hektarit ehk 52,1% Eesti pindalast ning kasvava metsa tagavara 466 miljonit m³. Metsamaast oli 20,2% mittemajandatav, 10,4% majanduspiiranguga ja 69,4% majandusmets. Enamuspuuliigi järgi moodustasid mänd 29%, kuusk 19% ja kask 30% metsamaa pindalast. Nii noorte kui ka vanade metsade pindala suurenes, puistute keskmine vanus oli 55 aastat ning 2025. aasta raiemahu eksperthinnang 11,0 miljonit m³.",
     locator: "SMI 2025 tulemuste esitlus: valimi maht ja üldistamine, metoodikamuutus, pindala, tagavara, majanduskategooriad, puuliigid, vanusjaotus ja raiemaht.",
     _publishedAt: "2026-08-18",
-    _forestryIntentKinds: ["smi-method-comparison", "forest-stock-uncertainty", "forest-stock-overview", "forest-increment-overview", "sample-size-and-precision", "increment-method", "increment-estimate-2024", "stock-versus-harvestable", "protected-forest-share", "protected-forest-overview", "forest-management-category-share", "forest-age-trend", "pine-versus-spruce", "forest-harvest-2025", "harvest-over-time"],
+    _forestryIntentKinds: ["smi-method-comparison", "forest-stock-uncertainty", "forest-stock-overview", "forest-increment-overview", "sample-size-and-precision", "increment-method", "increment-estimate-2024", "stock-versus-harvestable", "protected-forest-share", "protected-forest-overview", "forest-management-category-share", "forest-age-trend", "forest-average-age", "pine-versus-spruce", "forest-harvest-2025", "harvest-over-time"],
   },
   {
     id: "forest-smi-methodology-20-years",
@@ -984,6 +984,12 @@ export function resolvePublicForestryIntent(query, { forPrivacyCheck = false } =
     || (/\braiekavatsus\w*\b/u.test(text) && /\blubav\w*\s+mar(?:k|g)\w*\b/u.test(text))) return resolved("forest-notice");
   if (hasStem(tokens, ["mand", "mann", "mannik"], true) && hasStem(tokens, ["kuusk", "kuus", "kuusik"], true)) {
     return resolved("pine-versus-spruce");
+  }
+  // The mean age itself, not how ages change or spread.
+  if (hasForest
+    && (/\bkeskmi\w*\s+vanus\w*/u.test(text) || (/\bkui\s+vana\b/u.test(text) && /\bkeskmi\w*/u.test(text)))
+    && !/\b(?:muutu\w*|suuren\w*|vahen\w*|rohkem|vahem|trend\w*|jaotus\w*|vanusjaot\w*|noor\w*|20\d{2}|19\d{2})\b/u.test(text)) {
+    return resolved("forest-average-age");
   }
   if (hasForest && /\b(?:noor\w*|vana\w*|vanusjaot\w*|vanuselis\w*|keskealis\w*|keskmine\s+vanus)\b/u.test(text)
     && (/\b(?:muutu\w*|suuren\w*|vahen\w*|rohkem|vahem|trend\w*|jaotus\w*|keskmine|kas)\b/u.test(text)

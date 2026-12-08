@@ -149,6 +149,7 @@ export function buildLlmRequest({
   directIntroCitations = [],
   directIntro = "",
   reasoningEffort = process.env.LLM_REASONING_EFFORT,
+  repair = null,
 }) {
   const queryInput = canonicalizePublicSearchQuery(query);
   if (!queryInput.ok) {
@@ -198,6 +199,18 @@ export function buildLlmRequest({
     length_guidance: `Kasuta vastamiseks vajalikke lühikesi lauseid. Kogu intro ja parts tekst kokku ei tohi ületada ${MAX_ANSWER_TOTAL_CHARS} märki. Ära täida ülempiiri, kui küsimus saab varem vastuse.`,
     max_answer_chars: MAX_ANSWER_TOTAL_CHARS,
   };
+  // A second try after the lead was rejected for rewording a number: the model
+  // sees its own rejected lead and the source sentences that hold its numbers.
+  const repairSentences = (Array.isArray(repair?.sentences) ? repair.sentences : [])
+    .filter((sentence) => evidenceCitations.includes(sentence?.citation) && typeof sentence?.text === "string")
+    .slice(0, 3)
+    .map((sentence) => ({ citation: sentence.citation, text: sentence.text.slice(0, 700) }));
+  const repairInput = repairSentences.length
+    ? { rejected_intro: String(repair.rejectedIntro || "").slice(0, 600), source_sentences: repairSentences }
+    : null;
+  if (repairInput) {
+    outputContract.repair_requirement = "Eelmine intro (repair.rejected_intro) lükati tagasi, sest arvuga lause ei olnud allika sõnastuses. Kirjuta vastus uuesti: kui mõni repair.source_sentences lause vastab küsimusele, kasuta intro'na seda lauset sõna-sõnalt, muutmata sõnu, käändeid ja järjekorda (lõike numbri, näiteks „(1)”, võid ära jätta), ning pane intro_citations väljale selle lause citation. Ära lisa sellele lausele midagi juurde. Kui ükski neist ei vasta küsimusele, jäta intro tühjaks.";
+  }
   if (queryIntent.intent === "procedure") {
     outputContract.procedure_format = "Hoia sammud parts-väljades eraldi ja järjestatuna. Server lisab igale grounded sammule astme numbri ning role väärtuse step.";
     outputContract.max_steps = MAX_ANSWER_PARTS;
@@ -207,6 +220,7 @@ export function buildLlmRequest({
     ...(glossary ? { glossary_directive: glossary } : {}),
     ...(intentDirective ? { intent_directive: intentDirective } : {}),
     outputContract,
+    ...(repairInput ? { repair: repairInput } : {}),
     question: safeQuery,
     ...(safeConversationContext ? { conversation_context: safeConversationContext } : {}),
   });

@@ -98,10 +98,21 @@ const SAYS_SOURCES_DO_NOT_ANSWER = /\b(?:(?:esitatud|antud|need|kaasa\s+antud)\s
 // Estonian stems change in inflection and compounds ("kataster" → "katastri-
 // tunnus"), so a long root also counts when a word starts with its first
 // letters: at least five, and all but the last three.
-function answerHasRoot(answer, root) {
+// Search reads a tree word ("kuusetaime", "männikus") as the root "mets". An
+// answer about that same tree ("hariliku kuuse istutamisel") answers it.
+const TREE_SPECIES = [
+  /\b(?:kuuse|kuusk|kuuski|kuusik)\p{L}*/u,
+  /\b(?:mand|mandi|mande|manni|mannik)\p{L}*/u,
+  /\b(?:kask|kase|kaske|kaski|kaasik|arukas|sookas)\p{L}*/u,
+  /\b(?:haab|haava|haabu|haavik)\p{L}*/u,
+  /\b(?:lepp|lepa|leppa|lepik|sanglep|halllep)\p{L}*/u,
+  /\b(?:tamm|tamme|tammik)\p{L}*/u,
+];
+function answerHasRoot(answer, root, asked = "") {
   if (textHasQueryRoot(answer, root)) return true;
   // SMI states forest age and stock per "puistu" (forest stand).
   if (root === "mets" && /\bpuistu\p{L}*/u.test(answer)) return true;
+  if (root === "mets" && TREE_SPECIES.some((species) => species.test(asked) && species.test(answer))) return true;
   // "pesitsusperiood", "pesitsusrahu" and "pesitsemise aeg" name the same season.
   if (/^pesits/u.test(root) && /\bpesits\p{L}*/u.test(answer)) return true;
   // Going somewhere on foot is "viibimine" or "liikumine" in the law.
@@ -262,7 +273,7 @@ export function assertAnswerAddressesQuery(text, query, label = "answer") {
     && (!/\bkeskeal\w*/u.test(answer) || !/\bosakaal\w*/u.test(answer) || !hasDirection)) {
     throw new Error(`LLM ${label} does not explain the requested middle-aged forest share direction`);
   }
-  const matched = roots.filter((root) => answerHasRoot(answer, root));
+  const matched = roots.filter((root) => answerHasRoot(answer, root, asked));
   const required = roots.length <= 3 ? roots.length : Math.ceil(roots.length * 0.75);
   if (matched.length < required) {
     failCheck(rejectionWithText(
