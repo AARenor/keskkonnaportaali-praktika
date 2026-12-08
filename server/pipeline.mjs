@@ -192,7 +192,7 @@ function fanoutCountsFromListing(searchResults) {
 
 // Increment whenever the public response/citation contract changes so rows
 // written under an older policy cannot be served without regeneration.
-export const SEARCH_RESPONSE_REVISION = "answer-v127-grounded-reading";
+export const SEARCH_RESPONSE_REVISION = "answer-v128-forest-average-age";
 
 // Cards that only quote a source passage, as opposed to a structured figure or
 // a reviewed law card. Only these are withdrawn after an intent rejection.

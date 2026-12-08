@@ -640,6 +640,15 @@ export const FORESTRY_INTENT_DEFINITIONS = {
     ],
     minimumSupportingDocuments: 1,
   },
+  // "Kui vana on mets keskmiselt": one SMI figure, the stands' mean age.
+  "forest-average-age": {
+    serviceDocumentIds: ["forest-smi-2025-presentation"],
+    discoveryQueries: ["SMI 2025 puistute keskmine vanus"],
+    evidenceGroups: [
+      ["keskmine vanus"],
+      ["55 aastat"],
+    ],
+  },
   "forest-age-trend": {
     serviceDocumentIds: ["forest-smi-2025-presentation", "forest-stock-stable", "forest-smi-2024-summary", "forest-condition-review"],
     discoveryQueries: ["Eesti metsade vanusjaotus noored vanad", "SMI noorte ja vanade metsade pindala"],

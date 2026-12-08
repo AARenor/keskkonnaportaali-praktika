@@ -1254,6 +1254,15 @@ test("round 14 wrong answers: hectares, definitions, times, law paragraphs and c
   assert.equal(cardAnswersQueryWords("Milline puuliik on kõige levinum?", "Mänd on Eestis kõige levinum puuliik."), true);
 });
 
+test("a mean forest age question reaches the SMI mean age, not the age trend", () => {
+  const kind = (query) => forestEvidenceIntent(query)?.kind ?? null;
+  assert.equal(kind("kui vana on eesti mets keskmiselt"), "forest-average-age");
+  assert.equal(kind("mis on eesti metsa keskmine vanus"), "forest-average-age");
+  assert.equal(kind("kas eesti metsade keskmine vanus on suurenenud"), "forest-age-trend");
+  assert.equal(kind("kas noorte metsade pindala on suurenenud"), "forest-age-trend");
+  assert.notEqual(kind("mis oli metsa keskmine vanus 2020. aastal"), "forest-average-age");
+});
+
 test("round 14 SMI questions reach the figure they ask about", () => {
   const kind = (query) => forestEvidenceIntent(query)?.kind ?? null;
   assert.equal(kind("Kui palju metsa kasvab Eestis aastas juurde?"), "forest-increment-overview");
